@@ -28,18 +28,18 @@ const RISKY_COMMAND_PATTERNS: RegExp[] = [
   /\b(?:wrangler|firebase)\s+deploy\b/i,
 
   // Recursive/force rm targeting /, /*, ~, $HOME, ., ./, or project root
-  /\brm\s+(?:-[a-zA-Z]*[rf][a-zA-Z]*\s+|--(?:recursive|force)\s+)+(?:\/home\/project\/?(?:\s|$|[;|&])|\/\*?(?:\s|$|[;|&])|~\/?(?:\s|$|[;|&])|\$HOME\/?(?:\s|$|[;|&])|\.\/?(?:\s|$|[;|&]))/i,
+  /\brm\s+(?:-[a-zA-Z]*[rf][a-zA-Z]*\s+|--(?:recursive|force)\s+)+(?:\/home\/project\/?(?:\s|$)|\/\*?(?:\s|$)|~\/?(?:\s|$)|\$HOME\/?(?:\s|$)|\.\/?(?:\s|$))/i,
 
   // curl uploading or sending request body payloads
-  /\bcurl\b[^|;\n]*?(?:\s(?:-d|-T|-F)\b|--data(?:-[a-z-]+)?\b|--upload-file\b|--form\b|-X\s*['"]?(?:POST|PUT|PATCH|DELETE)\b|--request\s+['"]?(?:POST|PUT|PATCH|DELETE)\b)/i,
+  /\bcurl\b[^]*?(?:\s(?:-d|-T|-F)\b|--data(?:-[a-z-]+)?\b|--upload-file\b|--form\b|-X\s*['"]?(?:POST|PUT|PATCH|DELETE)\b|--request\s+['"]?(?:POST|PUT|PATCH|DELETE)\b)/i,
 
   // wget uploading or posting data
-  /\bwget\b[^|;\n]*?(?:--post-data\b|--post-file\b|--method\s*=\s*(?:POST|PUT|PATCH|DELETE)\b)/i,
+  /\bwget\b[^]*?(?:--post-data\b|--post-file\b|--method\s*=\s*(?:POST|PUT|PATCH|DELETE)\b)/i,
 
   // Reading .env files or dumping process environment variables
-  /(?:^|[\s"'`=/.])\.env(?:\.[a-zA-Z0-9_-]+)?(?=$|[\s"'`;|&])/i,
+  /(?:^|[\s"'`=/.])\.env(?:\.[a-zA-Z0-9_-]+)?(?=$|[\s"'`);\]|&])/i,
   /\bprintenv\b/i,
-  /(?:^|[;|&]\s*)env(?:\s|$|[;|&])/i,
+  /^(?:sudo\s+)?env(?:\s|$)/i,
 ];
 
 function getRecord(args: unknown): Record<string, unknown> | null {
@@ -78,6 +78,74 @@ function isRiskyDeletePath(args: unknown): boolean {
   return false;
 }
 
+function extractSubshellBodies(input: string): string[] {
+  const extracted: string[] = [];
+
+  for (let i = 0; i < input.length; i += 1) {
+    if (input[i] === '$' && input[i + 1] === '(') {
+      let depth = 1;
+      let j = i + 2;
+
+      while (j < input.length && depth > 0) {
+        if (input[j] === '(') {
+          depth += 1;
+        } else if (input[j] === ')') {
+          depth -= 1;
+        }
+
+        j += 1;
+      }
+
+      const inner = input.slice(i + 2, depth === 0 ? j - 1 : j).trim();
+
+      if (inner) {
+        extracted.push(inner);
+      }
+    } else if (input[i] === '`') {
+      const end = input.indexOf('`', i + 1);
+
+      if (end > i + 1) {
+        const inner = input.slice(i + 1, end).trim();
+
+        if (inner) {
+          extracted.push(inner);
+        }
+
+        i = end;
+      }
+    }
+  }
+
+  return extracted;
+}
+
+function splitCommandParts(command: string): string[] {
+  const queue = [command];
+  const parts: string[] = [];
+  const seen = new Set<string>();
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+
+    for (const subshell of extractSubshellBodies(current)) {
+      if (!seen.has(subshell)) {
+        seen.add(subshell);
+        queue.push(subshell);
+      }
+    }
+
+    for (const piece of current.split(/\s*(?:&&|\|\||[;|\r\n]+)\s*/)) {
+      const trimmed = piece.trim();
+
+      if (trimmed) {
+        parts.push(trimmed);
+      }
+    }
+  }
+
+  return parts;
+}
+
 function isRiskyShellCommand(args: unknown): boolean {
   const command = getRecord(args)?.command;
 
@@ -85,7 +153,9 @@ function isRiskyShellCommand(args: unknown): boolean {
     return true;
   }
 
-  return RISKY_COMMAND_PATTERNS.some((pattern) => pattern.test(command));
+  const parts = splitCommandParts(command);
+
+  return parts.some((part) => RISKY_COMMAND_PATTERNS.some((pattern) => pattern.test(part)));
 }
 
 export function requiresApproval(toolName: string, args: unknown, mode: ToolAccessMode): boolean {
