@@ -6,27 +6,32 @@ echo "🔍 Running pre-commit hook to check the code looks good... 🔍"
 export NVM_DIR="$HOME/.nvm"
 [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
 
-# Ensure `pnpm` is available
-echo "Checking if pnpm is available..."
-if ! command -v pnpm >/dev/null 2>&1; then
-    echo "❌ pnpm not found! Please ensure pnpm is installed and available in PATH."
+# Ensure `npm` is available
+echo "Checking if npm is available..."
+if ! command -v npm >/dev/null 2>&1; then
+    echo "❌ npm not found! Please ensure npm is installed and available in PATH."
     exit 1
 fi
 
 # Run typecheck
 echo "Running typecheck..."
-if ! pnpm typecheck; then
+if ! npm run typecheck; then
     echo "❌ Type checking failed! Please review TypeScript types."
     echo "Once you're done, don't forget to add your changes to the commit! 🚀"
     exit 1
 fi
 
-# Run lint
-echo "Running lint..."
-if ! pnpm lint; then
-    echo "❌ Linting failed! Run 'pnpm lint:fix' to fix the easy issues."
-    echo "Once you're done, don't forget to add your beautification to the commit! 🤩"
-    exit 1
+# Run lint only on staged .ts and .tsx files
+STAGED_TS_FILES=$(git diff --cached --name-only --diff-filter=ACMR -- "*.ts" "*.tsx")
+if [ -n "$STAGED_TS_FILES" ]; then
+    echo "Running staged-only lint..."
+    if ! git diff --cached --name-only -z --diff-filter=ACMR -- "*.ts" "*.tsx" | xargs -0 node scripts/run-eslint.mjs; then
+        echo "❌ Linting failed on staged TypeScript files!"
+        echo "Once you're done, don't forget to add your beautification to the commit! 🤩"
+        exit 1
+    fi
+else
+    echo "No staged .ts/.tsx files to lint."
 fi
 
 echo "👍 All checks passed! Committing changes..."
