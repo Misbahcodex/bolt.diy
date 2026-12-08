@@ -36,7 +36,12 @@ import { executeTextUtility, getPluginToolName, isSupportedAdapter } from '~/lib
 import { pluginDatabase } from '~/lib/plugins/database';
 import type { PluginManifest } from '~/lib/plugins/schema';
 import { pluginManifestSchema } from '~/lib/plugins/schema';
-import { callProjectMcpTool, PROJECT_TOOL_NAMES, startRestoredProject } from '~/lib/runtime/projectMcp';
+import {
+  callProjectMcpTool,
+  getProjectProcessSnapshot,
+  PROJECT_TOOL_NAMES,
+  startRestoredProject,
+} from '~/lib/runtime/projectMcp';
 import { chatStore } from '~/lib/stores/chat';
 import { applyLiveUsageUpdate, fetchCreditsSummary, openUpgradeModal } from '~/lib/stores/credits';
 import { logStore } from '~/lib/stores/logs';
@@ -47,6 +52,7 @@ import { supabaseConnection } from '~/lib/stores/supabase';
 import { clearTerminalContext, terminalContextAttachments } from '~/lib/stores/terminalContext';
 import { useToolAccessStore } from '~/lib/stores/toolAccess';
 import { workbenchStore } from '~/lib/stores/workbench';
+import { webcontainer } from '~/lib/webcontainer';
 import type { LlmErrorAlertType } from '~/types/actions';
 import type { ProgressAnnotation } from '~/types/context';
 import { defaultDesignScheme, type DesignScheme } from '~/types/design-scheme';
@@ -58,13 +64,21 @@ import {
   PROMPT_COOKIE_KEY,
   PROVIDER_LIST,
   TOOL_EXECUTION_APPROVAL,
+  WORK_DIR,
 } from '~/utils/constants';
 import { debounce } from '~/utils/debounce';
 import { cubicEasingFn } from '~/utils/easings';
 import { filesToArtifacts } from '~/utils/fileUtils';
 import { createScopedLogger, renderLogger } from '~/utils/logger';
+import {
+  findRootPackageJson,
+  formatBootstrapInstallError,
+  hasIncompleteClientToolCalls,
+  hasProjectNodeModules,
+  shouldBootstrapProject,
+} from '~/utils/projectBootstrap';
 import { resolveProjectCallContext } from '~/utils/projectCallContext';
-import { createCommandsMessage, detectProjectCommands, type ProjectCommands } from '~/utils/projectCommands';
+import { detectProjectCommands, type ProjectCommands } from '~/utils/projectCommands';
 import { createSampler } from '~/utils/sampler';
 import { getTemplates, selectStarterTemplate } from '~/utils/selectStarterTemplate';
 
@@ -268,10 +282,6 @@ export const ChatImpl = memo(
     const pendingTemplateContinuationRef = useRef<UIMessage | null>(null);
     const parsedStarterSetupMessagesRef = useRef(new Set<string>());
 
-    const pendingTemplateParserRef = useRef<(messages: { id: string; role?: string }[], isLoading: boolean) => void>(
-      () => undefined,
-    );
-
     const activePlugins = useMemo(
       () =>
         installedPlugins
@@ -314,11 +324,16 @@ export const ChatImpl = memo(
     const activeTurnIdRef = useRef<string | null>(null);
     const nextSendIsAutoContinuationRef = useRef(false);
     const budgetExceededTurnRef = useRef(false);
+    const turnEndedWithErrorRef = useRef(false);
+    const turnPendingBootstrapRef = useRef(false);
+    const lastInstalledPackageJsonRef = useRef<string | undefined>(undefined);
+    const baselinePackageJsonPromiseRef = useRef<Promise<void> | null>(null);
 
     const resetTurnTracking = useCallback(() => {
       activeTurnIdRef.current = null;
       nextSendIsAutoContinuationRef.current = false;
       budgetExceededTurnRef.current = false;
+      turnEndedWithErrorRef.current = false;
     }, []);
 
     const shouldContinueToolTurn = useCallback((options: { messages: UIMessage[] }) => {
@@ -415,55 +430,15 @@ export const ChatImpl = memo(
       sendAutomaticallyWhen: shouldContinueToolTurn,
       onError: (e) => {
         resetTurnTracking();
+        turnEndedWithErrorRef.current = true;
         setFakeLoading(false);
         handleError(e, 'chat');
       },
-      onFinish: ({ message }) => {
+      onFinish: ({ message, isAbort, isError, finishReason }) => {
         setProgressAnnotations([]);
 
-        const userMessages = messagesRef.current.filter((item) => item.role === 'user');
-
-        /*
-         * Blank starts have no manifest to inspect until the first code response
-         * has landed. Add the detected setup actions in code when the model did
-         * not include its own install/start actions.
-         */
-        const hasNativeProjectTools = [...messagesRef.current, message].some((candidate) =>
-          (getMessageParts(candidate) ?? []).some((part) => {
-            const name = getToolName(part);
-            return name !== undefined && PROJECT_TOOL_NAMES.includes(name as (typeof PROJECT_TOOL_NAMES)[number]);
-          }),
-        );
-
-        if (
-          userMessages.length === 1 &&
-          !agentMode &&
-          !hasNativeProjectTools &&
-          !/<boltAction\s+type=["'](?:shell|start)["']/.test(getMessageText(message))
-        ) {
-          void (async () => {
-            const completedMessages = messagesRef.current.some((item) => item.id === message.id)
-              ? messagesRef.current
-              : [...messagesRef.current, message];
-            pendingTemplateParserRef.current(completedMessages, false);
-            await workbenchStore.waitForExecutionQueue();
-
-            const projectFiles = Object.entries(workbenchStore.files.get()).flatMap(([path, file]) =>
-              file?.type === 'file' ? [{ path, content: file.content }] : [],
-            );
-
-            // A research-only conversation has no project to install or start.
-            if (projectFiles.length === 0) {
-              return;
-            }
-
-            const commands = await detectProjectCommands(projectFiles);
-            const setupMessage = createCommandsMessage(commands);
-
-            if (setupMessage) {
-              setMessages((current) => [...current, setupMessage]);
-            }
-          })();
+        if (isAbort || isError || finishReason === 'error') {
+          turnEndedWithErrorRef.current = true;
         }
 
         console.log('Chat response completed');
@@ -486,6 +461,9 @@ export const ChatImpl = memo(
     });
 
     const isLoading = status === 'submitted' || status === 'streaming';
+    const isLoadingRef = useRef(isLoading);
+    isLoadingRef.current = isLoading;
+
     const messagesRef = useRef(messages);
     messagesRef.current = messages;
 
@@ -766,7 +744,6 @@ export const ChatImpl = memo(
 
     const { enhancingPrompt, promptEnhanced, enhancePrompt, resetEnhancer } = usePromptEnhancer();
     const { parsedMessages, parseMessages, resetParsedMessages } = useMessageParser();
-    pendingTemplateParserRef.current = parseMessages;
 
     const TEXTAREA_MAX_HEIGHT = chatStarted ? 400 : 200;
 
@@ -870,8 +847,273 @@ export const ChatImpl = memo(
       if (chatChanged) {
         clearTerminalContext();
         resetTurnTracking();
+        turnPendingBootstrapRef.current = false;
+        lastInstalledPackageJsonRef.current = undefined;
+        baselinePackageJsonPromiseRef.current = null;
       }
     }, [chatChanged, resetTurnTracking]);
+
+    useEffect(() => {
+      const hasPendingContinuation =
+        shouldContinueAfterToolResults({ messages }) ||
+        nextSendIsAutoContinuationRef.current ||
+        pendingTemplateContinuationRef.current !== null ||
+        executingProjectCallsRef.current.size > 0 ||
+        hasIncompleteClientToolCalls(messages);
+
+      if (isLoading || fakeLoading || pendingTemplateContinuationRef.current !== null) {
+        if (!turnPendingBootstrapRef.current) {
+          turnPendingBootstrapRef.current = true;
+
+          if (lastInstalledPackageJsonRef.current === undefined && !baselinePackageJsonPromiseRef.current) {
+            const startPkg = findRootPackageJson(workbenchStore.files.get());
+
+            if (startPkg) {
+              baselinePackageJsonPromiseRef.current = hasProjectNodeModules(webcontainer, startPkg.directory)
+                .then((exists) => {
+                  if (exists && lastInstalledPackageJsonRef.current === undefined) {
+                    lastInstalledPackageJsonRef.current = startPkg.content;
+                  }
+                })
+                .catch(() => undefined);
+            }
+          }
+        }
+
+        return;
+      }
+
+      if (!turnPendingBootstrapRef.current || hasPendingContinuation) {
+        return;
+      }
+
+      turnPendingBootstrapRef.current = false;
+      activeTurnIdRef.current = null;
+
+      if (chatMode !== 'build') {
+        return;
+      }
+
+      const runGeneration = workbenchStore.projectGeneration.get();
+      const runChatId = chatId.get();
+      const endedWithError = turnEndedWithErrorRef.current || error != null || chatStore.get().aborted === true;
+      const endedWithBudgetExceeded = budgetExceededTurnRef.current;
+
+      const isCurrentTurnStillIdle = () =>
+        workbenchStore.projectGeneration.get() === runGeneration &&
+        chatId.get() === runChatId &&
+        !isLoadingRef.current &&
+        !turnPendingBootstrapRef.current;
+
+      void (async () => {
+        try {
+          if (baselinePackageJsonPromiseRef.current) {
+            await baselinePackageJsonPromiseRef.current;
+            baselinePackageJsonPromiseRef.current = null;
+          }
+
+          await workbenchStore.waitForExecutionQueue();
+
+          if (!isCurrentTurnStillIdle()) {
+            return;
+          }
+
+          const filesMap = workbenchStore.files.get();
+          const rootPackage = findRootPackageJson(filesMap);
+
+          const hasNodeModules = rootPackage ? await hasProjectNodeModules(webcontainer, rootPackage.directory) : false;
+
+          if (!isCurrentTurnStillIdle()) {
+            return;
+          }
+
+          const processSnapshot = getProjectProcessSnapshot();
+
+          const artifactActions = Object.values(workbenchStore.artifacts.get()).flatMap((artifact) =>
+            Object.values(artifact?.runner?.actions?.get?.() ?? {}),
+          );
+
+          const boltShellActive = workbenchStore.boltTerminal.executionState.get()?.active === true;
+
+          const hasRunningArtifactInstall = artifactActions.some(
+            (action) => action.type === 'shell' && (action.status === 'pending' || action.status === 'running'),
+          );
+          const hasRunningArtifactDev =
+            boltShellActive ||
+            artifactActions.some(
+              (action) => action.type === 'start' && (action.status === 'pending' || action.status === 'running'),
+            );
+
+          const decision = shouldBootstrapProject({
+            packageJsonContent: rootPackage?.content,
+            isStreaming: false,
+            hasPendingContinuation: false,
+            isTurnActive: false,
+            endedWithError,
+            endedWithBudgetExceeded,
+            hasReadyPreview: workbenchStore.previews.get().some((preview) => preview.ready),
+            hasRunningDevServer: processSnapshot.hasRunningDevServer || hasRunningArtifactDev,
+            hasRunningInstall: processSnapshot.hasRunningInstall || hasRunningArtifactInstall,
+            hasNodeModules,
+            lastInstalledPackageJson: processSnapshot.lastInstalledPackageJson ?? lastInstalledPackageJsonRef.current,
+          });
+
+          if (decision === 'none') {
+            return;
+          }
+
+          const workDirPrefix = `${WORK_DIR}/`;
+
+          const projectFiles = Object.entries(filesMap).flatMap(([filePath, entry]) => {
+            if (entry?.type !== 'file') {
+              return [];
+            }
+
+            const relativePath = filePath.startsWith(workDirPrefix) ? filePath.slice(workDirPrefix.length) : filePath;
+
+            return relativePath.split('/').includes('node_modules')
+              ? []
+              : [{ path: relativePath, content: entry.content }];
+          });
+
+          const commands = await detectProjectCommands(projectFiles);
+          const callContext = { generation: runGeneration, chatId: runChatId };
+
+          if (decision === 'install-and-dev' && commands.setupCommand) {
+            setProgressAnnotations([
+              {
+                type: 'progress',
+                label: 'bootstrap-install',
+                status: 'in-progress',
+                order: 1,
+                message: 'Installing dependencies...',
+              },
+            ]);
+
+            try {
+              let result = (await callProjectMcpTool(
+                'project_run_command',
+                { command: commands.setupCommand, purpose: 'install' },
+                callContext,
+              )) as { isError?: boolean; structuredContent?: Record<string, unknown> };
+
+              let details = result.structuredContent;
+
+              const processId = details?.processId;
+
+              while (details?.status === 'running' && typeof processId === 'string') {
+                if (!isCurrentTurnStillIdle()) {
+                  return;
+                }
+
+                result = (await callProjectMcpTool('project_get_process_output', { processId }, callContext)) as {
+                  isError?: boolean;
+                  structuredContent?: Record<string, unknown>;
+                };
+                details = result.structuredContent;
+              }
+
+              const exitCode = typeof details?.exitCode === 'number' ? details.exitCode : undefined;
+              const output = typeof details?.output === 'string' ? details.output : undefined;
+              const errorText = typeof details?.error === 'string' ? details.error : undefined;
+
+              if (result.isError || (exitCode !== undefined && exitCode !== 0)) {
+                setProgressAnnotations([]);
+
+                const formatted = formatBootstrapInstallError(commands.setupCommand, exitCode, output, errorText);
+                workbenchStore.actionAlert.set({
+                  type: 'error',
+                  title: formatted.title,
+                  description: formatted.description,
+                  content: formatted.content,
+                  source: 'terminal',
+                });
+                toast.error(formatted.title);
+
+                return;
+              }
+
+              lastInstalledPackageJsonRef.current = rootPackage?.content;
+            } catch (installError) {
+              setProgressAnnotations([]);
+
+              const formatted = formatBootstrapInstallError(
+                commands.setupCommand,
+                undefined,
+                undefined,
+                installError instanceof Error ? installError.message : String(installError),
+              );
+              workbenchStore.actionAlert.set({
+                type: 'error',
+                title: formatted.title,
+                description: formatted.description,
+                content: formatted.content,
+                source: 'terminal',
+              });
+              toast.error(formatted.title);
+
+              return;
+            }
+          }
+
+          if (!isCurrentTurnStillIdle()) {
+            setProgressAnnotations([]);
+            return;
+          }
+
+          const latestProcesses = getProjectProcessSnapshot();
+
+          if (
+            !commands.startCommand ||
+            latestProcesses.hasRunningDevServer ||
+            workbenchStore.previews.get().some((preview) => preview.ready)
+          ) {
+            setProgressAnnotations([]);
+            return;
+          }
+
+          setProgressAnnotations([
+            {
+              type: 'progress',
+              label: 'bootstrap-dev',
+              status: 'in-progress',
+              order: 2,
+              message: 'Starting preview...',
+            },
+          ]);
+
+          const startResult = (await callProjectMcpTool(
+            'project_run_command',
+            { command: commands.startCommand, purpose: 'run' },
+            callContext,
+          )) as { isError?: boolean; structuredContent?: Record<string, unknown> };
+
+          const startDetails = startResult.structuredContent;
+          const startExitCode = typeof startDetails?.exitCode === 'number' ? startDetails.exitCode : undefined;
+
+          setProgressAnnotations([]);
+
+          if (startResult.isError || (startExitCode !== undefined && startExitCode !== 0)) {
+            const formatted = formatBootstrapInstallError(
+              commands.startCommand,
+              startExitCode,
+              typeof startDetails?.output === 'string' ? startDetails.output : undefined,
+              typeof startDetails?.error === 'string' ? startDetails.error : 'Failed to start dev server.',
+            );
+            workbenchStore.actionAlert.set({
+              type: 'error',
+              title: 'Dev Server Failed',
+              description: formatted.description,
+              content: formatted.content,
+              source: 'terminal',
+            });
+          }
+        } catch (bootstrapError) {
+          logger.error('Post-turn project bootstrap failed', bootstrapError);
+          setProgressAnnotations([]);
+        }
+      })();
+    }, [messages, status, fakeLoading, chatMode, error]);
 
     /*
      * Pre-fill the textarea with the follow-up prompt set by ImportZipButton before the
@@ -912,6 +1154,7 @@ export const ChatImpl = memo(
     };
 
     const abort = () => {
+      turnEndedWithErrorRef.current = true;
       stop();
       chatStore.setKey('aborted', true);
       workbenchStore.abortAllActions();

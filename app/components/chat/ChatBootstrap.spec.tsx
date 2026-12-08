@@ -1,0 +1,722 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import React from 'react';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ChatImpl } from '~/components/chat/Chat.client';
+import type { FileMap } from '~/lib/stores/files';
+import type { ActionAlert } from '~/types/actions';
+
+const {
+  mockCallProjectTool,
+  mockGetProjectProcessSnapshot,
+  mockReaddir,
+  mockPreviewsAtom,
+  mockFilesAtom,
+  mockAlertAtom,
+  mockSupabaseAlertAtom,
+  mockDeployAlertAtom,
+  mockArtifactsAtom,
+  mockShowWorkbenchAtom,
+  mockCurrentViewAtom,
+  mockProjectGenerationAtom,
+  mockBoltTerminalExecutionAtom,
+  mockAutoSelectTemplate,
+} = vi.hoisted(() => {
+  const createTestAtom = <T,>(initial: T) => {
+    let value = initial;
+
+    const listeners = new Set<(v: T) => void>();
+
+    return {
+      get: () => value,
+      set: (next: T) => {
+        value = next;
+
+        for (const listener of listeners) {
+          listener(value);
+        }
+      },
+      listen: (listener: (v: T) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      subscribe: (listener: (v: T) => void) => {
+        listener(value);
+        listeners.add(listener);
+
+        return () => listeners.delete(listener);
+      },
+      lc: 0,
+      off: () => undefined,
+    };
+  };
+
+  return {
+    mockCallProjectTool: vi.fn(),
+    mockGetProjectProcessSnapshot: vi.fn(() => ({
+      hasRunningInstall: false,
+      hasRunningDevServer: false,
+      lastInstalledPackageJson: undefined as string | undefined,
+    })),
+    mockReaddir: vi.fn<() => Promise<string[]>>(),
+    mockPreviewsAtom: createTestAtom<Array<{ port: number; ready: boolean; baseUrl: string }>>([]),
+    mockFilesAtom: createTestAtom<FileMap>({}),
+    mockAlertAtom: createTestAtom<ActionAlert | undefined>(undefined),
+    mockSupabaseAlertAtom: createTestAtom<undefined>(undefined),
+    mockDeployAlertAtom: createTestAtom<undefined>(undefined),
+    mockArtifactsAtom: createTestAtom<Record<string, unknown>>({}),
+    mockShowWorkbenchAtom: createTestAtom<boolean>(true),
+    mockCurrentViewAtom: createTestAtom<string>('code'),
+    mockProjectGenerationAtom: createTestAtom<number>(1),
+    mockBoltTerminalExecutionAtom: createTestAtom<{ sessionId: string; active: boolean } | undefined>(undefined),
+    mockAutoSelectTemplate: { value: false },
+  };
+});
+
+vi.mock('react-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react-router')>();
+
+  return {
+    ...actual,
+    useSearchParams: () => [new URLSearchParams(), vi.fn()],
+  };
+});
+
+vi.mock('~/lib/hooks/useSettings', () => ({
+  useSettings: () => ({
+    activeProviders: [],
+    promptId: 'default',
+    autoSelectTemplate: mockAutoSelectTemplate.value,
+    contextOptimizationEnabled: false,
+  }),
+}));
+
+vi.mock('~/lib/webcontainer', () => ({
+  webcontainer: Promise.resolve({
+    workdir: '/home/project',
+    fs: {
+      readdir: mockReaddir,
+    },
+  }),
+}));
+
+vi.mock('~/lib/stores/workbench', () => ({
+  workbenchStore: {
+    projectGeneration: mockProjectGenerationAtom,
+    previews: mockPreviewsAtom,
+    files: mockFilesAtom,
+    alert: mockAlertAtom,
+    actionAlert: mockAlertAtom,
+    supabaseAlert: mockSupabaseAlertAtom,
+    deployAlert: mockDeployAlertAtom,
+    artifacts: mockArtifactsAtom,
+    showWorkbench: mockShowWorkbenchAtom,
+    currentView: mockCurrentViewAtom,
+    boltTerminal: {
+      executionState: mockBoltTerminalExecutionAtom,
+      stop: vi.fn(),
+    },
+    waitForExecutionQueue: async () => undefined,
+    waitForFileActions: async () => undefined,
+    setReloadedMessages: vi.fn(),
+    clearAlert: () => mockAlertAtom.set(undefined),
+    clearSupabaseAlert: vi.fn(),
+    clearDeployAlert: vi.fn(),
+    abortAllActions: vi.fn(),
+    getModifiedFiles: () => undefined,
+    resetAllFileModifications: vi.fn(),
+    addArtifact: vi.fn(),
+    updateArtifact: vi.fn(),
+    addAction: vi.fn(),
+    runAction: vi.fn(),
+  },
+}));
+
+vi.mock('~/lib/runtime/projectMcp', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('~/lib/runtime/projectMcp')>();
+
+  return {
+    ...actual,
+    callProjectMcpTool: mockCallProjectTool,
+    getProjectProcessSnapshot: mockGetProjectProcessSnapshot,
+  };
+});
+
+vi.mock('~/components/workbench/Workbench.client', () => ({
+  Workbench: () => null,
+}));
+
+vi.mock('~/components/workbench/ExpoQrModal', () => ({
+  ExpoQrModal: () => null,
+}));
+
+vi.mock('~/components/sidebar/Menu.client', () => ({
+  Menu: () => null,
+}));
+
+vi.mock('~/components/sidebar/OrixSidebar', () => ({
+  OrixSidebar: () => null,
+}));
+
+vi.mock('~/components/header/OrixHeader', () => ({
+  OrixHeader: () => null,
+}));
+
+vi.mock('~/components/chat/SupabaseConnection', () => ({
+  SupabaseConnection: () => null,
+}));
+
+const PACKAGE_JSON = JSON.stringify({
+  name: 'demo-app',
+  scripts: { dev: 'vite' },
+});
+
+function sseResponse(events: Array<Record<string, unknown>>) {
+  const body = `${events.map((event) => `data: ${JSON.stringify(event)}`).join('\n\n')}\n\n`;
+
+  return new Response(body, {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream', 'x-vercel-ai-ui-message-stream': 'v1' },
+  });
+}
+
+function renderChat() {
+  return render(
+    <MemoryRouter>
+      <ChatImpl
+        initialMessages={[]}
+        archivedMessages={[]}
+        chatChanged={false}
+        storeMessageHistory={vi.fn().mockResolvedValue(undefined)}
+        importChat={vi.fn().mockResolvedValue(undefined)}
+        exportChat={vi.fn()}
+      />
+    </MemoryRouter>,
+  );
+}
+
+function submitPrompt(prompt: string) {
+  fireEvent.change(screen.getByPlaceholderText('Build a web app that...'), {
+    target: { value: prompt },
+  });
+  fireEvent.click(screen.getByTitle('Run prompt'));
+}
+
+describe('Post-turn project bootstrap in Chat.client.tsx', () => {
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    if (typeof globalThis.ResizeObserver === 'undefined') {
+      globalThis.ResizeObserver = class ResizeObserver {
+        observe = vi.fn();
+        unobserve = vi.fn();
+        disconnect = vi.fn();
+      };
+    }
+
+    mockAutoSelectTemplate.value = false;
+    mockFilesAtom.set({});
+    mockPreviewsAtom.set([]);
+    mockAlertAtom.set(undefined);
+    mockArtifactsAtom.set({});
+    mockBoltTerminalExecutionAtom.set(undefined);
+    mockReaddir.mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+    mockGetProjectProcessSnapshot.mockReturnValue({
+      hasRunningInstall: false,
+      hasRunningDevServer: false,
+      lastInstalledPackageJson: undefined,
+    });
+
+    mockCallProjectTool.mockReset();
+    mockCallProjectTool.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+      if (name === 'project_write_file') {
+        const filePath = String(args.path ?? '');
+        const absPath = filePath.startsWith('/home/project/') ? filePath : `/home/project/${filePath}`;
+        mockFilesAtom.set({
+          ...mockFilesAtom.get(),
+          [absPath]: { type: 'file', content: String(args.content ?? ''), isBinary: false },
+        });
+
+        return { structuredContent: { written: true, path: filePath } };
+      }
+
+      if (name === 'project_run_command') {
+        const purpose = String(args.purpose ?? 'other');
+
+        if (purpose === 'install') {
+          return {
+            structuredContent: {
+              processId: 'p-install-1',
+              command: args.command,
+              purpose,
+              status: 'exited',
+              exitCode: 0,
+              output: 'added 10 packages',
+            },
+          };
+        }
+
+        if (purpose === 'run') {
+          return {
+            structuredContent: {
+              processId: 'p-dev-1',
+              command: args.command,
+              purpose,
+              status: 'running',
+              output: 'VITE ready',
+            },
+          };
+        }
+      }
+
+      return { structuredContent: {} };
+    });
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it('runs install + dev once when agent writes files and stops without running commands, and does NOT run mid-turn while continuation is pending', async () => {
+    let chatPostCount = 0;
+
+    const installGate = Promise.withResolvers<void>();
+    const devGate = Promise.withResolvers<void>();
+
+    const defaultImpl = mockCallProjectTool.getMockImplementation()!;
+    mockCallProjectTool.mockImplementation(async (name: string, args: Record<string, unknown>, ...rest: unknown[]) => {
+      if (name === 'project_run_command' && args.purpose === 'install') {
+        await installGate.promise;
+      }
+
+      if (name === 'project_run_command' && args.purpose === 'run') {
+        await devGate.promise;
+      }
+
+      return defaultImpl(name, args, ...rest);
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.includes('/api/chat') && init?.method?.toUpperCase() === 'POST') {
+        chatPostCount += 1;
+
+        if (chatPostCount === 1) {
+          // Stream segment 1: agent writes files (onFinish fires here BEFORE continuation finishes)
+          return sseResponse([
+            { type: 'start', messageId: 'msg-t1' },
+            { type: 'data-turn', data: { turnId: 'turn-1', status: 'active' }, transient: true },
+            { type: 'start-step' },
+            {
+              type: 'tool-input-available',
+              toolCallId: 'tc_pkg',
+              toolName: 'project_write_file',
+              input: { path: 'package.json', content: PACKAGE_JSON },
+            },
+            {
+              type: 'tool-input-available',
+              toolCallId: 'tc_app',
+              toolName: 'project_write_file',
+              input: { path: 'src/App.tsx', content: 'export default function App() { return null; }' },
+            },
+            { type: 'finish-step' },
+            { type: 'finish' },
+          ]);
+        }
+
+        // Stream segment 2 (continuation): model stops after summarizing, without running install or dev
+        expect(mockCallProjectTool.mock.calls.filter(([name]) => name === 'project_run_command')).toHaveLength(0);
+
+        return sseResponse([
+          { type: 'start', messageId: 'msg-t1' },
+          { type: 'start-step' },
+          { type: 'text-start', id: 'txt-1' },
+          { type: 'text-delta', id: 'txt-1', delta: 'Wrote package.json and src/App.tsx.' },
+          { type: 'text-end', id: 'txt-1' },
+          { type: 'finish-step' },
+          { type: 'finish' },
+        ]);
+      }
+
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    renderChat();
+    submitPrompt('Build a React app');
+
+    await waitFor(() => expect(chatPostCount).toBe(2), { timeout: 5000 });
+
+    expect(await screen.findByText('Installing dependencies...')).toBeInTheDocument();
+    installGate.resolve();
+
+    expect(await screen.findByText('Starting preview...')).toBeInTheDocument();
+    devGate.resolve();
+
+    await waitFor(() => {
+      const runCalls = mockCallProjectTool.mock.calls.filter(([name]) => name === 'project_run_command');
+      expect(runCalls).toHaveLength(2);
+      expect(runCalls[0][1]).toMatchObject({ command: 'npm install --no-audit --no-fund', purpose: 'install' });
+      expect(runCalls[1][1]).toMatchObject({ command: 'npm run dev', purpose: 'run' });
+    });
+  });
+
+  it('does not run install or dev when the agent already started a dev server', async () => {
+    let chatPostCount = 0;
+
+    let processState = {
+      hasRunningInstall: false,
+      hasRunningDevServer: false,
+      lastInstalledPackageJson: undefined as string | undefined,
+    };
+
+    mockGetProjectProcessSnapshot.mockImplementation(() => processState);
+    mockReaddir.mockResolvedValue(['.vite']);
+
+    mockCallProjectTool.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+      if (name === 'project_write_file') {
+        const filePath = String(args.path ?? '');
+        mockFilesAtom.set({
+          ...mockFilesAtom.get(),
+          [`/home/project/${filePath}`]: { type: 'file', content: String(args.content ?? ''), isBinary: false },
+        });
+
+        return { structuredContent: { written: true, path: filePath } };
+      }
+
+      if (name === 'project_run_command' && args.purpose === 'run') {
+        processState = { ...processState, hasRunningDevServer: true };
+        return {
+          structuredContent: { processId: 'p-agent-dev', command: args.command, purpose: 'run', status: 'running' },
+        };
+      }
+
+      return { structuredContent: {} };
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.includes('/api/chat') && init?.method?.toUpperCase() === 'POST') {
+        chatPostCount += 1;
+
+        if (chatPostCount === 1) {
+          return sseResponse([
+            { type: 'start', messageId: 'msg-t2' },
+            { type: 'data-turn', data: { turnId: 'turn-dev', status: 'active' }, transient: true },
+            { type: 'start-step' },
+            {
+              type: 'tool-input-available',
+              toolCallId: 'tc_pkg',
+              toolName: 'project_write_file',
+              input: { path: 'package.json', content: PACKAGE_JSON },
+            },
+            {
+              type: 'tool-input-available',
+              toolCallId: 'tc_dev',
+              toolName: 'project_run_command',
+              input: { command: 'npm run dev', purpose: 'run' },
+            },
+            { type: 'finish-step' },
+            { type: 'finish' },
+          ]);
+        }
+
+        return sseResponse([
+          { type: 'start', messageId: 'msg-t2' },
+          { type: 'start-step' },
+          { type: 'text-start', id: 'txt-1' },
+          { type: 'text-delta', id: 'txt-1', delta: 'Dev server is running.' },
+          { type: 'text-end', id: 'txt-1' },
+          { type: 'finish-step' },
+          { type: 'finish' },
+        ]);
+      }
+
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    renderChat();
+    submitPrompt('Start dev server');
+
+    await waitFor(() => expect(chatPostCount).toBe(2), { timeout: 5000 });
+    await screen.findByText('Dev server is running.');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    // Only the single agent tool call ran — no duplicate bootstrap call.
+    const runCalls = mockCallProjectTool.mock.calls.filter(([name]) => name === 'project_run_command');
+    expect(runCalls).toHaveLength(1);
+    expect(runCalls[0][1]).toMatchObject({ purpose: 'run' });
+  });
+
+  it('does not start a duplicate install when the agent is currently running npm install', async () => {
+    let chatPostCount = 0;
+
+    mockFilesAtom.set({
+      '/home/project/package.json': { type: 'file', content: PACKAGE_JSON, isBinary: false },
+    });
+    mockGetProjectProcessSnapshot.mockReturnValue({
+      hasRunningInstall: true,
+      hasRunningDevServer: false,
+      lastInstalledPackageJson: undefined,
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.includes('/api/chat') && init?.method?.toUpperCase() === 'POST') {
+        chatPostCount += 1;
+        return sseResponse([
+          { type: 'start', messageId: 'msg-t3' },
+          { type: 'start-step' },
+          { type: 'text-start', id: 'txt-1' },
+          { type: 'text-delta', id: 'txt-1', delta: 'Install started in background.' },
+          { type: 'text-end', id: 'txt-1' },
+          { type: 'finish-step' },
+          { type: 'finish' },
+        ]);
+      }
+
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    renderChat();
+    submitPrompt('Install packages');
+
+    await waitFor(() => expect(chatPostCount).toBe(1), { timeout: 5000 });
+    await screen.findByText('Install started in background.');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    expect(mockCallProjectTool.mock.calls.filter(([name]) => name === 'project_run_command')).toHaveLength(0);
+  });
+
+  it('runs dev only when node_modules exists and package.json is unchanged', async () => {
+    let chatPostCount = 0;
+
+    mockFilesAtom.set({
+      '/home/project/package.json': { type: 'file', content: PACKAGE_JSON, isBinary: false },
+      '/home/project/src/App.tsx': { type: 'file', content: 'export default () => "v1";', isBinary: false },
+    });
+    mockReaddir.mockResolvedValue(['react']);
+    mockGetProjectProcessSnapshot.mockReturnValue({
+      hasRunningInstall: false,
+      hasRunningDevServer: false,
+      lastInstalledPackageJson: PACKAGE_JSON,
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.includes('/api/chat') && init?.method?.toUpperCase() === 'POST') {
+        chatPostCount += 1;
+
+        if (chatPostCount === 1) {
+          return sseResponse([
+            { type: 'start', messageId: 'msg-t4' },
+            { type: 'data-turn', data: { turnId: 'turn-devonly', status: 'active' }, transient: true },
+            { type: 'start-step' },
+            {
+              type: 'tool-input-available',
+              toolCallId: 'tc_app',
+              toolName: 'project_write_file',
+              input: { path: 'src/App.tsx', content: 'export default () => "v2";' },
+            },
+            { type: 'finish-step' },
+            { type: 'finish' },
+          ]);
+        }
+
+        return sseResponse([
+          { type: 'start', messageId: 'msg-t4' },
+          { type: 'start-step' },
+          { type: 'text-start', id: 'txt-1' },
+          { type: 'text-delta', id: 'txt-1', delta: 'Updated App.tsx.' },
+          { type: 'text-end', id: 'txt-1' },
+          { type: 'finish-step' },
+          { type: 'finish' },
+        ]);
+      }
+
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    renderChat();
+    submitPrompt('Update heading');
+
+    await waitFor(() => expect(chatPostCount).toBe(2), { timeout: 5000 });
+
+    await waitFor(() => {
+      const runCalls = mockCallProjectTool.mock.calls.filter(([name]) => name === 'project_run_command');
+      expect(runCalls).toHaveLength(1);
+      expect(runCalls[0][1]).toMatchObject({ command: 'npm run dev', purpose: 'run' });
+    });
+  });
+
+  it('does nothing when the turn ends with budget_exceeded or an error', async () => {
+    mockFilesAtom.set({
+      '/home/project/package.json': { type: 'file', content: PACKAGE_JSON, isBinary: false },
+    });
+
+    let chatPostCount = 0;
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.includes('/api/chat') && init?.method?.toUpperCase() === 'POST') {
+        chatPostCount += 1;
+
+        if (chatPostCount === 1) {
+          return sseResponse([
+            { type: 'start', messageId: 'msg-budget' },
+            { type: 'data-turn', data: { turnId: 'turn-b', status: 'budget_exceeded' }, transient: true },
+            { type: 'start-step' },
+            { type: 'text-start', id: 'txt-b' },
+            { type: 'text-delta', id: 'txt-b', delta: 'Token budget reached.' },
+            { type: 'text-end', id: 'txt-b' },
+            { type: 'finish-step' },
+            { type: 'finish' },
+          ]);
+        }
+
+        return new Response(JSON.stringify({ error: 'Server failed' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    renderChat();
+
+    submitPrompt('First run');
+    await waitFor(() => expect(chatPostCount).toBe(1), { timeout: 5000 });
+    await screen.findByText('Token budget reached.');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(mockCallProjectTool.mock.calls.filter(([name]) => name === 'project_run_command')).toHaveLength(0);
+
+    const composer = await screen.findByPlaceholderText('What would you like to build with ORIX?');
+    fireEvent.change(composer, { target: { value: 'Second run' } });
+    fireEvent.keyDown(composer, { key: 'Enter', shiftKey: false });
+    await waitFor(() => expect(chatPostCount).toBe(2), { timeout: 5000 });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(mockCallProjectTool.mock.calls.filter(([name]) => name === 'project_run_command')).toHaveLength(0);
+  });
+
+  it('does nothing for a plain HTML site with no package.json', async () => {
+    let chatPostCount = 0;
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.includes('/api/chat') && init?.method?.toUpperCase() === 'POST') {
+        chatPostCount += 1;
+
+        if (chatPostCount === 1) {
+          return sseResponse([
+            { type: 'start', messageId: 'msg-html' },
+            { type: 'data-turn', data: { turnId: 'turn-html', status: 'active' }, transient: true },
+            { type: 'start-step' },
+            {
+              type: 'tool-input-available',
+              toolCallId: 'tc_html',
+              toolName: 'project_write_file',
+              input: { path: 'index.html', content: '<!doctype html><html><body><h1>Hi</h1></body></html>' },
+            },
+            { type: 'finish-step' },
+            { type: 'finish' },
+          ]);
+        }
+
+        return sseResponse([
+          { type: 'start', messageId: 'msg-html' },
+          { type: 'start-step' },
+          { type: 'text-start', id: 'txt-h' },
+          { type: 'text-delta', id: 'txt-h', delta: 'Created index.html.' },
+          { type: 'text-end', id: 'txt-h' },
+          { type: 'finish-step' },
+          { type: 'finish' },
+        ]);
+      }
+
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    renderChat();
+    submitPrompt('Make a static HTML page');
+
+    await waitFor(() => expect(chatPostCount).toBe(2), { timeout: 5000 });
+    await screen.findByText('Created index.html.');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    expect(mockFilesAtom.get()['/home/project/index.html']).toBeDefined();
+    expect(mockCallProjectTool.mock.calls.filter(([name]) => name === 'project_run_command')).toHaveLength(0);
+  });
+
+  it('shows a clear error message with the last lines of output when install fails and does not start dev', async () => {
+    let chatPostCount = 0;
+
+    mockFilesAtom.set({
+      '/home/project/package.json': { type: 'file', content: PACKAGE_JSON, isBinary: false },
+    });
+
+    mockCallProjectTool.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+      if (name === 'project_run_command' && args.purpose === 'install') {
+        return {
+          isError: true,
+          structuredContent: {
+            processId: 'p-install-fail',
+            command: args.command,
+            purpose: 'install',
+            status: 'exited',
+            exitCode: 1,
+            isError: true,
+            error: 'Command exited with code 1.',
+            output:
+              'resolving packages...\nnpm ERR! 404 Not Found - GET https://registry.npmjs.org/bad-pkg\nnpm ERR! bad-pkg@1.0.0 is not in this registry.',
+          },
+        };
+      }
+
+      return { structuredContent: {} };
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.includes('/api/chat') && init?.method?.toUpperCase() === 'POST') {
+        chatPostCount += 1;
+
+        return sseResponse([
+          { type: 'start', messageId: 'msg-fail' },
+          { type: 'start-step' },
+          { type: 'text-start', id: 'txt-f' },
+          { type: 'text-delta', id: 'txt-f', delta: 'Ready to install.' },
+          { type: 'text-end', id: 'txt-f' },
+          { type: 'finish-step' },
+          { type: 'finish' },
+        ]);
+      }
+
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    renderChat();
+    submitPrompt('Install dependencies');
+
+    await waitFor(() => expect(chatPostCount).toBe(1), { timeout: 5000 });
+
+    // Only install ran; dev server must NOT start after failed install
+    await waitFor(() => {
+      const runCalls = mockCallProjectTool.mock.calls.filter(([name]) => name === 'project_run_command');
+      expect(runCalls).toHaveLength(1);
+      expect(runCalls[0][1]).toMatchObject({ purpose: 'install' });
+    });
+
+    // User sees the error alert with the last lines of install output
+    await waitFor(() => {
+      const alertText = screen.getByText(/bad-pkg@1\.0\.0 is not in this registry/);
+      expect(alertText).toBeInTheDocument();
+    });
+  });
+});

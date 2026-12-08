@@ -11,6 +11,7 @@ import { workbenchStore } from '~/lib/stores/workbench';
 import { webcontainer } from '~/lib/webcontainer';
 import { WORK_DIR } from '~/utils/constants';
 import { path } from '~/utils/path';
+import { findRootPackageJson } from '~/utils/projectBootstrap';
 import type { ProjectCommands } from '~/utils/projectCommands';
 
 const MAX_TEXT_BYTES = 256_000;
@@ -26,6 +27,25 @@ interface ProcessRecord {
   done: Promise<void>;
   truncated: boolean;
   outputDone: boolean;
+}
+
+export interface ProjectProcessSnapshot {
+  hasRunningInstall: boolean;
+  hasRunningDevServer: boolean;
+  lastInstalledPackageJson?: string;
+}
+
+const INSTALL_CMD_PATTERN = /\b(?:npm|pnpm|yarn|bun)\s+(?:i|install|ci|add)\b/i;
+
+const DEV_CMD_PATTERN =
+  /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|preview)\b|\b(?:vite|next|astro|nuxt|serve)\b/i;
+
+function isInstallProcess(record: Pick<ProcessRecord, 'command' | 'purpose'>): boolean {
+  return record.purpose === 'install' || (record.purpose === 'other' && INSTALL_CMD_PATTERN.test(record.command));
+}
+
+function isDevProcess(record: Pick<ProcessRecord, 'command' | 'purpose'>): boolean {
+  return record.purpose === 'run' || (record.purpose === 'other' && DEV_CMD_PATTERN.test(record.command));
 }
 
 const MAX_PROCESSES = 50;
@@ -229,6 +249,8 @@ export async function createProjectMcpBridge() {
   const bridgeProjectGeneration = workbenchStore.projectGeneration.get();
   const bridgeChatId = chatId.get();
   const processes = new Map<string, ProcessRecord>();
+
+  let lastInstalledPackageJson: string | undefined;
 
   const unknownProcess = (processId: string) =>
     failure(new Error(`Unknown process: ${processId}. Copy the exact processId from the project_run_command result.`));
@@ -816,6 +838,19 @@ export async function createProjectMcpBridge() {
           void process.exit
             .then(async (exitCode) => {
               record.exitCode = exitCode;
+
+              if (
+                exitCode === 0 &&
+                workbenchStore.projectGeneration.get() === bridgeProjectGeneration &&
+                isInstallProcess(record)
+              ) {
+                const manifest = findRootPackageJson(workbenchStore.files.get());
+
+                if (manifest) {
+                  lastInstalledPackageJson = manifest.content;
+                }
+              }
+
               await record.done;
 
               if (workbenchStore.projectGeneration.get() === bridgeProjectGeneration && chatId.get() === bridgeChatId) {
@@ -942,6 +977,15 @@ export async function createProjectMcpBridge() {
 
   return {
     generation: () => bridgeProjectGeneration,
+    getProcessSnapshot(): ProjectProcessSnapshot {
+      const records = [...processes.values()];
+
+      return {
+        hasRunningInstall: records.some((record) => record.exitCode === undefined && isInstallProcess(record)),
+        hasRunningDevServer: records.some((record) => record.exitCode === undefined && isDevProcess(record)),
+        lastInstalledPackageJson,
+      };
+    },
     async callTool(
       name: string,
       args: Record<string, unknown>,
@@ -980,7 +1024,21 @@ export async function createProjectMcpBridge() {
   };
 }
 
-let sharedBridge: { generation: number; promise: ReturnType<typeof createProjectMcpBridge> } | undefined;
+type BridgeInstance = Awaited<ReturnType<typeof createProjectMcpBridge>>;
+
+let sharedBridge: { generation: number; promise: Promise<BridgeInstance>; bridge?: BridgeInstance } | undefined;
+
+/** Read active install/dev process status for the current project generation. */
+export function getProjectProcessSnapshot(): ProjectProcessSnapshot {
+  if (sharedBridge?.generation !== workbenchStore.projectGeneration.get() || !sharedBridge.bridge) {
+    return {
+      hasRunningInstall: false,
+      hasRunningDevServer: false,
+    };
+  }
+
+  return sharedBridge.bridge.getProcessSnapshot();
+}
 
 export async function callProjectMcpTool(
   name: string,
@@ -1000,6 +1058,11 @@ export async function callProjectMcpTool(
   if (sharedBridge?.generation !== currentGeneration) {
     const previous = sharedBridge;
 
+    const connection: { generation: number; promise: Promise<BridgeInstance>; bridge?: BridgeInstance } = {
+      generation: currentGeneration,
+      promise: Promise.resolve(undefined as unknown as BridgeInstance),
+    };
+
     const promise = (async () => {
       const oldBridge = await previous?.promise.catch(() => undefined);
       await oldBridge?.close();
@@ -1008,9 +1071,13 @@ export async function callProjectMcpTool(
         throw new Error('The active project changed before this tool could start.');
       }
 
-      return createProjectMcpBridge();
+      const bridge = await createProjectMcpBridge();
+      connection.bridge = bridge;
+
+      return bridge;
     })();
-    sharedBridge = { generation: currentGeneration, promise };
+    connection.promise = promise;
+    sharedBridge = connection;
   }
 
   const connection = sharedBridge;
