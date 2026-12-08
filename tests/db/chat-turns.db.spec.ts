@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execSync } from 'node:child_process';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -10,11 +10,11 @@ interface LocalSupabaseEnv {
 
 function detectLocalSupabase(): LocalSupabaseEnv | null {
   try {
-    const raw = execFileSync(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['supabase', 'status', '-o', 'json'], {
+    const raw = execSync('npx supabase status -o json', {
       cwd: process.cwd(),
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 15_000,
+      timeout: 45_000,
     });
 
     const jsonStart = raw.indexOf('{');
