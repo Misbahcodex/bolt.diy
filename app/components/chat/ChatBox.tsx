@@ -19,6 +19,7 @@ import { IconButton } from '~/components/ui/IconButton';
 import { ExpoQrModal } from '~/components/workbench/ExpoQrModal';
 import type { ElementInfo } from '~/components/workbench/Inspector';
 import { isManagedAiUiEnabled } from '~/lib/ai/managed-mode';
+import { resolveModeState } from '~/lib/common/agentMode';
 import { creditsStore, isCreditsExhausted, openUpgradeModal } from '~/lib/stores/credits';
 import { isGitHubConnected } from '~/lib/stores/githubConnection';
 import { isGitLabConnected } from '~/lib/stores/gitlabConnection';
@@ -101,6 +102,8 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
   const netlifyConnected = !!useStore(netlifyConnection).user;
   const creditsState = useStore(creditsStore);
   const creditsLocked = isCreditsExhausted(creditsState);
+
+  const modeState = resolveModeState(props.agentMode !== undefined ? props.agentMode : props.chatMode !== 'discuss');
 
   const canSubmit =
     !creditsLocked && !props.isStreaming && (managedUi || Boolean(props.providerList && props.providerList.length > 0));
@@ -472,27 +475,14 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
               <DropdownMenu.Trigger asChild>
                 <button
                   type="button"
-                  title={props.chatMode === 'discuss' ? 'Discuss Mode' : 'Agent Mode'}
+                  title={`${modeState.label} Mode`}
                   className={classNames(
                     'transition-all flex items-center gap-1 rounded-md px-1.5 py-1 text-xs',
-                    props.chatMode === 'discuss'
-                      ? 'bg-bolt-elements-item-backgroundAccent text-bolt-elements-item-contentAccent'
-                      : props.agentMode
-                        ? 'bg-bolt-elements-item-backgroundAccent text-bolt-elements-item-contentAccent'
-                        : 'bg-bolt-elements-item-backgroundDefault text-bolt-elements-item-contentDefault hover:bg-bolt-elements-item-backgroundActive',
+                    'bg-bolt-elements-item-backgroundAccent text-bolt-elements-item-contentAccent',
                   )}
                 >
-                  {props.chatMode === 'discuss' ? (
-                    <>
-                      <div className="i-ph:chats text-lg" />
-                      <span>Discuss</span>
-                    </>
-                  ) : (
-                    <>
-                      <div className="i-ph:robot text-lg" />
-                      <span>Agent</span>
-                    </>
-                  )}
+                  <div className={`${modeState.icon} text-lg`} />
+                  <span>{modeState.label}</span>
                   <div className="i-ph:caret-down text-sm" />
                 </button>
               </DropdownMenu.Trigger>
@@ -514,7 +504,7 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
                       'text-bolt-elements-textPrimary',
                       'hover:bg-bolt-elements-item-backgroundActive',
                       'focus:outline-none',
-                      props.chatMode === 'build' && props.agentMode && 'bg-bolt-elements-item-backgroundAccent',
+                      modeState.agentMode && 'bg-bolt-elements-item-backgroundAccent',
                     )}
                     onSelect={() => {
                       props.setChatMode?.('build');
@@ -535,7 +525,7 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
                         ? 'text-bolt-elements-textPrimary hover:bg-bolt-elements-item-backgroundActive cursor-pointer'
                         : 'text-bolt-elements-textTertiary opacity-50 cursor-not-allowed',
                       'focus:outline-none',
-                      props.chatMode === 'discuss' && 'bg-bolt-elements-item-backgroundAccent',
+                      !modeState.agentMode && 'bg-bolt-elements-item-backgroundAccent',
                     )}
                     onSelect={() => {
                       props.setChatMode?.('discuss');

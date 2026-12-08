@@ -14,6 +14,7 @@ import { isManagedAiUiEnabled, ORIX_MANAGED_PROVIDER_LABEL } from '~/lib/ai/mana
 import { API_KEYS_UPDATED_EVENT, type ApiKeysUpdatedDetail } from '~/lib/api/apiKeys';
 import { removeSecureCookie, setSecureCookie } from '~/lib/api/secure-cookies';
 import { isServerAgentTool } from '~/lib/common/agentLoop';
+import { AGENT_MODE_COOKIE_KEY, resolveInitialAgentMode, resolveModeState } from '~/lib/common/agentMode';
 import { getChatRequestFiles } from '~/lib/common/chatRequestFiles';
 import { STARTER_BUILD_FLAG } from '~/lib/common/starterBuild';
 import { requiresApproval } from '~/lib/common/toolApproval';
@@ -231,9 +232,18 @@ export const ChatImpl = memo(
     const { showChat } = useStore(chatStore);
     const [animationScope, animate] = useAnimate();
     const [apiKeys, setApiKeys] = useState<Record<string, string>>({});
-    const [chatMode, setChatMode] = useState<'discuss' | 'build'>('build');
     const terminalContexts = useStore(terminalContextAttachments);
-    const [agentMode, setAgentMode] = useState(() => Cookies.get('agentMode') === 'true');
+
+    const [agentMode, setAgentModeState] = useState(() => resolveInitialAgentMode(Cookies.get(AGENT_MODE_COOKIE_KEY)));
+
+    const modeState = resolveModeState(agentMode);
+    const chatMode = modeState.chatMode;
+
+    const updateAgentMode = useCallback((enabled: boolean) => {
+      setAgentModeState(enabled);
+      setSecureCookie(AGENT_MODE_COOKIE_KEY, String(enabled), { expires: 30 });
+    }, []);
+
     const [selectedElement, setSelectedElement] = useState<ElementInfo | null>(null);
     const mcpSettings = useMCPStore((state) => state.settings);
     const installedPlugins = usePluginStore((state) => state.plugins);
@@ -1351,13 +1361,10 @@ export const ChatImpl = memo(
         llmErrorAlert={llmErrorAlert}
         clearLlmErrorAlert={clearApiErrorAlert}
         progressAnnotations={progressAnnotations}
-        chatMode={chatMode}
-        setChatMode={setChatMode}
-        agentMode={agentMode}
-        setAgentMode={(enabled) => {
-          setAgentMode(enabled);
-          setSecureCookie('agentMode', String(enabled), { expires: 30 });
-        }}
+        chatMode={modeState.chatMode}
+        setChatMode={(nextMode) => updateAgentMode(nextMode === 'build')}
+        agentMode={modeState.agentMode}
+        setAgentMode={updateAgentMode}
         designScheme={designScheme}
         setDesignScheme={setDesignScheme}
         selectedElement={selectedElement}

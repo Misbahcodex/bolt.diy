@@ -7,6 +7,7 @@ import { ImportFolderButton } from './ImportFolderButton';
 import { ImportZipButton } from './ImportZipButton';
 import { SpeechRecognitionButton } from './SpeechRecognition';
 import { ToolAccessMenu } from './ToolAccessMenu';
+import { resolveModeState } from '~/lib/common/agentMode';
 import { creditsStore, isCreditsExhausted, openUpgradeModal } from '~/lib/stores/credits';
 import { classNames } from '~/utils/classNames';
 
@@ -52,12 +53,14 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
   isListening = false,
   startListening,
   stopListening,
-  agentMode = true,
+  agentMode,
   setAgentMode,
-  chatMode = 'build',
+  chatMode,
   setChatMode,
   importChat,
 }) => {
+  const effectiveAgentMode = agentMode !== undefined ? agentMode : chatMode !== 'discuss';
+  const modeState = resolveModeState(effectiveAgentMode);
   const localTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const activeTextareaRef = textareaRef || localTextareaRef;
   const importTriggersRef = useRef<HTMLDivElement | null>(null);
@@ -272,22 +275,16 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    if (setChatMode) {
-                      setChatMode(chatMode === 'build' ? 'discuss' : 'build');
-                    }
+                    const nextAgentMode = !modeState.agentMode;
 
-                    setAgentMode(!agentMode);
+                    setChatMode?.(resolveModeState(nextAgentMode).chatMode);
+                    setAgentMode(nextAgentMode);
                   }}
                   className="inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg border border-[#d4e5e2] dark:border-[#2B414B] bg-white dark:bg-[#152D35] text-[#112031] dark:text-[#F8FFFE] hover:border-[#345B63] dark:hover:border-[#7DB7B0] shadow-xs text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#345B63]/40 dark:focus-visible:ring-[#7DB7B0]/45"
                   title="Toggle Agent / Discuss Mode"
                 >
-                  <div
-                    className={classNames(
-                      'text-[15px] text-[#345B63] dark:text-[#7DB7B0]',
-                      chatMode === 'build' ? 'i-ph:robot' : 'i-ph:chats',
-                    )}
-                  />
-                  <span className="capitalize">{chatMode === 'build' ? 'Agent' : 'Discuss'}</span>
+                  <div className={classNames('text-[15px] text-[#345B63] dark:text-[#7DB7B0]', modeState.icon)} />
+                  <span className="capitalize">{modeState.label}</span>
                 </button>
               )}
 
