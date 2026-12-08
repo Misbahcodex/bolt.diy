@@ -267,7 +267,7 @@ async function ensureCreditAccountRow(
 
     const country = typeof meta.country === 'string' && meta.country.trim() ? meta.country.trim() : 'PK';
 
-    await supabase.from('profiles').upsert(
+    const { error: profileUpsertError } = await supabase.from('profiles').upsert(
       {
         id: userId,
         email: authUser.email,
@@ -279,7 +279,17 @@ async function ensureCreditAccountRow(
       { onConflict: 'id', ignoreDuplicates: true },
     );
 
-    await supabase.from('credit_accounts').upsert(
+    if (profileUpsertError) {
+      logger.error('Fallback profile provisioning failed', profileUpsertError.message);
+      throw new ApiError('Unable to provision user profile for billing right now.', {
+        status: 503,
+        code: 'billing_unavailable',
+        isRetryable: true,
+        provider: PUBLIC_GATEWAY_PROVIDER_LABEL,
+      });
+    }
+
+    const { error: accountUpsertError } = await supabase.from('credit_accounts').upsert(
       {
         user_id: userId,
         balance: DEFAULT_STARTING_CREDITS,
@@ -288,17 +298,31 @@ async function ensureCreditAccountRow(
       { onConflict: 'user_id', ignoreDuplicates: true },
     );
 
-    const { data: ensuredAccount } = await supabase
+    if (accountUpsertError) {
+      logger.error('Fallback credit_accounts provisioning failed', accountUpsertError.message);
+      throw new ApiError('Unable to provision credit account right now.', {
+        status: 503,
+        code: 'billing_unavailable',
+        isRetryable: true,
+        provider: PUBLIC_GATEWAY_PROVIDER_LABEL,
+      });
+    }
+
+    const { data: ensuredAccount, error: selectAccountError } = await supabase
       .from('credit_accounts')
       .select('id, user_id, balance, reserved_balance, lifetime_granted, lifetime_spent, last_refill_at, updated_at')
       .eq('user_id', userId)
       .maybeSingle();
 
-    if (!ensuredAccount?.id) {
+    if (selectAccountError || !ensuredAccount?.id) {
+      if (selectAccountError) {
+        logger.error('Fallback credit_accounts lookup failed', selectAccountError.message);
+      }
+
       return null;
     }
 
-    await supabase.from('credit_transactions').upsert(
+    const { error: welcomeTxError } = await supabase.from('credit_transactions').upsert(
       {
         account_id: ensuredAccount.id,
         amount: DEFAULT_STARTING_CREDITS,
@@ -307,12 +331,27 @@ async function ensureCreditAccountRow(
         idempotency_key: `welcome_bonus_${userId}`,
         description: 'Initial Free Starting Credits',
       },
-      { onConflict: 'idempotency_key', ignoreDuplicates: true },
+      { onConflict: 'account_id,idempotency_key', ignoreDuplicates: true },
     );
+
+    if (welcomeTxError) {
+      logger.error('Fallback welcome bonus ledger insert failed', welcomeTxError.message);
+      throw new ApiError('Unable to record welcome bonus credit transaction right now.', {
+        status: 503,
+        code: 'billing_unavailable',
+        isRetryable: true,
+        provider: PUBLIC_GATEWAY_PROVIDER_LABEL,
+      });
+    }
 
     return ensuredAccount as Record<string, unknown>;
   } catch (error) {
+    if (error instanceof ApiError) {
+      throw error;
+    }
+
     logger.warn('Fallback credit account provisioning failed', error instanceof Error ? error.message : String(error));
+
     return null;
   }
 }

@@ -1,9 +1,41 @@
-import type { AutoPilotTier } from '~/lib/.server/ai-gateway';
+import { PUBLIC_GATEWAY_PROVIDER_LABEL, type AutoPilotTier } from '~/lib/.server/ai-gateway';
+import { ApiError } from '~/lib/.server/api/errors';
 import { createServiceRoleSupabaseClient } from '~/lib/.server/supabase/admin';
 import { isSupabaseServiceRoleConfigured } from '~/lib/.server/supabase/env';
 import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('billing.turns');
+
+function buildTurnDatabaseError(operation: string, error: { code?: string; message?: string }): ApiError {
+  const code = String(error.code ?? '');
+  const msg = String(error.message ?? 'Unknown database error');
+  const lower = msg.toLowerCase();
+
+  const isMissingSchema =
+    code === 'PGRST202' ||
+    code === '42883' ||
+    code === '42P01' ||
+    lower.includes('could not find the function') ||
+    lower.includes('does not exist');
+
+  logger.error(
+    `Chat turn RPC ${operation} failed (${code || 'unknown'}): ${msg}${
+      isMissingSchema ? ' — apply migration 20261208000002_chat_turns.sql to this Supabase project.' : ''
+    }`,
+  );
+
+  return new ApiError(
+    isMissingSchema
+      ? 'Chat turn tracking is unavailable because required database migrations have not been applied. Please apply database migrations or contact support.'
+      : 'Unable to track chat turns in the database right now. Please try again.',
+    {
+      status: 503,
+      code: isMissingSchema ? 'database_migration_required' : 'billing_unavailable',
+      isRetryable: !isMissingSchema,
+      provider: PUBLIC_GATEWAY_PROVIDER_LABEL,
+    },
+  );
+}
 
 export const DEFAULT_MAX_CONTINUATIONS_PER_TURN = 40;
 
@@ -127,14 +159,18 @@ export async function createChatTurn(params: {
     });
 
     if (error) {
-      logger.warn('create_chat_turn RPC failed', error.message);
-      return null;
+      throw buildTurnDatabaseError('create_chat_turn', error);
     }
 
     return parseTurnRecord(data);
   } catch (error) {
-    logger.warn('Failed to create chat turn', error instanceof Error ? error.message : String(error));
-    return null;
+    if (error instanceof ApiError) {
+      throw error;
+    }
+
+    const message = error instanceof Error ? error.message : String(error);
+    logger.error('Unexpected error creating chat turn', message);
+    throw buildTurnDatabaseError('create_chat_turn', { message });
   }
 }
 
@@ -163,8 +199,7 @@ export async function claimChatTurnContinuation(params: {
     });
 
     if (claimError) {
-      logger.warn('claim_chat_turn_continuation RPC failed', claimError.message);
-      return { outcome: 'invalid' };
+      throw buildTurnDatabaseError('claim_chat_turn_continuation', claimError);
     }
 
     const claimedTurn = parseTurnRecord(claimedData);
@@ -177,12 +212,16 @@ export async function claimChatTurnContinuation(params: {
       }
 
       // Token budget was already reached by an earlier step; atomically mark budget_exceeded and stop.
-      const { data: exceededData } = await supabase.rpc('mark_chat_turn_budget_exceeded', {
+      const { data: exceededData, error: exceedError } = await supabase.rpc('mark_chat_turn_budget_exceeded', {
         p_turn_id: params.turnId,
         p_user_id: params.userId,
         p_max_continuations: limits.maxContinuationsPerTurn,
         p_max_tokens: limits.maxTokensPerTurn,
       });
+
+      if (exceedError) {
+        throw buildTurnDatabaseError('mark_chat_turn_budget_exceeded', exceedError);
+      }
 
       return {
         outcome: 'budget_exceeded',
@@ -199,8 +238,7 @@ export async function claimChatTurnContinuation(params: {
     });
 
     if (exceedError) {
-      logger.warn('mark_chat_turn_budget_exceeded RPC failed', exceedError.message);
-      return { outcome: 'invalid' };
+      throw buildTurnDatabaseError('mark_chat_turn_budget_exceeded', exceedError);
     }
 
     const exceededTurn = parseTurnRecord(exceededData);
@@ -211,8 +249,13 @@ export async function claimChatTurnContinuation(params: {
 
     return { outcome: 'invalid' };
   } catch (error) {
-    logger.warn('claimChatTurnContinuation error', error instanceof Error ? error.message : String(error));
-    return { outcome: 'invalid' };
+    if (error instanceof ApiError) {
+      throw error;
+    }
+
+    const message = error instanceof Error ? error.message : String(error);
+    logger.error('Unexpected error claiming chat turn continuation', message);
+    throw buildTurnDatabaseError('claim_chat_turn_continuation', { message });
   }
 }
 

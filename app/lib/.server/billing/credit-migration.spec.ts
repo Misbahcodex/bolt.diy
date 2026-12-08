@@ -16,22 +16,28 @@ function readSqlTest(filename: string): string {
 function extractFunctionBlock(sql: string, functionName: string): string {
   const marker = `CREATE OR REPLACE FUNCTION public.${functionName}(`;
   const start = sql.indexOf(marker);
+
   if (start === -1) {
     throw new Error(`Missing function definition: ${functionName}`);
   }
+
   const end = sql.indexOf('$$;', start);
+
   if (end === -1) {
     throw new Error(`Unterminated function body: ${functionName}`);
   }
+
   return sql.slice(start, end + 3);
 }
 
 function extractAfterValidation(fnSql: string): string {
   const marker = '-- 2. Input Validation';
   const idx = fnSql.indexOf(marker);
+
   if (idx === -1) {
     throw new Error('Missing "-- 2. Input Validation" section');
   }
+
   return fnSql.slice(idx).replace(/\r\n/g, '\n');
 }
 
@@ -39,16 +45,15 @@ function extractAfterValidation(fnSql: string): string {
  * Faithful TypeScript mirror of the PostgreSQL 17 / PostgREST authorization guard
  * in `supabase/migrations/20261203000001_fix_credit_rpc_jwt_claims.sql`.
  */
-function evaluatePg17ServiceRoleAuth(gucs: {
-  claimsRaw?: string | null;
-  legacyClaimRole?: string | null;
-}): void {
+function evaluatePg17ServiceRoleAuth(gucs: { claimsRaw?: string | null; legacyClaimRole?: string | null }): void {
   const raw = gucs.claimsRaw?.trim() ?? '';
+
   if (!raw) {
     throw new Error('Access denied: credit mutation procedures require service_role privileges.');
   }
 
   let parsed: unknown;
+
   try {
     parsed = JSON.parse(raw);
   } catch {
@@ -60,13 +65,20 @@ function evaluatePg17ServiceRoleAuth(gucs: {
   }
 
   const roleValue = (parsed as Record<string, unknown>).role;
-  const roleText = typeof roleValue === 'string' ? roleValue : roleValue === null || roleValue === undefined ? null : JSON.stringify(roleValue);
+
+  const roleText =
+    typeof roleValue === 'string'
+      ? roleValue
+      : roleValue === null || roleValue === undefined
+        ? null
+        : JSON.stringify(roleValue);
 
   if (roleText !== 'service_role') {
     throw new Error('Access denied: credit mutation procedures require service_role privileges.');
   }
 
   const legacy = gucs.legacyClaimRole?.trim() ?? '';
+
   if (legacy && legacy !== 'service_role') {
     throw new Error('Access denied: credit mutation procedures require service_role privileges.');
   }
@@ -109,6 +121,7 @@ interface SimTransaction {
 function createCreditRpcHarness(initialBalance = 100) {
   const userId = 'usr_test_1111';
   const accountId = 'acc_test_1111';
+
   const account: SimAccount = {
     id: accountId,
     userId,
@@ -116,7 +129,9 @@ function createCreditRpcHarness(initialBalance = 100) {
     reservedBalance: 0,
     lifetimeSpent: 0,
   };
+
   const reservations = new Map<string, SimReservation>();
+
   const transactions: SimTransaction[] = [
     {
       accountId,
@@ -127,18 +142,22 @@ function createCreditRpcHarness(initialBalance = 100) {
       idempotencyKey: `welcome_bonus_${userId}`,
     },
   ];
+
   let seq = 0;
   let lockChain = Promise.resolve();
   let nowMs = Date.UTC(2026, 11, 3, 15, 0, 0);
 
   async function withAccountLock<T>(fn: () => T): Promise<T> {
     let release!: () => void;
+
     const nextLock = new Promise<void>((resolveLock) => {
       release = resolveLock;
     });
+
     const prev = lockChain;
     lockChain = prev.then(() => nextLock);
     await prev;
+
     try {
       // Simulate microtask boundary while holding FOR UPDATE lock
       await Promise.resolve();
@@ -173,6 +192,7 @@ function createCreditRpcHarness(initialBalance = 100) {
         if (params.amount <= 0) {
           throw new Error('Invalid reservation amount');
         }
+
         if (params.accountId !== account.id || params.userId !== account.userId) {
           throw new Error('Tenant authorization mismatch');
         }
@@ -180,6 +200,7 @@ function createCreditRpcHarness(initialBalance = 100) {
         const existing = [...reservations.values()].find(
           (r) => r.accountId === params.accountId && r.idempotencyKey === params.idempotencyKey,
         );
+
         if (existing) {
           if (
             existing.userId !== params.userId ||
@@ -187,8 +208,11 @@ function createCreditRpcHarness(initialBalance = 100) {
             existing.provider !== params.provider ||
             existing.model !== params.model
           ) {
-            throw new Error(`Idempotency conflict: key ${params.idempotencyKey} already exists with conflicting parameters.`);
+            throw new Error(
+              `Idempotency conflict: key ${params.idempotencyKey} already exists with conflicting parameters.`,
+            );
           }
+
           return {
             status: 'already_reserved',
             reservation_id: existing.id,
@@ -203,6 +227,7 @@ function createCreditRpcHarness(initialBalance = 100) {
 
         account.balance = Number((account.balance - params.amount).toFixed(4));
         account.reservedBalance = Number((account.reservedBalance + params.amount).toFixed(4));
+
         const id = `res_${++seq}`;
         reservations.set(id, {
           id,
@@ -240,24 +265,36 @@ function createCreditRpcHarness(initialBalance = 100) {
       evaluatePg17ServiceRoleAuth(gucs);
       return withAccountLock(() => {
         const res = reservations.get(params.reservationId);
+
         if (!res) {
           throw new Error('Reservation not found');
         }
+
         if (params.userId && res.userId !== params.userId) {
           throw new Error('Tenant authorization mismatch');
         }
+
         if (res.status === 'settled') {
           if (res.amountSettled !== params.actualUsage) {
             throw new Error('Invalid state transition');
           }
+
           return { status: 'already_settled', amount_refunded: 0, available_balance: account.balance };
         }
+
         if (res.status === 'cancelled') {
           throw new Error('Invalid state transition: cannot settle cancelled reservation');
         }
+
         if (res.status === 'expired') {
-          return { status: 'already_expired', amount_refunded: 0, amount_settled: 0, available_balance: account.balance };
+          return {
+            status: 'already_expired',
+            amount_refunded: 0,
+            amount_settled: 0,
+            available_balance: account.balance,
+          };
         }
+
         if (params.actualUsage > res.amountReserved) {
           throw new Error('Actual usage exceeds reserved amount');
         }
@@ -275,6 +312,7 @@ function createCreditRpcHarness(initialBalance = 100) {
             type: 'refund',
             idempotencyKey: `expire_refund_${res.idempotencyKey}`,
           });
+
           return {
             status: 'expired',
             amount_settled: 0,
@@ -327,18 +365,23 @@ function createCreditRpcHarness(initialBalance = 100) {
       evaluatePg17ServiceRoleAuth(gucs);
       return withAccountLock(() => {
         const res = reservations.get(params.reservationId);
+
         if (!res) {
           throw new Error('Reservation not found');
         }
+
         if (params.userId && res.userId !== params.userId) {
           throw new Error('Tenant authorization mismatch');
         }
+
         if (res.status === 'cancelled') {
           return { status: 'already_cancelled', amount_refunded: 0, available_balance: account.balance };
         }
+
         if (res.status === 'settled') {
           throw new Error('Invalid state transition: cannot cancel already-settled reservation');
         }
+
         if (res.status === 'expired') {
           return { status: 'already_expired', amount_refunded: 0, available_balance: account.balance };
         }
@@ -393,6 +436,7 @@ describe('PG 17 Credit RPC JWT Claims Migration Verification', () => {
 
     // Never weaken RLS or grant execution to anon/authenticated/PUBLIC
     expect(fixMigration).not.toMatch(/DISABLE\s+ROW\s+LEVEL\s+SECURITY/i);
+
     for (const stmt of fixMigration.split(';')) {
       expect(stmt).not.toMatch(/\bGRANT\s+EXECUTE\b[\s\S]*\bTO\s+(?:[^;]*,\s*)?(anon|authenticated|PUBLIC)\b/i);
     }
@@ -416,6 +460,7 @@ describe('PG 17 Credit RPC JWT Claims Migration Verification', () => {
 
       // Must NOT fall back to SESSION_USER or CURRENT_USER in authorization conditionals
       const authSection = fixFn.slice(0, fixFn.indexOf('-- 2. Input Validation'));
+
       const executableAuthLines = authSection
         .split(/\r?\n/)
         .filter((line) => !line.trimStart().startsWith('--'))
@@ -461,6 +506,7 @@ describe('PG 17 Credit RPC JWT Claims Migration Verification', () => {
       iat: 1700000000,
       exp: 2000000000,
     });
+
     const harness = createCreditRpcHarness(100);
 
     // 1. Valid service_role JWT claims (even when legacy claim.role is empty as in PG17)
@@ -572,7 +618,12 @@ describe('PG 17 Credit RPC JWT Claims Migration Verification', () => {
       { claimsRaw: validClaims },
       { reservationId: res1.reservation_id, actualUsage: 10, userId: harness.userId },
     );
-    expect(settle1).toMatchObject({ status: 'success', amount_settled: 10, amount_refunded: 15, available_balance: 90 });
+    expect(settle1).toMatchObject({
+      status: 'success',
+      amount_settled: 10,
+      amount_refunded: 15,
+      available_balance: 90,
+    });
 
     // 9. Cancellation and refund
     const resCancel = await harness.reserveCredits(
@@ -634,11 +685,17 @@ describe('PG 17 Credit RPC JWT Claims Migration Verification', () => {
 
     // 11. Expired reservation -> full refund + already_expired on replay
     harness.advanceTimeMs(15 * 60_000);
+
     const expiredSettle = await harness.settleReservation(
       { claimsRaw: validClaims },
       { reservationId: resIdem.reservation_id, actualUsage: 5, userId: harness.userId },
     );
-    expect(expiredSettle).toMatchObject({ status: 'expired', amount_settled: 0, amount_refunded: 10, available_balance: 90 });
+    expect(expiredSettle).toMatchObject({
+      status: 'expired',
+      amount_settled: 0,
+      amount_refunded: 10,
+      available_balance: 90,
+    });
 
     const expiredReplay = await harness.settleReservation(
       { claimsRaw: validClaims },
@@ -717,7 +774,7 @@ describe('PG 17 Credit RPC JWT Claims Migration Verification', () => {
     const backfillSql = readMigration('20261208000001_backfill_and_ensure_user_account.sql');
     expect(backfillSql).toContain('ON CONFLICT (id) DO NOTHING');
     expect(backfillSql).toContain('ON CONFLICT (user_id) DO NOTHING');
-    expect(backfillSql).toContain('ON CONFLICT (idempotency_key) DO NOTHING');
+    expect(backfillSql).toContain('ON CONFLICT (account_id, idempotency_key) DO NOTHING');
     expect(backfillSql).toContain('pg_catalog.pg_advisory_xact_lock');
 
     const ensureFn = extractFunctionBlock(backfillSql, 'ensure_user_account_and_credits');

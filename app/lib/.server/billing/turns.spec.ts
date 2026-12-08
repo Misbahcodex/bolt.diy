@@ -928,4 +928,116 @@ describe('Server-tracked chat_turns: rate limits, single-turn billing, classifie
     expect(sql).toContain('ADD COLUMN IF NOT EXISTS turn_id UUID');
     expect(billingModule.DEFAULT_MAX_CONTINUATIONS_PER_TURN).toBe(40);
   });
+
+  it('fails clearly with 503 database_migration_required and refunds credits when create_chat_turn RPC is missing on DB', async () => {
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 100 },
+      planTiers: { [freeUser.id]: 'free' },
+      turns: new Map(),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    // Override create_chat_turn to simulate hosted DB missing migration 20261208000002
+    const origSpy = vi.mocked(adminModule.createServiceRoleSupabaseClient);
+    const baseClient = origSpy.getMockImplementation()?.();
+    const wrappedClient = createMockMissingCreateTurnClient(db);
+    origSpy.mockReturnValue(wrappedClient as never);
+    void baseClient;
+
+    fetchMock.mockResolvedValueOnce(buildClassifierResponse(2));
+
+    const res = await postChat({
+      chatMode: 'build',
+      messages: [
+        { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Build a full landing page with animations' }] },
+      ],
+    });
+
+    expect(res.status).toBe(503);
+
+    const body = (await res.json()) as { code?: string; message?: string };
+    expect(body.code).toBe('database_migration_required');
+    expect(body.message).toMatch(/migrations/i);
+    expect(db.rpcCalls.filter((c) => c.fn === 'cancel_credit_reservation')).toHaveLength(1);
+  });
 });
+
+function createMockMissingCreateTurnClient(state: MockTurnDbState) {
+  return {
+    from: (table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: (_col: string, uid: string) => ({
+              maybeSingle: async () => ({ data: { plan_tier: state.planTiers[uid] ?? 'free' }, error: null }),
+            }),
+          }),
+        };
+      }
+
+      if (table === 'credit_accounts') {
+        return {
+          select: () => ({
+            eq: (_col: string, uid: string) => ({
+              maybeSingle: async () => ({
+                data: { id: `acc_${uid}`, balance: state.balances[uid] ?? 0, reserved_balance: 0 },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      }
+
+      if (table === 'api_audit_logs') {
+        return {
+          insert: async (row: Record<string, unknown>) => {
+            state.auditInserts.push(row);
+            return { data: null, error: null };
+          },
+        };
+      }
+
+      return {};
+    },
+    rpc: async (fn: string, args: Record<string, unknown>) => {
+      state.rpcCalls.push({ fn, args });
+
+      if (fn === 'create_chat_turn') {
+        return {
+          data: null,
+          error: {
+            code: 'PGRST202',
+            message: 'Could not find the function public.create_chat_turn in the schema cache',
+          },
+        };
+      }
+
+      if (fn === 'reserve_credits') {
+        return {
+          data: {
+            status: 'success',
+            reservation_id: 'res_missing_rpc_1',
+            account_id: 'acc_1',
+            user_id: args.p_user_id,
+            amount_reserved: args.p_amount,
+            available_balance: 98,
+            reserved_balance: args.p_amount,
+            expires_at: '2026-12-30T00:00:00.000Z',
+          },
+          error: null,
+        };
+      }
+
+      if (fn === 'cancel_credit_reservation') {
+        return {
+          data: { status: 'cancelled', reservation_id: args.p_reservation_id, amount_reserved: 2, amount_refunded: 2 },
+          error: null,
+        };
+      }
+
+      return { data: null, error: null };
+    },
+  };
+}

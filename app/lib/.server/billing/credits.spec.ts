@@ -8,12 +8,12 @@ import {
   getCreditSummaryForUser,
   shouldEnforceCredits,
 } from './index';
-import * as adminModule from '~/lib/.server/supabase/admin';
-import * as serverModule from '~/lib/.server/supabase/server';
-import { createSupabaseCookieAdapter } from '~/lib/.server/supabase/cookies';
 import * as streamTextModule from '~/lib/.server/llm/stream-text';
-import * as creditsRoute from '~/routes/api.credits';
+import * as adminModule from '~/lib/.server/supabase/admin';
+import { createSupabaseCookieAdapter } from '~/lib/.server/supabase/cookies';
+import * as serverModule from '~/lib/.server/supabase/server';
 import * as chatRoute from '~/routes/api.chat';
+import * as creditsRoute from '~/routes/api.credits';
 import * as llmCallRoute from '~/routes/api.llmcall';
 
 const mockUser: User = {
@@ -45,7 +45,9 @@ function createInMemoryBillingDb(initialBalance = 10.0) {
   let balance = initialBalance;
   let reservedBalance = 0;
   let lifetimeSpent = 0;
+
   const accountId = 'acc_00001111';
+
   const reservations = new Map<
     string,
     {
@@ -60,6 +62,7 @@ function createInMemoryBillingDb(initialBalance = 10.0) {
       model: string;
     }
   >();
+
   const transactions: Array<Record<string, unknown>> = [];
   const auditLogs: Array<Record<string, unknown>> = [];
 
@@ -163,6 +166,7 @@ function createInMemoryBillingDb(initialBalance = 10.0) {
 
         balance = Number((balance - amount).toFixed(4));
         reservedBalance = Number((reservedBalance + amount).toFixed(4));
+
         const resId = `res_${reservations.size + 1}`;
         reservations.set(resId, {
           id: resId,
@@ -201,9 +205,11 @@ function createInMemoryBillingDb(initialBalance = 10.0) {
 
       if (fn === 'settle_credit_reservation') {
         const res = reservations.get(String(args.p_reservation_id));
+
         if (!res) {
           return { data: null, error: { message: 'Reservation not found' } };
         }
+
         if (res.status === 'settled') {
           return {
             data: {
@@ -220,6 +226,7 @@ function createInMemoryBillingDb(initialBalance = 10.0) {
         }
 
         const actual = Number(args.p_actual_usage);
+
         if (actual > res.amountReserved) {
           return { data: null, error: { message: 'Actual usage exceeds reserved amount' } };
         }
@@ -247,9 +254,11 @@ function createInMemoryBillingDb(initialBalance = 10.0) {
 
       if (fn === 'cancel_credit_reservation') {
         const res = reservations.get(String(args.p_reservation_id));
+
         if (!res) {
           return { data: null, error: { message: 'Reservation not found' } };
         }
+
         if (res.status === 'cancelled') {
           return {
             data: {
@@ -325,6 +334,7 @@ describe('ORIX Credit Engine & Metering (S1-09 / S1-10)', () => {
   it('reserves, settles unused balance, prevents double charging, and records audit logs', async () => {
     const db = createInMemoryBillingDb(10.0);
     vi.spyOn(adminModule, 'createServiceRoleSupabaseClient').mockReturnValue(db.mockAdminClient as never);
+
     const context = createTestContext(true);
 
     const session = await createCreditReservationSession({
@@ -339,6 +349,7 @@ describe('ORIX Credit Engine & Metering (S1-09 / S1-10)', () => {
     expect(db.getState().reservedBalance).toBe(2.5);
 
     session.addUsage({ inputTokens: 1000, outputTokens: 1000, provider: 'deepseek', model: 'deepseek-flash' });
+
     const settled = await session.settle(200);
     expect(settled?.amountSettled).toBe(0.2);
     expect(settled?.amountRefunded).toBe(2.3);
@@ -357,6 +368,7 @@ describe('ORIX Credit Engine & Metering (S1-09 / S1-10)', () => {
   it('cancels 100% of reserved credits on failure or zero-token abort and settles partial tokens on mid-stream abort', async () => {
     const db = createInMemoryBillingDb(10.0);
     vi.spyOn(adminModule, 'createServiceRoleSupabaseClient').mockReturnValue(db.mockAdminClient as never);
+
     const context = createTestContext(true);
 
     const failedSession = await createCreditReservationSession({
@@ -379,6 +391,7 @@ describe('ORIX Credit Engine & Metering (S1-09 / S1-10)', () => {
       context,
     });
     abortedSession.addUsage({ inputTokens: 500, outputTokens: 200 });
+
     const partialSettlement = await abortedSession.finalizeOnStreamEnd(true);
     expect(partialSettlement?.amountSettled).toBe(0.055);
     expect(db.getState().balance).toBe(9.945);
@@ -387,6 +400,7 @@ describe('ORIX Credit Engine & Metering (S1-09 / S1-10)', () => {
   it('handles idempotency replays, conflicts, and concurrent reservations without overspending', async () => {
     const db = createInMemoryBillingDb(5.0);
     vi.spyOn(adminModule, 'createServiceRoleSupabaseClient').mockReturnValue(db.mockAdminClient as never);
+
     const context = createTestContext(true);
 
     const first = await createCreditReservationSession({
@@ -432,6 +446,7 @@ describe('ORIX Credit Engine & Metering (S1-09 / S1-10)', () => {
   it('enforces 402 on /api/chat and /api/llmcall when balance is insufficient and serves /api/credits truthfully', async () => {
     const db = createInMemoryBillingDb(0.1);
     vi.spyOn(adminModule, 'createServiceRoleSupabaseClient').mockReturnValue(db.mockAdminClient as never);
+
     const streamSpy = vi.spyOn(streamTextModule, 'streamText');
 
     const { queryRoute } = createStaticHandler([
@@ -493,7 +508,9 @@ describe('ORIX Credit Engine & Metering (S1-09 / S1-10)', () => {
 
   it('idempotently provisions missing profiles/credit_accounts via RPC and fallback without double-granting', async () => {
     const legacyUserId = 'usr_legacy_pre_migration_001';
+
     let provisionedRow: Record<string, unknown> | null = null;
+
     const upserts: Array<{ table: string; options?: Record<string, unknown> }> = [];
     const rpcCalls: string[] = [];
 
@@ -522,6 +539,7 @@ describe('ORIX Credit Engine & Metering (S1-09 / S1-10)', () => {
               if (table === 'credit_accounts' && val === legacyUserId) {
                 return { data: provisionedRow, error: null };
               }
+
               return { data: null, error: null };
             },
             order: () => ({
@@ -531,6 +549,7 @@ describe('ORIX Credit Engine & Metering (S1-09 / S1-10)', () => {
         }),
         upsert: async (row: Record<string, unknown>, options?: Record<string, unknown>) => {
           upserts.push({ table, options });
+
           if (table === 'credit_accounts' && !provisionedRow) {
             provisionedRow = {
               id: 'acc_legacy_001',
@@ -543,20 +562,24 @@ describe('ORIX Credit Engine & Metering (S1-09 / S1-10)', () => {
               updated_at: '2026-12-08T00:00:00.000Z',
             };
           }
+
           return { error: null };
         },
       }),
       rpc: (async (fn: string, _params?: Record<string, unknown>): Promise<{ data: unknown; error: unknown }> => {
         rpcCalls.push(fn);
+
         if (fn === 'ensure_user_account_and_credits') {
           return {
             data: null,
             error: {
               code: 'PGRST202',
-              message: 'Could not find the function public.ensure_user_account_and_credits(p_user_id) in the schema cache',
+              message:
+                'Could not find the function public.ensure_user_account_and_credits(p_user_id) in the schema cache',
             },
           };
         }
+
         return { data: null, error: { message: 'unexpected' } };
       }) as (fn: string, params?: Record<string, unknown>) => Promise<{ data: unknown; error: unknown }>,
     };
@@ -569,15 +592,45 @@ describe('ORIX Credit Engine & Metering (S1-09 / S1-10)', () => {
     expect(firstSummary.account).toMatchObject({ userId: legacyUserId, balance: 100, lifetimeGranted: 100 });
     expect(upserts.every((u) => u.options?.ignoreDuplicates === true)).toBe(true);
 
+    const txUpsert = upserts.find((u) => u.table === 'credit_transactions');
+    expect(txUpsert?.options?.onConflict).toBe('account_id,idempotency_key');
+
     // Second call finds existing account row directly without re-provisioning
     const secondSummary = await getCreditSummaryForUser(legacyUserId, createTestContext(true));
     expect(rpcCalls).toEqual(['ensure_user_account_and_credits']);
     expect(secondSummary.account?.balance).toBe(100);
 
+    // Surfaces welcome bonus ledger error instead of silently skipping
+    provisionedRow = null;
+
+    const origFrom = mockSupabase.from;
+
+    mockSupabase.from = ((table: string) => {
+      const handler = origFrom(table);
+
+      if (table === 'credit_transactions') {
+        return {
+          ...handler,
+          upsert: async () => ({ error: { message: '42P10: there is no unique or exclusion constraint matching' } }),
+        };
+      }
+
+      return handler;
+    }) as typeof mockSupabase.from;
+
+    await expect(getCreditSummaryForUser(legacyUserId, createTestContext(true))).rejects.toMatchObject({
+      status: 503,
+      code: 'billing_unavailable',
+    });
+
+    mockSupabase.from = origFrom;
+
     // When RPC IS deployed, reserveCreditsForRequest uses RPC directly when account row was initially absent
     provisionedRow = null;
+
     mockSupabase.rpc = async (fn: string, params: Record<string, unknown> = {}) => {
       rpcCalls.push(fn);
+
       if (fn === 'ensure_user_account_and_credits') {
         return {
           data: {
@@ -591,6 +644,7 @@ describe('ORIX Credit Engine & Metering (S1-09 / S1-10)', () => {
           error: null,
         };
       }
+
       if (fn === 'reserve_credits') {
         return {
           data: {
@@ -605,10 +659,12 @@ describe('ORIX Credit Engine & Metering (S1-09 / S1-10)', () => {
           error: null,
         };
       }
+
       return { data: null, error: { message: 'unknown' } };
     };
 
     const { reserveCreditsForRequest } = await import('./index');
+
     const reservation = await reserveCreditsForRequest({
       userId: legacyUserId,
       endpoint: '/api/chat',

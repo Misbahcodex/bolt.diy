@@ -66,7 +66,7 @@ BEGIN
     'welcome_bonus_' || ia.user_id::TEXT,
     'Initial Free Starting Credits'
   FROM inserted_accounts ia
-  ON CONFLICT (idempotency_key) DO NOTHING;
+  ON CONFLICT (account_id, idempotency_key) DO NOTHING;
 END $$;
 
 -- 2. Service-role-only idempotent account/credit provisioning RPC
@@ -173,7 +173,7 @@ BEGIN
         'welcome_bonus_' || p_user_id::TEXT,
         'Initial Free Starting Credits'
       )
-      ON CONFLICT (idempotency_key) DO NOTHING;
+      ON CONFLICT (account_id, idempotency_key) DO NOTHING;
     ELSE
       SELECT id, user_id, balance, reserved_balance, lifetime_granted, lifetime_spent, last_refill_at, updated_at
       INTO v_account
