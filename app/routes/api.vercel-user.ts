@@ -1,5 +1,5 @@
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import { getApiKeysFromCookie } from '~/lib/api/cookies';
-import { withSecurity } from '~/lib/security';
 
 async function vercelUserLoader({ request, context }: { request: Request; context: any }) {
   try {
@@ -71,9 +71,10 @@ async function vercelUserLoader({ request, context }: { request: Request; contex
   }
 }
 
-export const loader = withSecurity(vercelUserLoader, {
+export const loader = withAuthenticatedApi(vercelUserLoader, {
   rateLimit: true,
   allowedMethods: ['GET'],
+  authSource: 'cookie',
 });
 
 async function vercelUserAction({ request, context }: { request: Request; context: any }) {
@@ -154,7 +155,8 @@ async function vercelUserAction({ request, context }: { request: Request; contex
   }
 }
 
-export const action = withSecurity(vercelUserAction, {
+export const action = withAuthenticatedApi(vercelUserAction, {
   rateLimit: true,
   allowedMethods: ['POST'],
+  authSource: 'cookie',
 });

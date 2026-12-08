@@ -4,6 +4,16 @@ import { MAX_TOKENS, PROVIDER_COMPLETION_LIMITS, isReasoningModel, type FileMap 
 import { prepareModelMessages } from './model-messages';
 import { withDevelopmentCommentaryWorkstyle } from './prompt-workstyle';
 import { createFilesContext, extractPropertiesFromMessage } from './utils';
+import {
+  executeGatewayStream,
+  getGatewayProviderOptions,
+  isManagedAiMode,
+  type AutoPilotTier,
+  type GatewayEndpoint,
+  type GatewayRoutePolicyId,
+  type GatewayUsageMetadata,
+  type PlanTier,
+} from '~/lib/.server/ai-gateway';
 import { PromptLibrary } from '~/lib/common/prompt-library';
 import { discussPrompt } from '~/lib/common/prompts/discuss-prompt';
 import { getSystemPrompt } from '~/lib/common/prompts/prompts';
@@ -100,6 +110,15 @@ export async function streamText(props: {
    * two consumers race for the same stream.
    */
   onChunk?: (options: { chunk: unknown }) => void;
+  userId?: string;
+  endpoint?: GatewayEndpoint;
+  requestId?: string;
+  policyId?: GatewayRoutePolicyId;
+  planTier?: PlanTier;
+  tier?: AutoPilotTier;
+  routingSource?: string;
+  skipRateLimit?: boolean;
+  onGatewayUsage?: (metadata: GatewayUsageMetadata) => void;
 }) {
   const {
     messages,
@@ -118,21 +137,32 @@ export async function streamText(props: {
     onChunk,
   } = props;
 
+  const managedMode = isManagedAiMode(serverEnv);
   let currentModel = props.model ?? DEFAULT_MODEL;
   let currentProvider = props.provider ?? DEFAULT_PROVIDER.name;
 
   let processedMessages = messages.map((message) => {
     const newMessage = { ...message } as Record<string, any>;
+    let sourceParts = Array.isArray(message.parts) ? message.parts : undefined;
+    let fallbackText: string | undefined;
 
     if (message.role === 'user') {
-      const { model, provider } = extractPropertiesFromMessage(message);
+      const { model, provider, parts: strippedParts, content: strippedContent } = extractPropertiesFromMessage(message);
 
-      if (!props.model) {
-        currentModel = model;
-      }
+      if (managedMode) {
+        if (strippedParts) {
+          sourceParts = strippedParts as typeof message.parts;
+        }
 
-      if (!props.provider) {
-        currentProvider = provider;
+        fallbackText = strippedContent;
+      } else {
+        if (!props.model) {
+          currentModel = model;
+        }
+
+        if (!props.provider) {
+          currentProvider = provider;
+        }
       }
     }
 
@@ -144,8 +174,8 @@ export async function streamText(props: {
      * `data-*` parts are preserved rather than flattened away, because bolt
      * reads annotations back off them.
      */
-    const sanitizedParts = Array.isArray(message.parts)
-      ? message.parts.map((part) =>
+    const sanitizedParts = Array.isArray(sourceParts)
+      ? sourceParts.map((part) =>
           part?.type === 'text' && typeof part.text === 'string' ? { ...part, text: sanitizeText(part.text) } : part,
         )
       : [];
@@ -159,7 +189,7 @@ export async function streamText(props: {
     } else {
       const rebuilt = createMessage({
         role: message.role,
-        text: sanitizeText(getMessageText(message)),
+        text: sanitizeText(fallbackText ?? getMessageText(message)),
       });
 
       newMessage.parts = rebuilt.parts;
@@ -169,51 +199,54 @@ export async function streamText(props: {
     return newMessage;
   });
 
-  const provider = PROVIDER_LIST.find((p) => p.name === currentProvider) || DEFAULT_PROVIDER;
-  const staticModels = LLMManager.getInstance().getStaticModelListFromProvider(provider);
+  let provider: (typeof PROVIDER_LIST)[number] | undefined;
+  let modelDetails: { name: string; maxTokenAllowed?: number; maxCompletionTokens?: number } | undefined;
+  let safeMaxTokens = Math.min(MAX_TOKENS, 16384);
 
-  let modelDetails = staticModels.find((m) => m.name === currentModel);
+  if (!managedMode) {
+    provider = PROVIDER_LIST.find((p) => p.name === currentProvider) || DEFAULT_PROVIDER;
+    const staticModels = LLMManager.getInstance().getStaticModelListFromProvider(provider);
 
-  if (!modelDetails) {
-    const modelsList = [
-      ...(provider.staticModels || []),
-      ...(await LLMManager.getInstance().getModelListFromProvider(provider, {
-        apiKeys,
-        providerSettings,
-        serverEnv: serverEnv as any,
-      })),
-    ];
-
-    if (!modelsList.length) {
-      throw new Error(`No models found for provider ${provider.name}`);
-    }
-
-    modelDetails = modelsList.find((m) => m.name === currentModel);
+    modelDetails = staticModels.find((m) => m.name === currentModel);
 
     if (!modelDetails) {
-      // Check if it's a Google provider and the model name looks like it might be incorrect
-      if (provider.name === 'Google' && currentModel.includes('2.5')) {
-        throw new Error(
-          `Model "${currentModel}" not found. Gemini 2.5 Pro doesn't exist. Available Gemini models include: gemini-1.5-pro, gemini-2.0-flash, gemini-1.5-flash. Please select a valid model.`,
-        );
+      const modelsList = [
+        ...(provider.staticModels || []),
+        ...(await LLMManager.getInstance().getModelListFromProvider(provider, {
+          apiKeys,
+          providerSettings,
+          serverEnv: serverEnv as any,
+        })),
+      ];
+
+      if (!modelsList.length) {
+        throw new Error(`No models found for provider ${provider.name}`);
       }
 
-      // Fallback to first model with warning
-      logger.warn(
-        `MODEL [${currentModel}] not found in provider [${provider.name}]. Falling back to first model. ${modelsList[0].name}`,
-      );
-      modelDetails = modelsList[0];
+      modelDetails = modelsList.find((m) => m.name === currentModel);
+
+      if (!modelDetails) {
+        // Check if it's a Google provider and the model name looks like it might be incorrect
+        if (provider.name === 'Google' && currentModel.includes('2.5')) {
+          throw new Error(
+            `Model "${currentModel}" not found. Gemini 2.5 Pro doesn't exist. Available Gemini models include: gemini-1.5-pro, gemini-2.0-flash, gemini-1.5-flash. Please select a valid model.`,
+          );
+        }
+
+        // Fallback to first model with warning
+        logger.warn(
+          `MODEL [${currentModel}] not found in provider [${provider.name}]. Falling back to first model. ${modelsList[0].name}`,
+        );
+        modelDetails = modelsList[0];
+      }
     }
+
+    safeMaxTokens = modelDetails ? getCompletionTokenLimit(modelDetails) : Math.min(MAX_TOKENS, 16384);
+
+    logger.info(
+      `Token limits for model ${modelDetails.name}: maxTokens=${safeMaxTokens}, maxTokenAllowed=${modelDetails.maxTokenAllowed}, maxCompletionTokens=${modelDetails.maxCompletionTokens}`,
+    );
   }
-
-  const dynamicMaxTokens = modelDetails ? getCompletionTokenLimit(modelDetails) : Math.min(MAX_TOKENS, 16384);
-
-  // Use model-specific limits directly - no artificial cap needed
-  const safeMaxTokens = dynamicMaxTokens;
-
-  logger.info(
-    `Token limits for model ${modelDetails.name}: maxTokens=${safeMaxTokens}, maxTokenAllowed=${modelDetails.maxTokenAllowed}, maxCompletionTokens=${modelDetails.maxCompletionTokens}`,
-  );
 
   let systemPrompt =
     PromptLibrary.getPromptFromLibrary(promptId || 'default', {
@@ -296,18 +329,145 @@ export async function streamText(props: {
     console.log('No locked files found from any source for prompt.');
   }
 
-  logger.info(`Sending llm call to ${provider.name} with model ${modelDetails.name}`);
+  if (managedMode) {
+    const effectiveOptions = options || {};
+    const {
+      supabaseConnection: _supabaseConnection,
+      messages: _messages,
+      system: additionalSystemInstructions,
+      onToolCallRetry,
+      ...baseForwardedOptions
+    } = effectiveOptions as StreamingOptions & Record<string, unknown>;
+
+    const preparedMessages = await prepareModelMessages(processedMessages as UIMessage[]);
+    const resolvedSystem = [chatMode === 'build' ? systemPrompt : discussPrompt(), additionalSystemInstructions]
+      .filter((instruction): instruction is string => typeof instruction === 'string' && instruction.length > 0)
+      .join('\n\n');
+
+    return executeGatewayStream({
+      userId: props.userId ?? 'anonymous',
+      endpoint: props.endpoint ?? '/api/chat',
+      requestId: props.requestId,
+      serverEnv,
+      policyId: props.policyId,
+      planTier: props.planTier,
+      tier: props.tier,
+      routingSource: props.routingSource,
+      skipRateLimit: props.skipRateLimit,
+      abortSignal: baseForwardedOptions.abortSignal as AbortSignal | undefined,
+      sameProviderRetries: typeof baseForwardedOptions.onError === 'function' ? 0 : 1,
+      onUsage: props.onGatewayUsage,
+      createAttempt: async ({
+        model: gatewayModel,
+        target,
+        abortSignal,
+        hasFallbackTarget,
+        hasEmittedModelOutput,
+      }) => {
+        const targetMaxTokens = Math.min(target.maxOutputTokens, MAX_TOKENS);
+        const isTargetReasoning = isReasoningModel(target.modelId);
+        const targetOptions = isTargetReasoning
+          ? Object.fromEntries(
+              Object.entries(baseForwardedOptions).filter(
+                ([key]) =>
+                  ![
+                    'temperature',
+                    'topP',
+                    'presencePenalty',
+                    'frequencyPenalty',
+                    'logprobs',
+                    'topLogprobs',
+                    'logitBias',
+                  ].includes(key),
+              ),
+            )
+          : baseForwardedOptions;
+
+        let hasCompletedStep = false;
+        const originalOnStepEnd = targetOptions.onStepEnd as ((event: any) => void | PromiseLike<void>) | undefined;
+        const originalOnError = targetOptions.onError as
+          | ((event: any) => { retry?: boolean } | Promise<{ retry?: boolean } | undefined> | undefined)
+          | undefined;
+        const originalOnEnd = targetOptions.onEnd as ((event: any) => Promise<void> | void) | undefined;
+        const wrappedOptions = {
+          ...targetOptions,
+          onStepEnd: (event: any) => {
+            if (event?.finishReason !== 'error') {
+              hasCompletedStep = true;
+            }
+            return originalOnStepEnd?.(event);
+          },
+          ...(typeof originalOnEnd === 'function'
+            ? {
+                onEnd: async (event: any) => {
+                  if (event?.finishReason === 'error' && hasFallbackTarget && !hasEmittedModelOutput()) {
+                    return;
+                  }
+                  return originalOnEnd(event);
+                },
+              }
+            : {}),
+          ...(typeof originalOnError === 'function'
+            ? {
+                onError: (event: any) => {
+                  if (hasFallbackTarget && !hasCompletedStep && !hasEmittedModelOutput()) {
+                    return undefined;
+                  }
+                  return originalOnError(event);
+                },
+              }
+            : {}),
+        } as typeof baseForwardedOptions;
+
+        const boundedGatewayModel =
+          wrappedOptions.streamRetries !== undefined ? withAgentStreamDeadlines(gatewayModel) : gatewayModel;
+        const gatewayProviderOptions = getGatewayProviderOptions(target, serverEnv, props.tier);
+        const existingProviderOptions =
+          typeof wrappedOptions.providerOptions === 'object' && wrappedOptions.providerOptions !== null
+            ? (wrappedOptions.providerOptions as Record<string, Record<string, unknown>>)
+            : undefined;
+        const mergedProviderOptions = (
+          gatewayProviderOptions
+            ? {
+                ...existingProviderOptions,
+                ...gatewayProviderOptions,
+              }
+            : wrappedOptions.providerOptions
+        ) as Parameters<typeof _streamText>[0]['providerOptions'];
+
+        logger.info(`Sending managed gateway call via ${target.providerId} (${target.modelId})`);
+
+        return await _streamText({
+          model: onToolCallRetry ? withAgentToolCallRecovery(boundedGatewayModel, onToolCallRetry) : boundedGatewayModel,
+          system: resolvedSystem,
+          maxOutputTokens: targetMaxTokens,
+          maxRetries: 0,
+          messages: preparedMessages,
+          ...wrappedOptions,
+          ...(mergedProviderOptions ? { providerOptions: mergedProviderOptions } : {}),
+          abortSignal,
+          ...(onChunk ? { onChunk } : {}),
+          ...(isTargetReasoning ? { temperature: 1 } : {}),
+        });
+      },
+    });
+  }
+
+  const byokProvider = provider!;
+  const byokModelDetails = modelDetails!;
+
+  logger.info(`Sending llm call to ${byokProvider.name} with model ${byokModelDetails.name}`);
 
   // Log reasoning model detection and token parameters
-  const isReasoning = isReasoningModel(modelDetails.name);
+  const isReasoning = isReasoningModel(byokModelDetails.name);
   logger.info(
-    `Model "${modelDetails.name}" is reasoning model: ${isReasoning}, using ${isReasoning ? 'maxCompletionTokens' : 'maxTokens'}: ${safeMaxTokens}`,
+    `Model "${byokModelDetails.name}" is reasoning model: ${isReasoning}, using ${isReasoning ? 'maxCompletionTokens' : 'maxTokens'}: ${safeMaxTokens}`,
   );
 
   // Validate token limits before API call
-  if (safeMaxTokens > (modelDetails.maxTokenAllowed || 128000)) {
+  if (safeMaxTokens > (byokModelDetails.maxTokenAllowed || 128000)) {
     logger.warn(
-      `Token limit warning: requesting ${safeMaxTokens} tokens but model supports max ${modelDetails.maxTokenAllowed || 128000}`,
+      `Token limit warning: requesting ${safeMaxTokens} tokens but model supports max ${byokModelDetails.maxTokenAllowed || 128000}`,
     );
   }
 
@@ -334,7 +494,7 @@ export async function streamText(props: {
 
   // DEBUG: Log filtered options
   logger.info(
-    `DEBUG STREAM: Options filtering for model "${modelDetails.name}":`,
+    `DEBUG STREAM: Options filtering for model "${byokModelDetails.name}":`,
     JSON.stringify(
       {
         isReasoning,
@@ -363,7 +523,7 @@ export async function streamText(props: {
     ...forwardedOptions
   } = filteredOptions as StreamingOptions & Record<string, unknown>;
 
-  if (provider.name === 'OpenRouter' && forwardedOptions.tools && Object.keys(forwardedOptions.tools).length > 0) {
+  if (byokProvider.name === 'OpenRouter' && forwardedOptions.tools && Object.keys(forwardedOptions.tools).length > 0) {
     const routing = forwardedOptions.providerOptions?.openrouter?.provider;
     forwardedOptions.providerOptions = {
       ...forwardedOptions.providerOptions,
@@ -377,8 +537,8 @@ export async function streamText(props: {
     };
   }
 
-  const selectedModel = provider.getModelInstance({
-    model: modelDetails.name,
+  const selectedModel = byokProvider.getModelInstance({
+    model: byokModelDetails.name,
     serverEnv,
     apiKeys,
     providerSettings,
@@ -402,7 +562,7 @@ export async function streamText(props: {
 
   // DEBUG: Log final streaming parameters
   logger.info(
-    `DEBUG STREAM: Final streaming params for model "${modelDetails.name}":`,
+    `DEBUG STREAM: Final streaming params for model "${byokModelDetails.name}":`,
     JSON.stringify(
       {
         hasTemperature: 'temperature' in streamParams,

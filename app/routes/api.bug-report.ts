@@ -1,10 +1,11 @@
 import { Octokit } from '@octokit/rest';
 import type { ActionFunctionArgs } from 'react-router';
 import { z } from 'zod';
-import { getTrustedClientIP } from '~/lib/security';
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
+import { consumeSecurityRateLimit, getTrustedClientIP } from '~/lib/security';
 
-// Rate limiting store (in production, use Redis or similar)
-const rateLimitStore = new Map<string, { count: number; resetTime: number }>();
+const BUG_REPORT_RATE_LIMIT = 5;
+const BUG_REPORT_RATE_WINDOW_MS = 60 * 60 * 1000;
 
 // Input validation schema
 const bugReportSchema = z.object({
@@ -23,6 +24,7 @@ const bugReportSchema = z.object({
       os: z.string().optional(),
       screenResolution: z.string().optional(),
       boltVersion: z.string().optional(),
+      orixVersion: z.string().optional(),
       aiProviders: z.string().optional(),
       projectType: z.string().optional(),
       currentModel: z.string().optional(),
@@ -38,29 +40,6 @@ function sanitizeInput(input: string): string {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#x27;')
     .replace(/\//g, '&#x2F;');
-}
-
-// Rate limiting check
-function checkRateLimit(ip: string): boolean {
-  const now = Date.now();
-  const key = ip;
-  const limit = rateLimitStore.get(key);
-
-  if (!limit || now > limit.resetTime) {
-    // Reset window (1 hour)
-    rateLimitStore.set(key, { count: 1, resetTime: now + 60 * 60 * 1000 });
-    return true;
-  }
-
-  if (limit.count >= 5) {
-    // Max 5 reports per hour per IP
-    return false;
-  }
-
-  limit.count += 1;
-  rateLimitStore.set(key, limit);
-
-  return true;
 }
 
 // Basic spam detection
@@ -105,8 +84,8 @@ function formatIssueBody(data: z.infer<typeof bugReportSchema>): string {
       body += `- Screen: ${data.environmentInfo.screenResolution}\n`;
     }
 
-    if (data.environmentInfo.boltVersion) {
-      body += `- bolt.diy: ${data.environmentInfo.boltVersion}\n`;
+    if (data.environmentInfo.orixVersion || data.environmentInfo.boltVersion) {
+      body += `- Version: ${data.environmentInfo.orixVersion || data.environmentInfo.boltVersion}\n`;
     }
 
     if (data.environmentInfo.aiProviders) {
@@ -128,12 +107,12 @@ function formatIssueBody(data: z.infer<typeof bugReportSchema>): string {
     body += `**Contact:** ${data.contactEmail}\n\n`;
   }
 
-  body += '---\n*Submitted via bolt.diy bug report feature*';
+  body += '---\n*Submitted via ORIX Studio bug report feature*';
 
   return body;
 }
 
-export async function action({ request, context }: ActionFunctionArgs) {
+async function bugReportAction({ request, context }: ActionFunctionArgs) {
   // Only allow POST requests
   if (request.method !== 'POST') {
     return Response.json({ error: 'Method not allowed' }, { status: 405 });
@@ -150,10 +129,19 @@ export async function action({ request, context }: ActionFunctionArgs) {
       );
     }
 
-    if (!checkRateLimit(clientIP)) {
+    const rateLimitResult = await consumeSecurityRateLimit({
+      key: `bug-report:${clientIP}`,
+      limit: BUG_REPORT_RATE_LIMIT,
+      windowMs: BUG_REPORT_RATE_WINDOW_MS,
+    });
+
+    if (!rateLimitResult.allowed) {
+      const headers = rateLimitResult.resetTime
+        ? { 'Retry-After': String(Math.max(1, Math.ceil((rateLimitResult.resetTime - Date.now()) / 1000))) }
+        : undefined;
       return Response.json(
         { error: 'Rate limit exceeded. Please wait before submitting another report.' },
-        { status: 429 },
+        { status: 429, ...(headers ? { headers } : {}) },
       );
     }
 
@@ -196,7 +184,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
     const githubToken =
       (context?.cloudflare?.env as any)?.GITHUB_BUG_REPORT_TOKEN || process.env.GITHUB_BUG_REPORT_TOKEN;
     const targetRepo =
-      (context?.cloudflare?.env as any)?.BUG_REPORT_REPO || process.env.BUG_REPORT_REPO || 'stackblitz-labs/bolt.diy';
+      (context?.cloudflare?.env as any)?.BUG_REPORT_REPO || process.env.BUG_REPORT_REPO || 'orix-studio/issues';
 
     if (!githubToken) {
       console.error('GitHub bug report token not configured');
@@ -209,7 +197,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
     // Initialize GitHub client
     const octokit = new Octokit({
       auth: githubToken,
-      userAgent: 'bolt.diy-bug-reporter',
+      userAgent: 'orix-studio-bug-reporter',
     });
 
     // Create GitHub issue
@@ -258,3 +246,8 @@ export async function action({ request, context }: ActionFunctionArgs) {
     return Response.json({ error: 'Failed to submit bug report. Please try again later.' }, { status: 500 });
   }
 }
+
+export const action = withAuthenticatedApi(bugReportAction, {
+  allowedMethods: ['POST'],
+  rateLimit: false,
+});

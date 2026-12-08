@@ -1,9 +1,27 @@
-import type { LoaderFunction } from 'react-router';
+import type { LoaderFunctionArgs } from 'react-router';
 
-export const loader: LoaderFunction = async ({ request }) => {
+function parseSafeEditorOrigin(rawOrigin: string): string | null {
+  try {
+    const parsed = new URL(rawOrigin);
+
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export async function loader({ request }: LoaderFunctionArgs) {
   const url = new URL(request.url);
-  const editorOrigin = url.searchParams.get('editorOrigin') || 'https://stackblitz.com';
-  console.log('editorOrigin', editorOrigin);
+  const rawOrigin = url.searchParams.get('editorOrigin') || 'https://stackblitz.com';
+  const editorOrigin = parseSafeEditorOrigin(rawOrigin);
+
+  if (!editorOrigin) {
+    return new Response('Invalid editorOrigin parameter', { status: 400 });
+  }
 
   const htmlContent = `
     <!DOCTYPE html>
@@ -18,7 +36,7 @@ export const loader: LoaderFunction = async ({ request }) => {
           (async () => {
             const { setupConnect } = await import('https://cdn.jsdelivr.net/npm/@webcontainer/api@latest/dist/connect.js');
             setupConnect({
-              editorOrigin: '${editorOrigin}'
+              editorOrigin: ${JSON.stringify(editorOrigin)}
             });
           })();
         </script>
@@ -29,4 +47,4 @@ export const loader: LoaderFunction = async ({ request }) => {
   return new Response(htmlContent, {
     headers: { 'Content-Type': 'text/html' },
   });
-};
+}

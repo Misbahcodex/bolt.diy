@@ -1,9 +1,10 @@
 import type { ActionFunctionArgs } from 'react-router';
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('api.supabase.query');
 
-export async function action({ request }: ActionFunctionArgs) {
+async function supabaseQueryAction({ request }: ActionFunctionArgs) {
   if (request.method !== 'POST') {
     return new Response('Method not allowed', { status: 405 });
   }
@@ -16,6 +17,11 @@ export async function action({ request }: ActionFunctionArgs) {
 
   try {
     const { projectId, query } = (await request.json()) as any;
+
+    if (typeof projectId !== 'string' || !/^[a-z0-9-]+$/i.test(projectId)) {
+      return Response.json({ error: { message: 'Invalid project ID format' } }, { status: 400 });
+    }
+
     logger.debug('Executing query:', { projectId, query });
 
     const response = await fetch(`https://api.supabase.com/v1/projects/${projectId}/database/query`, {
@@ -78,8 +84,7 @@ export async function action({ request }: ActionFunctionArgs) {
     return new Response(
       JSON.stringify({
         error: {
-          message: error instanceof Error ? error.message : 'Query execution failed',
-          stack: error instanceof Error ? error.stack : undefined,
+          message: 'Query execution failed',
         },
       }),
       {
@@ -91,3 +96,9 @@ export async function action({ request }: ActionFunctionArgs) {
     );
   }
 }
+
+export const action = withAuthenticatedApi(supabaseQueryAction, {
+  allowedMethods: ['POST'],
+  authSource: 'cookie',
+  rateLimit: false,
+});

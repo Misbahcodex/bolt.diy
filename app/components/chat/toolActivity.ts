@@ -1,6 +1,34 @@
 import { isToolUIPart, lastAssistantMessageIsCompleteWithToolCalls, type UIMessage } from 'ai';
-import { getToolName, getToolOutput, getToolState } from '~/lib/persistence/messageMigration';
+import { getMessageParts, getToolName, getToolOutput, getToolState } from '~/lib/persistence/messageMigration';
 import { TOOL_EXECUTION_DENIED, TOOL_EXECUTION_ERROR, TOOL_NO_EXECUTE_FUNCTION } from '~/utils/constants';
+
+/**
+ * Drops only an empty failed trailing assistant stub when retrying/continuing after
+ * an interrupted stream, preserving all user prompts and completed file tool results.
+ */
+export function pruneFailedTrailingMessage(messages: UIMessage[]): UIMessage[] {
+  const last = messages.at(-1);
+
+  if (!last || last.role !== 'assistant') {
+    return messages;
+  }
+
+  const parts = getMessageParts(last) ?? [];
+  const hasPreservableWork = parts.some((part) => {
+    if (part.type === 'text' && typeof (part as { text?: unknown }).text === 'string') {
+      return ((part as { text: string }).text ?? '').trim().length > 0;
+    }
+
+    if (isToolUIPart(part as Parameters<typeof isToolUIPart>[0])) {
+      const state = getToolState(part);
+      return state === 'output-available' || state === 'input-available';
+    }
+
+    return false;
+  });
+
+  return hasPreservableWork ? messages : messages.slice(0, -1);
+}
 
 export function shouldContinueAfterToolResults({ messages }: { messages: UIMessage[] }) {
   if (!lastAssistantMessageIsCompleteWithToolCalls({ messages })) {

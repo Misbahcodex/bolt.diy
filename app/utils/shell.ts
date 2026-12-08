@@ -2,6 +2,7 @@ import type { WebContainer, WebContainerProcess } from '@webcontainer/api';
 import { atom } from 'nanostores';
 import { withResolvers } from './promises';
 import { expoUrlAtom } from '~/lib/stores/qrCodeStore';
+import { BRANDING } from '~/config/branding';
 import { recordTerminalCommand } from '~/lib/stores/terminalContext';
 import type { ITerminal } from '~/types/terminal';
 
@@ -348,7 +349,7 @@ export class BoltShell {
       }
 
       recordTerminalCommand({
-        terminalName: 'Bolt Terminal',
+        terminalName: BRANDING.terminalName,
         command,
         output: resp.output,
         exitCode: resp.exitCode,

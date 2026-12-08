@@ -17,12 +17,19 @@ import { getApiKeysFromCookie, getProviderSettingsFromCookie } from '~/lib/api/c
 import { LLMManager } from '~/lib/modules/llm/manager';
 import type { ModelInfo } from '~/lib/modules/llm/types';
 import { createMessage } from '~/lib/persistence/messageMigration';
-import { withSecurity } from '~/lib/security';
+import { withAuthenticatedApi, type AuthenticatedRouteArgs } from '~/lib/.server/auth/guard';
+import {
+  executeGatewayGenerate,
+  getGatewayProviderOptions,
+  isManagedAiMode,
+  PUBLIC_GATEWAY_PROVIDER_LABEL,
+} from '~/lib/.server/ai-gateway';
+import { createCreditReservationSession } from '~/lib/.server/billing';
 import type { IProviderSetting } from '~/types/model';
 import { PROVIDER_LIST } from '~/utils/constants';
 import { createScopedLogger } from '~/utils/logger';
 
-export const action = withSecurity(llmCallAction, {
+export const action = withAuthenticatedApi(llmCallAction, {
   allowedMethods: ['POST'],
 });
 
@@ -77,7 +84,7 @@ function validateTokenLimits(modelDetails: ModelInfo, requestedTokens: number): 
   return { valid: true };
 }
 
-async function llmCallAction({ context, request }: ActionFunctionArgs) {
+async function llmCallAction({ auth, context, request }: AuthenticatedRouteArgs) {
   /*
    * Bounded read + schema check before any provider call. The previous
    * `request.json<T>()` was a compile-time assertion only: `message` and
@@ -95,7 +102,135 @@ async function llmCallAction({ context, request }: ActionFunctionArgs) {
     return toApiErrorResponse(error);
   }
 
-  const { system, message, model, streamOutput } = body;
+  const cloudflareEnv = (context as unknown as { cloudflare?: { env?: Env } })?.cloudflare?.env;
+  const managedMode = isManagedAiMode(cloudflareEnv);
+  const { system, message, streamOutput } = body;
+  const requestId = crypto.randomUUID();
+  const idempotencyKey = request.headers.get('X-Idempotency-Key')?.trim() || `llmcall:${auth.user.id}:${requestId}`;
+
+  let creditSession: Awaited<ReturnType<typeof createCreditReservationSession>> | null = null;
+
+  try {
+    creditSession = await createCreditReservationSession({
+      userId: auth.user.id,
+      endpoint: '/api/llmcall',
+      provider: managedMode ? PUBLIC_GATEWAY_PROVIDER_LABEL : body.provider?.name,
+      model: managedMode ? 'managed-auto' : body.model,
+      estimatedPromptChars: `${system ?? ''}${message}`.length,
+      idempotencyKey,
+      request,
+      context,
+    });
+  } catch (error) {
+    return toApiErrorResponse(error, PUBLIC_GATEWAY_PROVIDER_LABEL);
+  }
+
+  request.signal?.addEventListener(
+    'abort',
+    () => {
+      void creditSession?.finalizeOnStreamEnd(true);
+    },
+    { once: true },
+  );
+
+  if (managedMode) {
+    if (streamOutput) {
+      try {
+        const result = await streamText({
+          options: {
+            system,
+            maxRetries: 0,
+            abortSignal: request.signal,
+          },
+          messages: [
+            createMessage({ role: 'user', text: `${message}` }) as unknown as Omit<UIMessage, 'id'>,
+          ],
+          env: cloudflareEnv,
+          userId: auth.user.id,
+          endpoint: '/api/llmcall',
+          requestId,
+          onGatewayUsage: (meta) => {
+            creditSession?.addUsage(meta);
+            void creditSession?.finalizeOnStreamEnd(meta.status === 'aborted');
+          },
+        });
+
+        return new Response(toSafeTextStream(result.textStream), {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
+          },
+        });
+      } catch (error: unknown) {
+        await creditSession?.cancel('LLM call stream failed', 500, 'llmcall_error', error instanceof Error ? error.message : String(error));
+        if (isTokenLimitFailure(error)) {
+          return toApiErrorResponse(toTokenLimitError(PUBLIC_GATEWAY_PROVIDER_LABEL));
+        }
+
+        return toApiErrorResponse(error, PUBLIC_GATEWAY_PROVIDER_LABEL);
+      }
+    }
+
+    try {
+      const generated = await executeGatewayGenerate({
+        userId: auth.user.id,
+        endpoint: '/api/llmcall',
+        requestId,
+        serverEnv: cloudflareEnv,
+        abortSignal: request.signal,
+        onUsage: (meta) => {
+          creditSession?.addUsage(meta);
+        },
+        createAttempt: ({ model: gatewayModel, target, abortSignal }) => {
+          const providerOptions = getGatewayProviderOptions(target, cloudflareEnv);
+          return generateText({
+            system,
+            messages: [
+              {
+                role: 'user' as const,
+                content: `${message}`,
+              },
+            ],
+            model: gatewayModel,
+            maxOutputTokens: Math.min(target.maxOutputTokens, MAX_TOKENS),
+            maxRetries: 0,
+            temperature: isReasoningModel(target.modelId) ? 1 : 0,
+            toolChoice: 'none' as const,
+            ...(providerOptions ? { providerOptions } : {}),
+            abortSignal,
+          });
+        },
+      });
+
+      await creditSession.settle(200);
+
+      return new Response(JSON.stringify(toLlmCallResponse(generated.result)), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+        },
+      });
+    } catch (error: unknown) {
+      await creditSession?.cancel('LLM call generation failed', 500, 'llmcall_error', error instanceof Error ? error.message : String(error));
+      if (isTokenLimitFailure(error)) {
+        return toApiErrorResponse(toTokenLimitError(PUBLIC_GATEWAY_PROVIDER_LABEL));
+      }
+
+      return toApiErrorResponse(error, PUBLIC_GATEWAY_PROVIDER_LABEL);
+    }
+  }
+
+  if (!body.model || !body.provider) {
+    return toApiErrorResponse(
+      new ApiError('Model and provider are required when BYOK mode is enabled.', {
+        status: 400,
+        code: 'invalid_request',
+        isRetryable: false,
+      }),
+    );
+  }
+
+  const { model } = body;
   const provider = asProviderInfo(body.provider);
   const { name: providerName } = provider;
 

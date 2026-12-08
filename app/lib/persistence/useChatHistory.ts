@@ -5,6 +5,7 @@ import { useLoaderData, useNavigate, useParams, useSearchParams, type NavigateFu
 import { toast } from 'react-toastify';
 import { getCachedMessages, getCachedSnapshot, invalidateChatCache } from './chatCache';
 import { createChatSaveQueue } from './chatSaveQueue';
+import { fetchCloudProject, syncProjectToCloud } from './cloudSync';
 import {
   getMessagesByIdRaw,
   getMessagesByUrlIdRaw,
@@ -150,9 +151,48 @@ export function useChatHistory({ loadHistory = true }: { loadHistory?: boolean }
 
       getCachedMessages(db, mixedId)
         .then(async (storedMessages) => {
-          const snapshot = storedMessages ? await getCachedSnapshot(db, storedMessages.id) : undefined;
+          let resolvedMessages = storedMessages;
+          let snapshot = resolvedMessages ? await getCachedSnapshot(db, resolvedMessages.id) : undefined;
 
-          return [storedMessages, snapshot] as const;
+          if (!resolvedMessages || resolvedMessages.messages.length === 0) {
+            const cloudProject = await fetchCloudProject(mixedId);
+            if (cloudProject && cloudProject.messages.length > 0) {
+              const targetLocalId = cloudProject.project.localId || cloudProject.project.id;
+              const targetUrlId = cloudProject.project.urlId || cloudProject.project.id;
+              const lastMsgId = cloudProject.messages[cloudProject.messages.length - 1]?.id ?? '';
+
+              await setMessages(
+                db,
+                targetLocalId,
+                cloudProject.messages,
+                targetUrlId,
+                cloudProject.project.description || cloudProject.project.title,
+                cloudProject.project.updatedAt,
+                cloudProject.project.metadata,
+              );
+
+              if (cloudProject.snapshot) {
+                const cloudSnapshot: Snapshot = {
+                  ...cloudProject.snapshot,
+                  chatIndex: cloudProject.snapshot.chatIndex || lastMsgId,
+                };
+                await setSnapshot(db, targetLocalId, cloudSnapshot);
+                snapshot = cloudSnapshot;
+              }
+
+              invalidateChatCache(targetLocalId);
+              resolvedMessages = {
+                id: targetLocalId,
+                urlId: targetUrlId,
+                description: cloudProject.project.description || cloudProject.project.title,
+                messages: cloudProject.messages,
+                timestamp: cloudProject.project.updatedAt,
+                metadata: cloudProject.project.metadata,
+              };
+            }
+          }
+
+          return [resolvedMessages, snapshot] as const;
         })
         .then(async ([storedMessages, snapshot]) => {
           if (!isCurrentLoad()) {
@@ -342,7 +382,7 @@ export function useChatHistory({ loadHistory = true }: { loadHistory?: boolean }
             chatId.set(storedMessages.id);
             chatMetadata.set(storedMessages.metadata);
           } else {
-            navigate('/', { replace: true });
+            navigate('/studio', { replace: true });
           }
 
           setReady(true);
@@ -711,6 +751,24 @@ export function useChatHistory({ loadHistory = true }: { loadHistory?: boolean }
           if (_urlId) {
             invalidateChatCache(_urlId);
           }
+
+          void syncProjectToCloud({
+            localId: finalChatId,
+            urlId: _urlId,
+            title: description.get() || firstArtifact?.title || 'Untitled Project',
+            description: description.get(),
+            messages: [...archivedMessages, ...messages],
+            files: workbenchStore.files.get(),
+            summary: chatSummary,
+            chatIndex: messages[messages.length - 1].id,
+            metadata: chatMetadata.get(),
+          }).then((syncResult) => {
+            if (syncResult.status === 'conflict') {
+              toast.warning(
+                'This project was updated in another session. Refresh to load the latest cloud snapshot or save again to overwrite.',
+              );
+            }
+          });
         }
 
         if (!isStreaming && pendingChatNavigationRef.current?.id === finalChatId) {

@@ -1,4 +1,5 @@
-import { withSecurity } from '~/lib/security';
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
+import { validatePublicHttpUrl } from '~/lib/services/webTools.server';
 
 interface GitLabBranch {
   name: string;
@@ -32,8 +33,31 @@ async function gitlabBranchesLoader({ request }: { request: Request }) {
       return Response.json({ error: 'Project ID is required' }, { status: 400 });
     }
 
+    let safeGitlabUrl: string;
+
+    try {
+      const parsedGitlabUrl = validatePublicHttpUrl(String(gitlabUrl));
+
+      if (parsedGitlabUrl.protocol !== 'https:') {
+        throw new Error('GitLab URL must use HTTPS');
+      }
+
+      safeGitlabUrl = parsedGitlabUrl.origin;
+    } catch (error) {
+      return Response.json(
+        { error: error instanceof Error ? error.message : 'Invalid GitLab URL' },
+        { status: 400 },
+      );
+    }
+
+    const normalizedProjectId = String(projectId);
+
+    if (normalizedProjectId.includes('..') || /[?#\s]/.test(normalizedProjectId)) {
+      return Response.json({ error: 'Invalid Project ID' }, { status: 400 });
+    }
+
     // Fetch branches from GitLab API
-    const branchesUrl = `${gitlabUrl}/api/v4/projects/${projectId}/repository/branches?per_page=100`;
+    const branchesUrl = `${safeGitlabUrl}/api/v4/projects/${encodeURIComponent(normalizedProjectId)}/repository/branches?per_page=100`;
 
     const response = await fetch(branchesUrl, {
       headers: {
@@ -66,7 +90,7 @@ async function gitlabBranchesLoader({ request }: { request: Request }) {
     const branches: GitLabBranch[] = await response.json();
 
     // Also fetch project info to get default branch name
-    const projectUrl = `${gitlabUrl}/api/v4/projects/${projectId}`;
+    const projectUrl = `${safeGitlabUrl}/api/v4/projects/${encodeURIComponent(normalizedProjectId)}`;
 
     const projectResponse = await fetch(projectUrl, {
       headers: {
@@ -140,4 +164,6 @@ async function gitlabBranchesLoader({ request }: { request: Request }) {
   }
 }
 
-export const action = withSecurity(gitlabBranchesLoader);
+export const action = withAuthenticatedApi(gitlabBranchesLoader, {
+  allowedMethods: ['POST'],
+});

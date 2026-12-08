@@ -1,5 +1,5 @@
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import { getApiKeysFromCookie } from '~/lib/api/cookies';
-import { withSecurity } from '~/lib/security';
 
 interface GitHubBranch {
   name: string;
@@ -161,5 +161,9 @@ async function githubBranchesLoader({ request, context }: { request: Request; co
   }
 }
 
-export const loader = withSecurity(githubBranchesLoader);
-export const action = withSecurity(githubBranchesLoader);
+export const loader = withAuthenticatedApi(githubBranchesLoader, {
+  allowedMethods: ['GET'],
+});
+export const action = withAuthenticatedApi(githubBranchesLoader, {
+  allowedMethods: ['POST'],
+});

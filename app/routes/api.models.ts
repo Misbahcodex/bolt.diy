@@ -1,3 +1,6 @@
+import type { LoaderFunctionArgs } from 'react-router';
+import { isManagedAiMode, PUBLIC_GATEWAY_PROVIDER_LABEL } from '~/lib/.server/ai-gateway';
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import { getApiKeysFromCookie, getProviderSettingsFromCookie } from '~/lib/api/cookies';
 import { LLMManager } from '~/lib/modules/llm/manager';
 import type { ModelInfo } from '~/lib/modules/llm/types';
@@ -31,20 +34,29 @@ function getProviderInfo(llmManager: LLMManager) {
   return { providers: cachedProviders, defaultProvider: cachedDefaultProvider };
 }
 
-export async function loader({
+async function modelsLoader({
   request,
   params,
   context,
-}: {
-  request: Request;
-  params: { provider?: string };
-  context: {
-    cloudflare?: {
-      env: Record<string, string>;
-    };
-  };
-}): Promise<Response> {
-  const llmManager = LLMManager.getInstance(context.cloudflare?.env);
+}: LoaderFunctionArgs): Promise<Response> {
+  const cloudflareEnv = (context as unknown as { cloudflare?: { env?: Record<string, string> } })?.cloudflare?.env;
+
+  /*
+   * In ORIX managed-provider mode, hide internal model/provider routing and avoid
+   * probing external dynamic `/models` APIs with server keys.
+   */
+  if (isManagedAiMode(cloudflareEnv)) {
+    return Response.json({
+      managed: true,
+      modelList: [],
+      providers: [],
+      defaultProvider: {
+        name: PUBLIC_GATEWAY_PROVIDER_LABEL,
+        staticModels: [],
+      },
+    });
+  }
+  const llmManager = LLMManager.getInstance(cloudflareEnv);
 
   // Get client side maintained API keys and provider settings from cookies
   const cookieHeader = request.headers.get('Cookie');
@@ -64,7 +76,7 @@ export async function loader({
       modelList = await llmManager.getModelListFromProvider(provider, {
         apiKeys,
         providerSettings,
-        serverEnv: context.cloudflare?.env,
+        serverEnv: cloudflareEnv,
       });
     }
   } else {
@@ -72,7 +84,7 @@ export async function loader({
     modelList = await llmManager.updateModelList({
       apiKeys,
       providerSettings,
-      serverEnv: context.cloudflare?.env,
+      serverEnv: cloudflareEnv,
       enabledProviderNames,
     });
   }
@@ -83,3 +95,8 @@ export async function loader({
     defaultProvider,
   });
 }
+
+export const loader = withAuthenticatedApi(modelsLoader, {
+  allowedMethods: ['GET'],
+  rateLimit: false,
+});

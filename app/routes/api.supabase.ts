@@ -1,9 +1,9 @@
 import type { ActionFunction } from 'react-router';
 import { getApiKeysFromCookie } from '~/lib/api/cookies';
-import { withSecurity } from '~/lib/security';
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import type { SupabaseProject } from '~/types/supabase';
 
-export const loader = withSecurity(
+export const loader = withAuthenticatedApi(
   async ({ request, context }) => {
     const apiKeys = getApiKeysFromCookie(request.headers.get('Cookie'));
     const env = context?.cloudflare?.env as { VITE_SUPABASE_ACCESS_TOKEN?: string } | undefined;
@@ -44,7 +44,7 @@ export const loader = withSecurity(
   { allowedMethods: ['GET'] },
 );
 
-export const action: ActionFunction = async ({ request }) => {
+export const action: ActionFunction = withAuthenticatedApi(async ({ request }) => {
   if (request.method !== 'POST') {
     return Response.json({ error: 'Method not allowed' }, { status: 405 });
   }
@@ -96,4 +96,4 @@ export const action: ActionFunction = async ({ request }) => {
       { status: 401 },
     );
   }
-};
+}, { allowedMethods: ['POST'] });

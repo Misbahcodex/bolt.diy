@@ -1,16 +1,27 @@
-import type { MetaFunction } from 'react-router';
+import type { LoaderFunctionArgs, MetaFunction } from 'react-router';
 import { ClientOnly } from 'remix-utils/client-only';
 import { BaseChat } from '~/components/chat/BaseChat';
 import { Chat } from '~/components/chat/Chat.client';
-import { Header } from '~/components/header/Header';
 import { FirstRunOnboarding } from '~/components/onboarding/FirstRunOnboarding';
-import BackgroundRays from '~/components/ui/BackgroundRays';
+import { requireAuthUser } from '~/lib/.server/auth/session';
+
+import { BRANDING } from '~/config/branding';
 
 export const meta: MetaFunction = () => {
-  return [{ title: 'Bolt' }, { name: 'description', content: 'Talk with Bolt, an AI assistant from StackBlitz' }];
+  return [
+    { title: BRANDING.name },
+    { name: 'description', content: BRANDING.description },
+  ];
 };
 
-export const loader = () => Response.json({});
+export async function loader({ request, context }: LoaderFunctionArgs) {
+  const { publicUser, headers } = await requireAuthUser(request, context, {
+    loginPath: '/auth/login',
+  });
+  headers.set('Cache-Control', 'private, no-store');
+
+  return Response.json({ user: publicUser }, { headers });
+}
 
 /**
  * Landing page component for Bolt
@@ -20,9 +31,7 @@ export const loader = () => Response.json({});
  */
 export default function Index() {
   return (
-    <div className="flex flex-col h-full w-full bg-bolt-elements-background-depth-1">
-      <BackgroundRays />
-      <Header />
+    <div className="flex flex-col h-full w-full bg-[var(--orix-bg-canvas)] overflow-hidden">
       <ClientOnly fallback={<BaseChat />}>{() => <Chat />}</ClientOnly>
       <FirstRunOnboarding />
     </div>

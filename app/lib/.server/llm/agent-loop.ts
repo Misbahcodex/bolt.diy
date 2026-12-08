@@ -181,6 +181,7 @@ export function createAgentLoopTools<TaskToolName extends string = never>(
         'project_write_file',
         'project_replace_lines',
         'project_patch_file',
+        'project_delete_path',
         'project_create_directory',
         'project_list_paths',
         'project_search_content',

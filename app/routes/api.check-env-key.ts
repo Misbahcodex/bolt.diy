@@ -1,8 +1,15 @@
-import type { LoaderFunction } from 'react-router';
+import type { LoaderFunctionArgs } from 'react-router';
+import { isManagedAiMode } from '~/lib/.server/ai-gateway';
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import { getApiKeysFromCookie } from '~/lib/api/cookies';
 import { LLMManager } from '~/lib/modules/llm/manager';
 
-export const loader: LoaderFunction = async ({ context, request }) => {
+async function checkEnvKeyLoader({ context, request }: LoaderFunctionArgs) {
+  const cloudflareEnv = (context as unknown as { cloudflare?: { env?: Record<string, string> } })?.cloudflare?.env;
+
+  if (isManagedAiMode(cloudflareEnv)) {
+    return Response.json({ isSet: false, managed: true });
+  }
   const url = new URL(request.url);
   const provider = url.searchParams.get('provider');
 
@@ -38,4 +45,9 @@ export const loader: LoaderFunction = async ({ context, request }) => {
   );
 
   return Response.json({ isSet });
-};
+}
+
+export const loader = withAuthenticatedApi(checkEnvKeyLoader, {
+  allowedMethods: ['GET'],
+  rateLimit: false,
+});

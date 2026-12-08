@@ -4,9 +4,11 @@ import { ExternalLink, X } from 'lucide-react';
 import { themeStore } from '~/lib/stores/theme';
 import { getThemeMode } from '~/types/theme';
 
+import { BRANDING } from '~/config/branding';
+
 const credentiallessIframeAttributes = { credentialless: 'true' };
 
-const DOCUMENTATION_URL = 'https://stackblitz-labs.github.io/bolt.diy/';
+const DOCUMENTATION_URL = '/docs';
 
 interface DocumentationPanelProps {
   open: boolean;
@@ -28,9 +30,9 @@ export function DocumentationPanel({ open, onClose }: DocumentationPanelProps) {
                 <div className="i-ph:book-open-text h-5 w-5" />
               </div>
               <div className="min-w-0">
-                <Dialog.Title className="truncate text-sm font-semibold">bolt.diy Manual</Dialog.Title>
+                <Dialog.Title className="truncate text-sm font-semibold">{BRANDING.name} Documentation</Dialog.Title>
                 <Dialog.Description className="truncate text-xs text-bolt-elements-textSecondary">
-                  Product documentation and guides
+                  Architecture guides, shortcuts, and workspace manual
                 </Dialog.Description>
               </div>
             </div>
@@ -59,7 +61,7 @@ export function DocumentationPanel({ open, onClose }: DocumentationPanelProps) {
 
           <iframe
             {...credentiallessIframeAttributes}
-            title="bolt.diy documentation"
+            title="ORIX Studio documentation"
             src={open ? documentationUrl : 'about:blank'}
             className="min-h-0 w-full flex-1 border-0 bg-bolt-elements-background-depth-1"
             referrerPolicy="strict-origin-when-cross-origin"

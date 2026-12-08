@@ -1,9 +1,10 @@
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import { MCPService } from '~/lib/services/mcpService';
 import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('api.mcp-check');
 
-export async function loader() {
+async function mcpCheckLoader() {
   try {
     const mcpService = MCPService.getInstance();
     const serverTools = await mcpService.checkServersAvailabilities();
@@ -14,3 +15,8 @@ export async function loader() {
     return Response.json({ error: 'Failed to check MCP servers' }, { status: 500 });
   }
 }
+
+export const loader = withAuthenticatedApi(mcpCheckLoader, {
+  allowedMethods: ['GET'],
+  rateLimit: false,
+});

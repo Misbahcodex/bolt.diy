@@ -1,5 +1,5 @@
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import { getApiKeysFromCookie } from '~/lib/api/cookies';
-import { withSecurity } from '~/lib/security';
 import type { GitHubUserResponse, GitHubStats } from '~/types/GitHub';
 
 async function githubStatsLoader({ request, context }: { request: Request; context: any }) {
@@ -192,7 +192,7 @@ async function githubStatsLoader({ request, context }: { request: Request; conte
   }
 }
 
-export const loader = withSecurity(githubStatsLoader, {
+export const loader = withAuthenticatedApi(githubStatsLoader, {
   rateLimit: true,
   allowedMethods: ['GET'],
 });

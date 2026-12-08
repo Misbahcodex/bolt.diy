@@ -7,6 +7,7 @@ import { ServiceResourceList } from '~/components/@settings/shared/ServiceResour
 import { ServiceStatsPanel } from '~/components/@settings/shared/ServiceStatsPanel';
 import { Badge } from '~/components/ui/Badge';
 import { Button } from '~/components/ui/Button';
+import { BRANDING } from '~/config/branding';
 import {
   supabaseConnection,
   updateSupabaseConnection,
@@ -273,7 +274,7 @@ export default function SupabaseTab() {
       </motion.div>
 
       <p className="text-sm text-bolt-elements-textSecondary">
-        Connect your Supabase account to manage your projects and databases directly from bolt.diy
+        Connect your Supabase account to manage your projects and databases directly from {BRANDING.name}
       </p>
 
       {/* Connection Card */}

@@ -4,7 +4,7 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { globSync } from 'fast-glob';
 import { describe, expect, it } from 'vitest';
-import { DOM_PROJECT, NODE_PROJECT } from '../vitest.config';
+import { DOM_PROJECT, NODE_PROJECT, PERF_PROJECT } from '../vitest.config';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(import.meta.url);
@@ -21,6 +21,12 @@ describe('vitest project split', () => {
       name: 'dom',
       environment: 'jsdom',
       setupFiles: ['./tests/setup-base.ts', './tests/setup-dom.ts'],
+    });
+    expect(PERF_PROJECT).toMatchObject({
+      name: 'perf',
+      environment: 'jsdom',
+      setupFiles: ['./tests/setup-base.ts', './tests/setup-dom.ts'],
+      fileParallelism: false,
     });
   });
 
@@ -41,6 +47,9 @@ describe('vitest project split', () => {
     expect(relativeFiles(discovered)).toEqual(sourceTests.sort());
     expect(relativeFiles(discovered.filter(({ projectName }) => projectName === 'dom'))).toEqual(
       [...DOM_PROJECT.include].sort(),
+    );
+    expect(relativeFiles(discovered.filter(({ projectName }) => projectName === 'perf'))).toEqual(
+      [...PERF_PROJECT.include].sort(),
     );
   }, 20_000);
 

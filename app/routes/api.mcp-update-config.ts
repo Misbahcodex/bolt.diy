@@ -1,10 +1,11 @@
 import type { ActionFunctionArgs } from 'react-router';
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import { MCPService, type MCPConfig } from '~/lib/services/mcpService';
 import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('api.mcp-update-config');
 
-export async function action({ request }: ActionFunctionArgs) {
+async function mcpUpdateConfigAction({ request }: ActionFunctionArgs) {
   try {
     const mcpConfig = (await request.json()) as MCPConfig;
 
@@ -21,3 +22,7 @@ export async function action({ request }: ActionFunctionArgs) {
     return Response.json({ error: 'Failed to update MCP config' }, { status: 500 });
   }
 }
+
+export const action = withAuthenticatedApi(mcpUpdateConfigAction, {
+  allowedMethods: ['POST'],
+});

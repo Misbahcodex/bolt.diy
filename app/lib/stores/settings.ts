@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import { toggleTheme } from './theme';
 import { DEFAULT_TAB_CONFIG } from '~/components/@settings/core/constants';
 import type { TabVisibilityConfig, TabWindowConfig, UserTabConfig } from '~/components/@settings/core/types';
+import { isManagedAiUiEnabled } from '~/lib/ai/managed-mode';
 import type { IProviderConfig, IProviderSetting } from '~/types/model';
 import { PROVIDER_LIST } from '~/utils/constants';
 
@@ -122,7 +123,7 @@ const getInitialProviderSettings = (): ProviderSetting => {
 
 // Auto-enable providers that are configured on the server
 const autoEnableConfiguredProviders = async () => {
-  if (!isBrowser) {
+  if (!isBrowser || isManagedAiUiEnabled()) {
     return;
   }
 

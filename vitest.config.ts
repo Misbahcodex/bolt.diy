@@ -36,14 +36,20 @@ import { fileURLToPath } from 'node:url';
 const DOM_TESTS = [
   // React rendering
   'app/routes.spec.tsx',
+  'app/routes/auth.ui.spec.tsx',
   'app/components/chat/Artifact.spec.tsx',
+  'app/components/chat/ChatBox.spec.tsx',
   'app/components/chat/ImportZipButton.spec.tsx',
+  'app/components/chat/ManagedChatUi.spec.tsx',
+  'app/components/chat/OrixEmptyState.spec.tsx',
+  'app/components/chat/UpgradeModal.spec.tsx',
   'app/components/workbench/WorkbenchReopenButton.spec.tsx',
   'app/lib/hooks/useMessageParser.spec.ts',
   'app/lib/persistence/useChatHistory.spec.tsx',
 
   // Browser storage / globals
   'app/lib/api/cookies.spec.ts',
+  'app/lib/auth/supabase.client.spec.ts',
   'app/lib/persistence/chatCache.spec.ts',
   'app/lib/services/importExportService.spec.ts',
 
@@ -59,15 +65,22 @@ const DOM_TESTS = [
    */
   'tests/integration/layout-stability.test.tsx',
   'tests/integration/performance-monitoring.test.ts',
-  'tests/performance/chat-input.perf.test.ts',
-  'tests/performance/core-journeys.perf.test.tsx',
-  'tests/performance/streaming-performance.perf.test.tsx',
-  'tests/performance/syntax-highlighting.perf.test.ts',
   'tests/unit/frame-rate-monitor.test.ts',
   'tests/unit/performance-monitor.test.ts',
   'tests/unit/starter-template-import.test.tsx',
   'tests/unit/StaticComposer.test.tsx',
   'tests/unit/syntax-highlighter-client.test.ts',
+];
+
+/**
+ * Performance budget tests run sequentially after node/dom suites so parallel
+ * worker CPU contention never skews frame-time or cold-highlight thresholds.
+ */
+const PERF_TESTS = [
+  'tests/performance/chat-input.perf.test.ts',
+  'tests/performance/core-journeys.perf.test.tsx',
+  'tests/performance/streaming-performance.perf.test.tsx',
+  'tests/performance/syntax-highlighting.perf.test.ts',
 ];
 
 /** Shared excludes for build output and suites owned by other runners. */
@@ -110,7 +123,7 @@ export const NODE_PROJECT = {
    * happen to use JSX syntax, and forcing them into jsdom for the extension
    * alone would preserve the status quo this config exists to fix.
    */
-  exclude: [...EXCLUDE, ...DOM_TESTS],
+  exclude: [...EXCLUDE, ...DOM_TESTS, ...PERF_TESTS],
   benchmark: {
     include: ['**/*.bench.{ts,tsx,js,jsx}', '**/tests/performance/**/*.bench.{ts,tsx,js,jsx}'],
     exclude: ['**/node_modules/**', '**/dist/**'],
@@ -126,11 +139,23 @@ export const DOM_PROJECT = {
   exclude: EXCLUDE,
 };
 
+export const PERF_PROJECT = {
+  ...SHARED,
+  name: 'perf',
+  environment: 'jsdom',
+  setupFiles: ['./tests/setup-base.ts', './tests/setup-dom.ts'],
+  include: PERF_TESTS,
+  exclude: EXCLUDE,
+  fileParallelism: false,
+  sequence: { groupOrder: 1 },
+};
+
 export default defineConfig({
   test: {
     projects: [
       { resolve: { alias: ALIAS }, test: NODE_PROJECT },
       { resolve: { alias: ALIAS }, test: DOM_PROJECT },
+      { resolve: { alias: ALIAS }, test: PERF_PROJECT },
     ],
     coverage: {
       provider: 'v8',

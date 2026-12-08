@@ -1,4 +1,5 @@
-import { withSecurity } from '~/lib/security';
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
+import { validatePublicHttpUrl } from '~/lib/services/webTools.server';
 import type { GitLabProjectInfo } from '~/types/GitLab';
 
 interface GitLabProject {
@@ -24,8 +25,25 @@ async function gitlabProjectsLoader({ request }: { request: Request }) {
       return Response.json({ error: 'GitLab token is required' }, { status: 400 });
     }
 
+    let safeGitlabUrl: string;
+
+    try {
+      const parsedGitlabUrl = validatePublicHttpUrl(String(gitlabUrl));
+
+      if (parsedGitlabUrl.protocol !== 'https:') {
+        throw new Error('GitLab URL must use HTTPS');
+      }
+
+      safeGitlabUrl = parsedGitlabUrl.origin;
+    } catch (error) {
+      return Response.json(
+        { error: error instanceof Error ? error.message : 'Invalid GitLab URL' },
+        { status: 400 },
+      );
+    }
+
     // Fetch user's projects from GitLab API
-    const url = `${gitlabUrl}/api/v4/projects?membership=true&per_page=100&order_by=updated_at&sort=desc`;
+    const url = `${safeGitlabUrl}/api/v4/projects?membership=true&per_page=100&order_by=updated_at&sort=desc`;
 
     const response = await fetch(url, {
       headers: {
@@ -101,4 +119,6 @@ async function gitlabProjectsLoader({ request }: { request: Request }) {
   }
 }
 
-export const action = withSecurity(gitlabProjectsLoader);
+export const action = withAuthenticatedApi(gitlabProjectsLoader, {
+  allowedMethods: ['POST'],
+});

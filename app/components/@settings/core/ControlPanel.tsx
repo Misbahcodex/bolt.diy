@@ -5,6 +5,7 @@ import { AvatarDropdown } from './AvatarDropdown';
 import { TAB_LABELS, TAB_ICONS, DEFAULT_TAB_CONFIG, TAB_DESCRIPTIONS } from './constants';
 import type { TabType, Profile } from './types';
 import { TabTile } from '~/components/@settings/shared/components/TabTile';
+import { isManagedAiUiEnabled } from '~/lib/ai/managed-mode';
 
 // Import all tab components
 import ConnectorsTab from '~/components/@settings/tabs/connectors/ConnectorsTab';
@@ -47,11 +48,13 @@ const BetaLabel = () => (
   </div>
 );
 
+const managedAiUi = isManagedAiUiEnabled();
+
 const NAV_GROUPS: { label: string; tabs: TabType[] }[] = [
   { label: 'Preferences', tabs: ['settings'] },
   { label: 'Account', tabs: ['profile', 'notifications'] },
   { label: 'Workspace', tabs: ['features', 'data', 'event-logs'] },
-  { label: 'AI Providers', tabs: ['cloud-providers', 'local-providers'] },
+  ...(!managedAiUi ? [{ label: 'AI Providers', tabs: ['cloud-providers', 'local-providers'] as TabType[] }] : []),
   { label: 'Integrations', tabs: ['connectors', 'mcp'] },
   { label: 'Extensions', tabs: ['plugins'] },
 ];
@@ -95,6 +98,10 @@ export const ControlPanel = ({ open, onClose, initialTab }: ControlPanelProps) =
           return false;
         }
 
+        if (managedAiUi && (tab.id === 'cloud-providers' || tab.id === 'local-providers')) {
+          return false;
+        }
+
         if (tab.id === 'notifications' && notificationsDisabled) {
           return false;
         }
@@ -112,7 +119,7 @@ export const ControlPanel = ({ open, onClose, initialTab }: ControlPanelProps) =
       setLoadingTab(null);
     } else {
       // When opening, set initial tab if provided
-      if (initialTab) {
+      if (initialTab && !(managedAiUi && (initialTab === 'cloud-providers' || initialTab === 'local-providers'))) {
         setActiveTab(initialTab);
         setLoadingTab(null);
 
@@ -146,9 +153,9 @@ export const ControlPanel = ({ open, onClose, initialTab }: ControlPanelProps) =
       case 'data':
         return <DataTab />;
       case 'cloud-providers':
-        return <CloudProvidersTab />;
+        return managedAiUi ? null : <CloudProvidersTab />;
       case 'local-providers':
-        return <LocalProvidersTab />;
+        return managedAiUi ? null : <LocalProvidersTab />;
       case 'connectors':
         return <ConnectorsTab />;
       case 'github':

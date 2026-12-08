@@ -1,7 +1,8 @@
-import type { LoaderFunction } from 'react-router';
+import type { LoaderFunctionArgs } from 'react-router';
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import { getApiKeysFromCookie } from '~/lib/api/cookies';
 
-export const loader: LoaderFunction = async ({ request }) => {
+async function exportApiKeysLoader({ request }: LoaderFunctionArgs) {
   /*
    * Export only keys supplied by this browser session. Server environment keys
    * belong to the deployment owner and must never be exposed to anonymous users.
@@ -12,4 +13,9 @@ export const loader: LoaderFunction = async ({ request }) => {
   return Response.json(apiKeysFromCookie, {
     headers: { 'Cache-Control': 'no-store' },
   });
-};
+}
+
+export const loader = withAuthenticatedApi(exportApiKeysLoader, {
+  allowedMethods: ['GET'],
+  rateLimit: false,
+});

@@ -1,5 +1,5 @@
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import { getApiKeysFromCookie } from '~/lib/api/cookies';
-import { withSecurity } from '~/lib/security';
 
 async function githubUserLoader({ request, context }: { request: Request; context: any }) {
   try {
@@ -64,7 +64,7 @@ async function githubUserLoader({ request, context }: { request: Request; contex
   }
 }
 
-export const loader = withSecurity(githubUserLoader, {
+export const loader = withAuthenticatedApi(githubUserLoader, {
   rateLimit: true,
   allowedMethods: ['GET'],
 });
@@ -280,7 +280,7 @@ async function githubUserAction({ request, context }: { request: Request; contex
   }
 }
 
-export const action = withSecurity(githubUserAction, {
+export const action = withAuthenticatedApi(githubUserAction, {
   rateLimit: true,
   allowedMethods: ['POST'],
 });

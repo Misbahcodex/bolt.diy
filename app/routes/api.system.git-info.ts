@@ -1,4 +1,5 @@
-import type { LoaderFunction, LoaderFunctionArgs } from 'react-router';
+import type { LoaderFunctionArgs } from 'react-router';
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 
 interface GitInfo {
   local: {
@@ -61,19 +62,10 @@ declare const __GIT_REPO_NAME: string;
  * declare const __GIT_REPO_URL: string;
  */
 
-export const loader: LoaderFunction = async ({ request, context }: LoaderFunctionArgs & { context: AppContext }) => {
+async function systemGitInfoLoader({ request, context }: LoaderFunctionArgs & { context?: AppContext }) {
   console.log('Git info API called with URL:', request.url);
 
-  // Handle CORS preflight requests
-  if (request.method === 'OPTIONS') {
-    return new Response(null, {
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-      },
-    });
-  }
+  const serverContext = context ?? {};
 
   const { searchParams } = new URL(request.url);
   const action = searchParams.get('action');
@@ -82,7 +74,7 @@ export const loader: LoaderFunction = async ({ request, context }: LoaderFunctio
 
   if (action === 'getUser' || action === 'getRepos' || action === 'getOrgs' || action === 'getActivity') {
     // Use server-side token instead of client-side token
-    const serverGithubToken = process.env.GITHUB_ACCESS_TOKEN || context.env?.GITHUB_ACCESS_TOKEN;
+    const serverGithubToken = process.env.GITHUB_ACCESS_TOKEN || serverContext.env?.GITHUB_ACCESS_TOKEN;
 
     const cookieToken = request.headers
       .get('Cookie')
@@ -320,15 +312,18 @@ export const loader: LoaderFunction = async ({ request, context }: LoaderFunctio
       author: typeof __GIT_AUTHOR !== 'undefined' ? __GIT_AUTHOR : 'development',
       email: typeof __GIT_EMAIL !== 'undefined' ? __GIT_EMAIL : 'development@local',
       remoteUrl: typeof __GIT_REMOTE_URL !== 'undefined' ? __GIT_REMOTE_URL : 'local',
-      repoName: typeof __GIT_REPO_NAME !== 'undefined' ? __GIT_REPO_NAME : 'bolt.diy',
+      repoName: typeof __GIT_REPO_NAME !== 'undefined' ? __GIT_REPO_NAME : 'orix-studio',
     },
     timestamp: new Date().toISOString(),
   };
 
   return Response.json(gitInfo, {
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    },
+    headers: { 'Cache-Control': 'no-store' },
   });
-};
+}
+
+export const loader = withAuthenticatedApi(systemGitInfoLoader, {
+  allowedMethods: ['GET'],
+  authSource: 'cookie',
+  rateLimit: false,
+});

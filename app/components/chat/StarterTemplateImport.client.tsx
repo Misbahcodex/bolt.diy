@@ -140,8 +140,8 @@ export function StarterTemplateImport() {
         >
           Try again
         </button>
-        <a href="/" className="text-sm text-bolt-elements-textSecondary hover:text-bolt-elements-textPrimary">
-          Back to homepage
+        <a href="/studio" className="text-sm text-bolt-elements-textSecondary hover:text-bolt-elements-textPrimary">
+          Back to studio
         </a>
       </div>
     </div>

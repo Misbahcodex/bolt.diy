@@ -17,6 +17,8 @@ import { workbenchStore } from '~/lib/stores/workbench';
 import { classNames } from '~/utils/classNames';
 import { createScopedLogger } from '~/utils/logger';
 
+import { BRANDING } from '~/config/branding';
+
 const logger = createScopedLogger('Terminal');
 
 const MAX_TERMINALS = 3;
@@ -153,7 +155,7 @@ export const TerminalTabs = memo(() => {
           <div className="flex items-center bg-bolt-elements-background-depth-2 border-y border-bolt-elements-borderColor gap-1.5 min-h-[34px] p-2">
             {Array.from({ length: terminalCount + 1 }, (_, index) => {
               const isActive = activeTerminal === index;
-              const terminalName = index === 0 ? 'Bolt Terminal' : `Terminal ${index}`;
+              const terminalName = index === 0 ? BRANDING.terminalName : `Terminal ${index}`;
 
               return (
                 <React.Fragment key={index}>
@@ -173,7 +175,7 @@ export const TerminalTabs = memo(() => {
                         onClick={() => setActiveTerminal(index)}
                       >
                         <div className="i-ph:terminal-window-duotone text-lg" />
-                        Bolt Terminal
+                        {BRANDING.terminalName}
                       </button>
                       <TerminalContextMenu
                         terminalName={terminalName}
@@ -394,7 +396,7 @@ function TerminalContextMenu({
           {commands.length > 0 && (
             <>
               <DropdownMenu.Separator className="my-1 h-px bg-bolt-elements-borderColor" />
-              <div className="px-3 py-1 text-xs text-bolt-elements-textTertiary">Recent Bolt commands</div>
+              <div className="px-3 py-1 text-xs text-bolt-elements-textTertiary">Recent {BRANDING.shortName} commands</div>
               {commands.slice(0, 10).map((command) => (
                 <DropdownMenu.Item
                   key={command.id}

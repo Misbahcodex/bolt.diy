@@ -1,5 +1,5 @@
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import { getApiKeysFromCookie } from '~/lib/api/cookies';
-import { withSecurity } from '~/lib/security';
 
 async function netlifyUserLoader({ request, context }: { request: Request; context: any }) {
   try {
@@ -60,7 +60,7 @@ async function netlifyUserLoader({ request, context }: { request: Request; conte
   }
 }
 
-export const loader = withSecurity(netlifyUserLoader, {
+export const loader = withAuthenticatedApi(netlifyUserLoader, {
   rateLimit: true,
   allowedMethods: ['GET'],
 });
@@ -135,7 +135,7 @@ async function netlifyUserAction({ request, context }: { request: Request; conte
   }
 }
 
-export const action = withSecurity(netlifyUserAction, {
+export const action = withAuthenticatedApi(netlifyUserAction, {
   rateLimit: true,
   allowedMethods: ['POST'],
 });

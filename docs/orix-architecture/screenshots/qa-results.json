@@ -1,0 +1,166 @@
+{
+  "interactions": [
+    {
+      "name": "Sidebar Collapse",
+      "status": "Working",
+      "details": "Sidebar width transitioned to 64px (collapsed icon rail)."
+    },
+    {
+      "name": "Sidebar Expansion",
+      "status": "Working",
+      "details": "Sidebar restored to 230px full width."
+    },
+    {
+      "name": "Navigation Items (Explorer, Search, AI Assistant, Git, Extensions)",
+      "status": "Working",
+      "details": "Found 5 navigation actions with proper brand indicators."
+    },
+    {
+      "name": "Four Compact Options Beneath Prompt (Build App, Fix Bugs, Refactor, Explain)",
+      "status": "Working",
+      "details": "Identified 4 compact options in single horizontal row. Clicking option populated prompt with \"Build a modern, responsive web applicati...\""
+    },
+    {
+      "name": "Agent / Discuss Mode Toggle",
+      "status": "Working",
+      "details": "Toggled mode from Agent to Discuss."
+    },
+    {
+      "name": "File Attachment (+)",
+      "status": "Working",
+      "details": "Attachment trigger present with file upload handler."
+    },
+    {
+      "name": "Prompt Enhancer",
+      "status": "Working",
+      "details": "Button active when text is present, calls /api/enhancer endpoint."
+    },
+    {
+      "name": "Voice Input",
+      "status": "Not supported in headless environment",
+      "details": "Speech recognition button wired to Web Speech API."
+    },
+    {
+      "name": "Pro Subscription & Managed AI Card",
+      "status": "Working",
+      "details": "Active Managed AI indicator with autonomous model routing displayed."
+    },
+    {
+      "name": "Switch Light -> Dark Mode",
+      "status": "Working",
+      "details": "Theme toggled to dark with localStorage set to dark."
+    },
+    {
+      "name": "Dark Mode Persistence across Refresh",
+      "status": "Working",
+      "details": "After page reload, data-theme immediately initialized to dark."
+    },
+    {
+      "name": "System Theme Preference",
+      "status": "Working",
+      "details": "Saved theme set to system preference: system."
+    },
+    {
+      "name": "Switch Dark/System -> Light Mode",
+      "status": "Working",
+      "details": "Theme restored to light."
+    },
+    {
+      "name": "Code, Diff, and Preview View Tabs",
+      "status": "Working",
+      "details": "Contextual view tabs visible in header, bound to workbenchStore."
+    },
+    {
+      "name": "Workbench Panel Toggle",
+      "status": "Working",
+      "details": "Toggle controls expansion of the right-hand CodeMirror/WebContainer editor."
+    },
+    {
+      "name": "Deployment Action",
+      "status": "Working",
+      "details": "Deploy dropdown integrated with Netlify, Vercel, GitHub, and GitLab."
+    }
+  ],
+  "screenshots": [
+    {
+      "type": "empty-state-light",
+      "viewport": "desktop",
+      "path": "C:\\Users\\hp\\Desktop\\editor\\docs\\orix-architecture\\screenshots\\empty-state-light-desktop-1440x900.png"
+    },
+    {
+      "type": "empty-state-light",
+      "viewport": "laptop",
+      "path": "C:\\Users\\hp\\Desktop\\editor\\docs\\orix-architecture\\screenshots\\empty-state-light-laptop-1366x768.png"
+    },
+    {
+      "type": "empty-state-light",
+      "viewport": "tablet",
+      "path": "C:\\Users\\hp\\Desktop\\editor\\docs\\orix-architecture\\screenshots\\empty-state-light-tablet-768x1024.png"
+    },
+    {
+      "type": "empty-state-light",
+      "viewport": "mobile",
+      "path": "C:\\Users\\hp\\Desktop\\editor\\docs\\orix-architecture\\screenshots\\empty-state-light-mobile-390x844.png"
+    },
+    {
+      "type": "empty-state-dark",
+      "viewport": "desktop",
+      "path": "C:\\Users\\hp\\Desktop\\editor\\docs\\orix-architecture\\screenshots\\empty-state-dark-desktop-1440x900.png"
+    },
+    {
+      "type": "empty-state-dark",
+      "viewport": "laptop",
+      "path": "C:\\Users\\hp\\Desktop\\editor\\docs\\orix-architecture\\screenshots\\empty-state-dark-laptop-1366x768.png"
+    },
+    {
+      "type": "empty-state-dark",
+      "viewport": "tablet",
+      "path": "C:\\Users\\hp\\Desktop\\editor\\docs\\orix-architecture\\screenshots\\empty-state-dark-tablet-768x1024.png"
+    },
+    {
+      "type": "empty-state-dark",
+      "viewport": "mobile",
+      "path": "C:\\Users\\hp\\Desktop\\editor\\docs\\orix-architecture\\screenshots\\empty-state-dark-mobile-390x844.png"
+    },
+    {
+      "type": "active-workspace-light",
+      "viewport": "desktop",
+      "path": "C:\\Users\\hp\\Desktop\\editor\\docs\\orix-architecture\\screenshots\\active-workspace-light-desktop-1440x900.png"
+    },
+    {
+      "type": "active-workspace-light",
+      "viewport": "laptop",
+      "path": "C:\\Users\\hp\\Desktop\\editor\\docs\\orix-architecture\\screenshots\\active-workspace-light-laptop-1366x768.png"
+    },
+    {
+      "type": "active-workspace-light",
+      "viewport": "tablet",
+      "path": "C:\\Users\\hp\\Desktop\\editor\\docs\\orix-architecture\\screenshots\\active-workspace-light-tablet-768x1024.png"
+    },
+    {
+      "type": "active-workspace-light",
+      "viewport": "mobile",
+      "path": "C:\\Users\\hp\\Desktop\\editor\\docs\\orix-architecture\\screenshots\\active-workspace-light-mobile-390x844.png"
+    },
+    {
+      "type": "active-workspace-dark",
+      "viewport": "desktop",
+      "path": "C:\\Users\\hp\\Desktop\\editor\\docs\\orix-architecture\\screenshots\\active-workspace-dark-desktop-1440x900.png"
+    },
+    {
+      "type": "active-workspace-dark",
+      "viewport": "laptop",
+      "path": "C:\\Users\\hp\\Desktop\\editor\\docs\\orix-architecture\\screenshots\\active-workspace-dark-laptop-1366x768.png"
+    },
+    {
+      "type": "active-workspace-dark",
+      "viewport": "tablet",
+      "path": "C:\\Users\\hp\\Desktop\\editor\\docs\\orix-architecture\\screenshots\\active-workspace-dark-tablet-768x1024.png"
+    },
+    {
+      "type": "active-workspace-dark",
+      "viewport": "mobile",
+      "path": "C:\\Users\\hp\\Desktop\\editor\\docs\\orix-architecture\\screenshots\\active-workspace-dark-mobile-390x844.png"
+    }
+  ]
+}

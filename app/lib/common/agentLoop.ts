@@ -43,19 +43,90 @@ export function isAgentPlan(value: unknown): value is AgentPlan {
   );
 }
 
+const CONTINUATION_USER_PROMPT_RE =
+  /^(?:\[(?:Model|Provider):[^\]]*\]\s*)*(?:(?:please|can you|could you)\s+)?(?:continue|resume|keep going|proceed|try again|retry|finish(?:\s+(?:the|building|generating|this|it|remaining\b))?)\b/i;
+
+function isContinuationUserMessage(message: AnyMessage): boolean {
+  const text = getMessageText(message)
+    .replace(/\[(?:Model|Provider):[^\]]*\]/g, '')
+    .trim();
+
+  if (!text) {
+    return false;
+  }
+
+  return (
+    text.includes('Continue my previous response') ||
+    (CONTINUATION_USER_PROMPT_RE.test(text) &&
+      !/\b(?:instead|new app|start over|scratch|another|change\s+(?:to|the))\b/i.test(text))
+  );
+}
+
+function findActiveBuildUserIndex(messages: AnyMessage[], enabled: boolean): number {
+  const latestUserIndex = messages.findLastIndex((message) => message.role === 'user');
+
+  if (latestUserIndex <= 0 || !enabled) {
+    return latestUserIndex;
+  }
+
+  if (!isContinuationUserMessage(messages[latestUserIndex])) {
+    return latestUserIndex;
+  }
+
+  for (let idx = latestUserIndex - 1; idx >= 0; idx--) {
+    if (messages[idx].role !== 'user') {
+      continue;
+    }
+
+    const priorSegment = messages.slice(idx, latestUserIndex);
+    const hasPriorCompletion = priorSegment.some(
+      (msg) =>
+        msg.role === 'assistant' &&
+        (getMessageParts(msg) ?? []).some(
+          (part) =>
+            getToolName(part) === 'agent_complete' &&
+            getToolState(part) === 'output-available' &&
+            (getToolOutput(part) as Record<string, unknown> | undefined)?.completed === true,
+        ),
+    );
+
+    if (hasPriorCompletion) {
+      return latestUserIndex;
+    }
+
+    const hasPriorPlanOrWork = priorSegment.some(
+      (msg) =>
+        msg.role === 'assistant' &&
+        (getMessageParts(msg) ?? []).some((part) => {
+          const name = getToolName(part);
+          return name === 'agent_plan' || Boolean(name?.startsWith('project_'));
+        }),
+    );
+
+    if (hasPriorPlanOrWork) {
+      return idx;
+    }
+  }
+
+  return latestUserIndex;
+}
+
 export function getAgentLoopProgress(messages: AnyMessage[], enabled: boolean) {
-  const userIndex = messages.findLastIndex((message) => message.role === 'user');
+  const latestUserIndex = messages.findLastIndex((message) => message.role === 'user');
+  const userIndex = findActiveBuildUserIndex(messages, enabled);
 
   const text =
-    userIndex >= 0
-      ? getMessageText(messages[userIndex])
+    latestUserIndex >= 0
+      ? getMessageText(messages[latestUserIndex])
           .replace(/\[(?:Model|Provider):[^\]]*\]/g, '')
           .trim()
       : '';
   const informational =
+    !isContinuationUserMessage(messages[latestUserIndex] ?? { role: 'user', content: '' }) &&
     /^(?:(?:please|can you|could you)\s+)*(?:explain|tell me|what|where|when|why|how|which|who|find|search|research)\b/i.test(
       text,
-    ) && !/\b(?:build|create|implement|make|add|change|edit|fix|update|remove|move|replace|refactor)\b/i.test(text);
+    ) &&
+    !/\b(?:build|create|implement|make|add|change|edit|fix|update|remove|move|replace|refactor)\b/i.test(text);
 
   let plan: AgentPlan | undefined;
   let lastEdit = -1;
@@ -328,8 +399,10 @@ export function getAgentLoopInstructions(progress: ReturnType<typeof getAgentLoo
         ? progress.retryCreatePath
           ? `Create ${JSON.stringify(progress.retryCreatePath)} with project_write_file. Its earlier write failed validation before saving. Send path and complete valid content with real line breaks. Split long code into smaller complete files if needed. Use a numbered patch only after the file exists.`
           : 'Repair the latest failed project tool action. Use its exact error, reread the file if needed, and retry only after correcting the cause. Do not run or complete yet.'
-        : !progress.edited
-          ? 'Use project_write_file to create a file or replace a starter placeholder with complete source. For targeted edits, use project_replace_lines after a numbered read. Implement the requested change before reporting completion.'
+        : !progress.plan
+          ? 'Call ONLY agent_plan in this step to record a short plan and explicit completion criteria. Do not call project_read_file, project_write_file, or other project tools yet; they unlock immediately after agent_plan succeeds.'
+          : !progress.edited
+            ? 'Use project_write_file to create a file or replace a starter placeholder with complete source. For targeted edits, use project_replace_lines after a numbered read. Implement the requested change before reporting completion.'
           : !progress.ran
             ? 'Run the changed app or program now with project_run_command and purpose="run". Inspect its output.'
             : !progress.tested

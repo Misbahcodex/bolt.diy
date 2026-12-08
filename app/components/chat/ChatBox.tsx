@@ -18,6 +18,8 @@ import { ColorSchemeDialog } from '~/components/ui/ColorSchemeDialog';
 import { IconButton } from '~/components/ui/IconButton';
 import { ExpoQrModal } from '~/components/workbench/ExpoQrModal';
 import type { ElementInfo } from '~/components/workbench/Inspector';
+import { isManagedAiUiEnabled } from '~/lib/ai/managed-mode';
+import { creditsStore, isCreditsExhausted, openUpgradeModal } from '~/lib/stores/credits';
 import { isGitHubConnected } from '~/lib/stores/githubConnection';
 import { isGitLabConnected } from '~/lib/stores/gitlabConnection';
 import { useMCPStore, type ConnectorId } from '~/lib/stores/mcp';
@@ -76,11 +78,13 @@ interface ChatBoxProps {
   setAgentMode?: (enabled: boolean) => void;
   designScheme?: DesignScheme;
   setDesignScheme?: (scheme: DesignScheme) => void;
+  placeholder?: string;
   selectedElement?: ElementInfo | null;
   setSelectedElement?: ((element: ElementInfo | null) => void) | undefined;
 }
 
 export const ChatBox: React.FC<ChatBoxProps> = (props) => {
+  const managedUi = isManagedAiUiEnabled();
   const [isMcpToolsOpen, setIsMcpToolsOpen] = React.useState(false);
   const mcpToolsInitialized = useMCPStore((state) => state.isInitialized);
   const mcpSettings = useMCPStore((state) => state.settings);
@@ -95,6 +99,12 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
   const gitlabConnected = useStore(isGitLabConnected);
   const vercelConnected = !!useStore(vercelConnection).user;
   const netlifyConnected = !!useStore(netlifyConnection).user;
+  const creditsState = useStore(creditsStore);
+  const creditsLocked = isCreditsExhausted(creditsState);
+
+  const canSubmit =
+    !creditsLocked && !props.isStreaming && (managedUi || Boolean(props.providerList && props.providerList.length > 0));
+
   const browserUseCloudAvailable = serverTools['browser-use-cloud']?.status === 'available';
 
   const connectors = (
@@ -210,36 +220,38 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
         <rect className={classNames(styles.PromptEffectLine)} pathLength="100" strokeLinecap="round"></rect>
         <rect className={classNames(styles.PromptShine)} x="48" y="24" width="70" height="1"></rect>
       </svg>
-      <div>
-        <ClientOnly>
-          {() => (
-            <div className={props.isModelSettingsCollapsed ? 'hidden' : ''}>
-              <ModelSelector
-                key={props.provider?.name}
-                model={props.model}
-                setModel={props.setModel}
-                modelList={props.modelList}
-                provider={props.provider}
-                setProvider={props.setProvider}
-                providerList={props.providerList || (PROVIDER_LIST as ProviderInfo[])}
-                apiKeys={props.apiKeys}
-                modelLoading={props.isModelLoading}
-              />
-              {(props.providerList || []).length > 0 &&
-                props.provider &&
-                !LOCAL_PROVIDERS.includes(props.provider.name) && (
-                  <APIKeyManager
-                    provider={props.provider}
-                    apiKey={props.apiKeys[props.provider.name] || ''}
-                    setApiKey={(key) => {
-                      props.onApiKeysChange(props.provider.name, key);
-                    }}
-                  />
-                )}
-            </div>
-          )}
-        </ClientOnly>
-      </div>
+      {!managedUi && (
+        <div>
+          <ClientOnly>
+            {() => (
+              <div className={props.isModelSettingsCollapsed ? 'hidden' : ''}>
+                <ModelSelector
+                  key={props.provider?.name}
+                  model={props.model}
+                  setModel={props.setModel}
+                  modelList={props.modelList}
+                  provider={props.provider}
+                  setProvider={props.setProvider}
+                  providerList={props.providerList || (PROVIDER_LIST as ProviderInfo[])}
+                  apiKeys={props.apiKeys}
+                  modelLoading={props.isModelLoading}
+                />
+                {(props.providerList || []).length > 0 &&
+                  props.provider &&
+                  !LOCAL_PROVIDERS.includes(props.provider.name) && (
+                    <APIKeyManager
+                      provider={props.provider}
+                      apiKey={props.apiKeys[props.provider.name] || ''}
+                      setApiKey={(key) => {
+                        props.onApiKeysChange(props.provider.name, key);
+                      }}
+                    />
+                  )}
+              </div>
+            )}
+          </ClientOnly>
+        </div>
+      )}
       <FilePreview
         files={props.uploadedFiles}
         imageDataList={props.imageDataList}
@@ -276,14 +288,19 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
         </div>
       )}
       <div
-        className={classNames('relative shadow-xs border border-bolt-elements-borderColor backdrop-blur rounded-lg')}
+        className={classNames(
+          'relative shadow-[var(--orix-shadow-composer)] border border-[var(--orix-border)] bg-[var(--orix-bg-surface)] rounded-2xl transition-all',
+          'focus-within:border-[var(--orix-rich-teal)] focus-within:ring-2 focus-within:ring-[var(--orix-rich-teal-light)]',
+        )}
       >
         <textarea
           ref={props.textareaRef}
+          disabled={creditsLocked}
           className={classNames(
             'w-full pl-4 pt-4 pr-16 outline-none resize-none text-bolt-elements-textPrimary placeholder-bolt-elements-textTertiary bg-transparent text-sm',
             'transition-all duration-200',
             'hover:border-bolt-elements-focus',
+            creditsLocked && 'opacity-60 cursor-not-allowed',
           )}
           onDragEnter={(e) => {
             e.preventDefault();
@@ -323,13 +340,21 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
 
               event.preventDefault();
 
+              // ignore if using input method engine
+              if (event.nativeEvent.isComposing) {
+                return;
+              }
+
               if (props.isStreaming) {
                 props.handleStop?.();
                 return;
               }
 
-              // ignore if using input method engine
-              if (event.nativeEvent.isComposing) {
+              if (!canSubmit) {
+                if (creditsLocked) {
+                  openUpgradeModal('insufficient_credits');
+                }
+
                 return;
               }
 
@@ -345,9 +370,30 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
             minHeight: props.TEXTAREA_MIN_HEIGHT,
             maxHeight: props.TEXTAREA_MAX_HEIGHT,
           }}
-          placeholder={props.chatMode === 'build' ? 'How can Bolt help you today?' : 'What would you like to discuss?'}
+          placeholder={
+            creditsLocked
+              ? '0 credits remaining — upgrade your plan to continue building.'
+              : (props.placeholder ??
+                (props.chatMode === 'build'
+                  ? 'What would you like to build with ORIX?'
+                  : 'What would you like to discuss with ORIX AI?'))
+          }
           translate="no"
         />
+        {creditsLocked && (
+          <div className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-800 dark:text-amber-200">
+            <span className="flex items-center gap-1.5 font-medium">
+              <div className="i-ph:lock text-sm" />0 credits remaining. Upgrade to continue generating.
+            </span>
+            <button
+              type="button"
+              onClick={() => openUpgradeModal('insufficient_credits')}
+              className="rounded-md bg-[#345B63] px-2.5 py-1 text-xs font-semibold text-[#F8FFFE] hover:bg-[#29494f] transition-colors shrink-0"
+            >
+              Upgrade
+            </button>
+          </div>
+        )}
         <ClientOnly>
           {() => (
             <SendButton
@@ -358,10 +404,19 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
                 attachedTerminalContexts.length > 0
               }
               isStreaming={props.isStreaming}
-              disabled={!props.providerList || props.providerList.length === 0}
+              disabled={!props.isStreaming && !canSubmit}
               onClick={(event) => {
                 if (props.isStreaming) {
                   props.handleStop?.();
+                  return;
+                }
+
+                if (creditsLocked) {
+                  openUpgradeModal('insufficient_credits');
+                  return;
+                }
+
+                if (!canSubmit) {
                   return;
                 }
 
@@ -496,26 +551,28 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
                 </DropdownMenu.Content>
               </DropdownMenu.Portal>
             </DropdownMenu.Root>
-            <IconButton
-              title="Model Settings"
-              className={classNames('transition-all flex items-center gap-1', {
-                'bg-bolt-elements-item-backgroundAccent text-bolt-elements-item-contentAccent':
-                  props.isModelSettingsCollapsed,
-                'bg-bolt-elements-item-backgroundDefault text-bolt-elements-item-contentDefault':
-                  !props.isModelSettingsCollapsed,
-              })}
-              onClick={() => props.setIsModelSettingsCollapsed(!props.isModelSettingsCollapsed)}
-              disabled={!props.providerList || props.providerList.length === 0}
-            >
-              {props.isModelSettingsCollapsed ? (
-                <span className="text-xs" title={props.model}>
-                  {props.model && props.model.length > 25 ? `${props.model.slice(0, 22)}...` : props.model}
-                </span>
-              ) : (
-                <span className="text-xs">Model Settings</span>
-              )}
-              <div className={`i-ph:caret-${props.isModelSettingsCollapsed ? 'right' : 'down'} text-lg`} />
-            </IconButton>
+            {!managedUi && (
+              <IconButton
+                title="Model Settings"
+                className={classNames('transition-all flex items-center gap-1', {
+                  'bg-bolt-elements-item-backgroundAccent text-bolt-elements-item-contentAccent':
+                    props.isModelSettingsCollapsed,
+                  'bg-bolt-elements-item-backgroundDefault text-bolt-elements-item-contentDefault':
+                    !props.isModelSettingsCollapsed,
+                })}
+                onClick={() => props.setIsModelSettingsCollapsed(!props.isModelSettingsCollapsed)}
+                disabled={!props.providerList || props.providerList.length === 0}
+              >
+                {props.isModelSettingsCollapsed ? (
+                  <span className="text-xs" title={props.model}>
+                    {props.model && props.model.length > 25 ? `${props.model.slice(0, 22)}...` : props.model}
+                  </span>
+                ) : (
+                  <span className="text-xs">Model Settings</span>
+                )}
+                <div className={`i-ph:caret-${props.isModelSettingsCollapsed ? 'right' : 'down'} text-lg`} />
+              </IconButton>
+            )}
           </div>
           <ExpoQrModal open={props.qrModalOpen} onClose={() => props.setQrModalOpen(false)} />
         </div>

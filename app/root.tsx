@@ -4,11 +4,26 @@ import xtermStyles from '@xterm/xterm/css/xterm.css?url';
 import { useEffect } from 'react';
 import { DndProvider } from 'react-dnd';
 import { HTML5Backend } from 'react-dnd-html5-backend';
-import { Links, Meta, Outlet, Scripts, ScrollRestoration, type LinksFunction } from 'react-router';
+import {
+  isRouteErrorResponse,
+  Links,
+  Meta,
+  Outlet,
+  Scripts,
+  ScrollRestoration,
+  useRouteError,
+  type LinksFunction,
+} from 'react-router';
 import { cssTransition, ToastContainer } from 'react-toastify';
-
 import reactToastifyStyles from 'react-toastify/dist/ReactToastify.css?url';
 import { ClientOnly } from 'remix-utils/client-only';
+import { PerformanceMonitor } from './components/debug/PerformanceMonitor';
+import { journeys, observeWebVitals } from './lib/performance/metrics';
+import { prebootWebContainer } from './lib/performance/webcontainer-optimizer';
+import { logStore } from './lib/stores/logs';
+import { getThemeMode, themeStore, type Theme } from './lib/stores/theme';
+import globalStyles from './styles/index.scss?url';
+import { stripIndents } from './utils/stripIndent';
 
 import 'virtual:uno.css';
 
@@ -22,6 +37,14 @@ export const links: LinksFunction = () => [
     rel: 'icon',
     href: '/favicon.svg',
     type: 'image/svg+xml',
+  },
+  {
+    rel: 'manifest',
+    href: '/manifest.json',
+  },
+  {
+    rel: 'apple-touch-icon',
+    href: '/apple-touch-icon.png',
   },
 
   // Preload critical styles for faster FCP
@@ -80,13 +103,13 @@ const inlineThemeCode = stripIndents`
     } catch {}
     let colorTheme = localStorage.getItem('bolt_theme');
 
-    if (!colorTheme) {
-      colorTheme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark-dracula' : 'light';
+    if (!colorTheme || colorTheme === 'system') {
+      colorTheme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
     }
 
     const mode = colorTheme === 'dark' || colorTheme.startsWith('dark-') ? 'dark' : 'light';
     document.querySelector('html')?.setAttribute('data-theme', mode);
-    document.querySelector('html')?.setAttribute('data-color-theme', colorTheme === 'dark' ? 'dark-dracula' : colorTheme);
+    document.querySelector('html')?.setAttribute('data-color-theme', colorTheme === 'dark' ? 'dark' : colorTheme);
   }
 `;
 
@@ -94,18 +117,28 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const theme = useStore(themeStore);
 
   useEffect(() => {
-    const mode = theme === 'dark' || theme.startsWith('dark-') ? 'dark' : 'light';
-    document.documentElement.setAttribute('data-theme', mode);
-    document.documentElement.setAttribute('data-color-theme', theme === 'dark' ? 'dark-dracula' : theme);
+    if (typeof window !== 'undefined') {
+      const stored = localStorage.getItem('bolt_theme');
+      if (stored && (stored === 'dark' || stored === 'light' || stored === 'system') && stored !== themeStore.get()) {
+        themeStore.set(stored as Theme);
+        return;
+      }
+    }
+
+    const resolvedMode = getThemeMode(theme);
+    document.documentElement.setAttribute('data-theme', resolvedMode);
+    document.documentElement.setAttribute('data-color-theme', theme === 'system' ? resolvedMode : (theme === 'dark' ? 'dark' : theme));
   }, [theme]);
+
+  const currentMode = getThemeMode(theme);
 
   // The theme script applies saved browser preferences before hydration.
   return (
     <html
       lang="en"
       suppressHydrationWarning
-      data-theme={theme === 'dark' || theme.startsWith('dark-') ? 'dark' : 'light'}
-      data-color-theme={theme === 'dark' ? 'dark-dracula' : theme}
+      data-theme={currentMode}
+      data-color-theme={theme === 'system' ? currentMode : (theme === 'dark' ? 'dark' : theme)}
       className="w-full h-full"
     >
       <head>
@@ -156,14 +189,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
     </html>
   );
 }
-
-import { PerformanceMonitor } from './components/debug/PerformanceMonitor';
-import { journeys, observeWebVitals } from './lib/performance/metrics';
-import { prebootWebContainer } from './lib/performance/webcontainer-optimizer';
-import { logStore } from './lib/stores/logs';
-import { themeStore } from './lib/stores/theme';
-import globalStyles from './styles/index.scss?url';
-import { stripIndents } from './utils/stripIndent';
 
 export default function App() {
   const theme = useStore(themeStore);
@@ -225,5 +250,35 @@ export default function App() {
       <Outlet />
       <PerformanceMonitor />
     </>
+  );
+}
+
+export function ErrorBoundary() {
+  const error = useRouteError();
+  const status = isRouteErrorResponse(error) ? error.status : 500;
+  const title = status === 404 ? 'Page Not Found' : 'Something went wrong';
+  const message = isRouteErrorResponse(error)
+    ? error.statusText || 'The requested resource could not be loaded.'
+    : 'An unexpected application error occurred. Please try refreshing or return to ORIX Studio.';
+
+  return (
+    <main className="orix-landing-canvas min-h-screen w-full flex flex-col items-center justify-center px-4 py-12 text-center">
+      <div className="orix-spotlight-top" />
+      <div className="relative z-10 max-w-md w-full orix-landing-card p-8 space-y-5">
+        <div className="orix-landing-badge mx-auto">
+          <span>Error {status}</span>
+        </div>
+        <h1 className="text-2xl font-bold text-[var(--orix-landing-text-primary)]">{title}</h1>
+        <p className="text-sm text-[var(--orix-landing-text-muted)] leading-relaxed">{message}</p>
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          <a href="/" className="orix-landing-btn-primary !px-5 !py-2.5 !text-sm">
+            Landing Page
+          </a>
+          <a href="/studio" className="orix-landing-btn-secondary !px-5 !py-2.5 !text-sm">
+            Open Studio
+          </a>
+        </div>
+      </div>
+    </main>
   );
 }

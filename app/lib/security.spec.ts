@@ -1,5 +1,12 @@
-import { describe, it, expect } from 'vitest';
-import { checkRateLimit, createSecurityHeaders, withSecurity } from './security';
+import { describe, it, expect, afterEach } from 'vitest';
+import {
+  checkRateLimit,
+  consumeSecurityRateLimit,
+  createSecurityHeaders,
+  resetSecurityRateLimiterForTesting,
+  setSecurityRateLimiter,
+  withSecurity,
+} from './security';
 
 describe('security middleware', () => {
   describe('checkRateLimit', () => {
@@ -197,6 +204,53 @@ describe('security middleware', () => {
 
       expect(response.status).toBe(200);
       expect(response.headers.get('X-Frame-Options')).toBe('DENY');
+    });
+  });
+
+  describe('setSecurityRateLimiter', () => {
+    afterEach(() => {
+      resetSecurityRateLimiterForTesting();
+    });
+
+    it('supports async distributed rate limiter adapters inside withSecurity', async () => {
+      setSecurityRateLimiter({
+        async consume() {
+          return {
+            allowed: false,
+            resetTime: Date.now() + 15000,
+          };
+        },
+      });
+
+      const response = await withSecurity(async () => new Response('ok', { status: 200 }), {
+        allowedMethods: ['POST'],
+      })({
+        request: new Request('https://example.com/api/thing', { method: 'POST' }),
+        context: { clientAddress: '10.0.0.2' },
+        params: {},
+      } as never);
+
+      expect(response.status).toBe(429);
+      expect(response.headers.get('Retry-After')).toBeDefined();
+    });
+
+    it('routes consumeSecurityRateLimit calls through the active distributed adapter', async () => {
+      const seenKeys: string[] = [];
+      setSecurityRateLimiter({
+        async consume(key, limit) {
+          seenKeys.push(key);
+          return seenKeys.length <= limit
+            ? { allowed: true }
+            : { allowed: false, resetTime: Date.now() + 30_000 };
+        },
+      });
+
+      const first = await consumeSecurityRateLimit({ key: 'bug-report:10.0.0.5', limit: 1, windowMs: 60_000 });
+      const second = await consumeSecurityRateLimit({ key: 'bug-report:10.0.0.5', limit: 1, windowMs: 60_000 });
+
+      expect(first.allowed).toBe(true);
+      expect(second.allowed).toBe(false);
+      expect(seenKeys).toEqual(['bug-report:10.0.0.5', 'bug-report:10.0.0.5']);
     });
   });
 });

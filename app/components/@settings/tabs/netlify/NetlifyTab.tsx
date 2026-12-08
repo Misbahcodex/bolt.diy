@@ -6,6 +6,7 @@ import { ServiceConnectionCard } from '~/components/@settings/shared/ServiceConn
 import { ServiceResourceList } from '~/components/@settings/shared/ServiceResourceList';
 import { ServiceStatsPanel } from '~/components/@settings/shared/ServiceStatsPanel';
 import { Button } from '~/components/ui/Button';
+import { BRANDING } from '~/config/branding';
 import {
   netlifyConnection,
   updateNetlifyConnection,
@@ -264,7 +265,7 @@ export default function NetlifyTab() {
       </motion.div>
 
       <p className="text-sm text-bolt-elements-textSecondary">
-        Connect your Netlify account to deploy and manage your sites directly from bolt.diy
+        Connect your Netlify account to deploy and manage your sites directly from {BRANDING.name}
       </p>
 
       {/* Connection Card */}

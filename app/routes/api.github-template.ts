@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 
 function decodeTextFile(bytes: Uint8Array): string | null {
   /*
@@ -293,7 +294,7 @@ async function fetchRepoContentsBranchArchive(repo: string) {
   throw new Error(`No main or master branch archive found for ${repo}`);
 }
 
-export async function loader({ request, context }: { request: Request; context: any }) {
+async function githubTemplateLoader({ request, context }: { request: Request; context: any }) {
   const url = new URL(request.url);
   const repo = url.searchParams.get('repo');
 
@@ -340,3 +341,8 @@ export async function loader({ request, context }: { request: Request; context: 
     );
   }
 }
+
+export const loader = withAuthenticatedApi(githubTemplateLoader, {
+  allowedMethods: ['GET'],
+  rateLimit: false,
+});

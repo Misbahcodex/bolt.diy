@@ -1,11 +1,37 @@
-import { execSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 
-export async function loader() {
+async function gitInfoLoader() {
   try {
+    let execSync: typeof import('node:child_process').execSync | undefined;
+    let existsSync: typeof import('node:fs').existsSync | undefined;
+
+    try {
+      ({ execSync } = await import('node:child_process'));
+      ({ existsSync } = await import('node:fs'));
+    } catch {
+      return Response.json({
+        available: false,
+        branch: 'unavailable',
+        commit: 'unavailable',
+        isDirty: false,
+        reason: 'Local git CLI inspection is unavailable in edge worker runtime.',
+      });
+    }
+
+    if (!execSync || !existsSync) {
+      return Response.json({
+        available: false,
+        branch: 'unavailable',
+        commit: 'unavailable',
+        isDirty: false,
+        reason: 'Local git CLI inspection is unavailable in edge worker runtime.',
+      });
+    }
+
     // Check if we're in a git repository
     if (!existsSync('.git')) {
       return Response.json({
+        available: false,
         branch: 'unknown',
         commit: 'unknown',
         isDirty: false,
@@ -66,3 +92,8 @@ export async function loader() {
     );
   }
 }
+
+export const loader = withAuthenticatedApi(gitInfoLoader, {
+  allowedMethods: ['GET'],
+  rateLimit: false,
+});

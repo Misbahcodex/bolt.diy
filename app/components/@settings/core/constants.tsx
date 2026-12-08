@@ -13,6 +13,7 @@ import {
   Blocks,
 } from 'lucide-react';
 import type { TabType } from './types';
+import { isManagedAiUiEnabled } from '~/lib/ai/managed-mode';
 
 // GitLab icon component
 const GitLabIcon = () => (
@@ -108,13 +109,19 @@ export const TAB_DESCRIPTIONS: Record<TabType, string> = {
   plugins: 'Discover, install, and manage plugins',
 };
 
+const managedAiUi = isManagedAiUiEnabled();
+
 export const DEFAULT_TAB_CONFIG = [
   // User Window Tabs (Always visible by default)
   { id: 'settings', visible: true, window: 'user' as const, order: 0 },
   { id: 'features', visible: true, window: 'user' as const, order: 1 },
   { id: 'data', visible: true, window: 'user' as const, order: 2 },
-  { id: 'cloud-providers', visible: true, window: 'user' as const, order: 3 },
-  { id: 'local-providers', visible: true, window: 'user' as const, order: 4 },
+  ...(!managedAiUi
+    ? [
+        { id: 'cloud-providers', visible: true, window: 'user' as const, order: 3 },
+        { id: 'local-providers', visible: true, window: 'user' as const, order: 4 },
+      ]
+    : []),
   { id: 'connectors', visible: true, window: 'user' as const, order: 5 },
   { id: 'notifications', visible: true, window: 'user' as const, order: 6 },
   { id: 'event-logs', visible: true, window: 'user' as const, order: 7 },

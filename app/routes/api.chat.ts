@@ -28,7 +28,16 @@ import { getStarterBuildProgress } from '~/lib/common/starterBuild';
 import { createMessage, getMessageText } from '~/lib/persistence/messageMigration';
 import { getPluginToolDescriptions, getPluginTools } from '~/lib/plugins/adapters';
 import { getProjectToolNames, projectToolDefinitions } from '~/lib/runtime/projectMcp.shared';
-import { withSecurity } from '~/lib/security';
+import { withAuthenticatedApi, type AuthenticatedRouteArgs } from '~/lib/.server/auth/guard';
+import {
+  consumePlanRateLimit,
+  isManagedAiMode,
+  PUBLIC_GATEWAY_PROVIDER_LABEL,
+  redactSensitiveText,
+  resolveAutoPilotRoute,
+  type AutoPilotRoutingDecision,
+} from '~/lib/.server/ai-gateway';
+import { createCreditReservationSession, getUserPlanTier } from '~/lib/.server/billing';
 import { MCPService } from '~/lib/services/mcpService';
 import type { ContextAnnotation, ProgressAnnotation, ToolCallAnnotation } from '~/types/context';
 import type { IProviderSetting } from '~/types/model';
@@ -37,11 +46,14 @@ import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('api.chat');
 
-export const action = withSecurity(chatAction, {
+export const action = withAuthenticatedApi(chatAction, {
   allowedMethods: ['POST'],
 });
 
-async function chatAction({ context, request }: ActionFunctionArgs) {
+async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
+  const cloudflareEnv = (context as unknown as { cloudflare?: { env?: Env } })?.cloudflare?.env;
+  const managedMode = isManagedAiMode(cloudflareEnv);
+  const requestId = crypto.randomUUID();
   /*
    * Validation happens before any provider work, not inside the try block below.
    * `request.json<T>()` only asserts a TypeScript type — at runtime a crafted
@@ -78,8 +90,8 @@ async function chatAction({ context, request }: ActionFunctionArgs) {
   const designScheme = asDesignScheme(body.designScheme);
 
   const cookieHeader = request.headers.get('Cookie');
-  const apiKeys = getApiKeysFromCookie(cookieHeader);
-  const providerSettings: Record<string, IProviderSetting> = getProviderSettingsFromCookie(cookieHeader);
+  const apiKeys = managedMode ? {} : getApiKeysFromCookie(cookieHeader);
+  const providerSettings: Record<string, IProviderSetting> = managedMode ? {} : getProviderSettingsFromCookie(cookieHeader);
 
   /*
    * SwitchableStream is no longer used: its .switches counter was the only
@@ -94,10 +106,63 @@ async function chatAction({ context, request }: ActionFunctionArgs) {
   };
 
   let progressCounter: number = 1;
+  const idempotencyKey = request.headers.get('X-Idempotency-Key')?.trim() || `chat:${auth.user.id}:${requestId}`;
+  const totalMessageContent = messages.reduce((acc, message) => acc + getMessageText(message), '');
+  const latestUserMessage = [...messages].reverse().find((m) => m.role === 'user');
+  const latestUserPromptText = latestUserMessage ? getMessageText(latestUserMessage) : '';
+  const hasAssistantHistory = messages.some((m) => m.role === 'assistant');
+  const lastRoleIsAssistant = messages[messages.length - 1]?.role === 'assistant';
+  const isToolRoundTripContinuation = hasAssistantHistory && lastRoleIsAssistant;
+
+  let creditSession: Awaited<ReturnType<typeof createCreditReservationSession>> | null = null;
+  let autoPilotDecision: AutoPilotRoutingDecision | null = null;
 
   try {
+    if (managedMode) {
+      const planTier = await getUserPlanTier(auth.user.id, context);
+      await consumePlanRateLimit(auth.user.id, '/api/chat', cloudflareEnv, planTier);
+
+      autoPilotDecision = await resolveAutoPilotRoute({
+        promptText: latestUserPromptText,
+        fileCount: Object.keys(files ?? {}).length,
+        chatMode,
+        requestedTier: body.requestedTier,
+        deepReasoning: body.deepReasoning,
+        isContinuation: isToolRoundTripContinuation,
+        planTier,
+        userId: auth.user.id,
+        requestId,
+        serverEnv: cloudflareEnv,
+        abortSignal: request.signal,
+      });
+    }
+
+    creditSession = await createCreditReservationSession({
+      userId: auth.user.id,
+      endpoint: '/api/chat',
+      provider: PUBLIC_GATEWAY_PROVIDER_LABEL,
+      model: autoPilotDecision ? `autopilot-tier-${autoPilotDecision.tier}` : 'byok',
+      estimatedPromptChars: totalMessageContent.length,
+      ...(autoPilotDecision
+        ? {
+            tier: autoPilotDecision.tier,
+            fixedCreditCost: autoPilotDecision.tierCredits,
+            routingSource: autoPilotDecision.source,
+            planTier: autoPilotDecision.planTier,
+            classifierUsage: autoPilotDecision.classifierUsage,
+          }
+        : {}),
+      idempotencyKey,
+      request,
+      context,
+    });
+
+    const onClientAbort = () => {
+      void creditSession?.finalizeOnStreamEnd(true);
+    };
+    request.signal?.addEventListener('abort', onClientAbort, { once: true });
+
     const mcpService = MCPService.getInstance();
-    const totalMessageContent = messages.reduce((acc, message) => acc + getMessageText(message), '');
     logger.debug(`Total message length: ${totalMessageContent.split(' ').length}, words`);
 
     /*
@@ -125,8 +190,8 @@ async function chatAction({ context, request }: ActionFunctionArgs) {
             ? JSON.stringify(err, Object.getOwnPropertyNames(err))
             : String(err ?? 'unknown error');
 
-        logger.error(`Streaming provider error: ${message}`);
-        logger.error(`Streaming provider error details: ${details}`);
+        logger.error(`Streaming provider error: ${redactSensitiveText(message)}`);
+        logger.error(`Streaming provider error details: ${redactSensitiveText(details)}`);
       }
     };
 
@@ -180,17 +245,23 @@ async function chatAction({ context, request }: ActionFunctionArgs) {
 
           summary = await createSummary({
             messages: [...processedMessages],
-            env: context.cloudflare?.env,
+            env: cloudflareEnv,
             apiKeys,
             providerSettings,
             promptId,
             contextOptimization,
+            userId: auth.user.id,
+            requestId,
             onFinish(resp) {
               if (resp.usage) {
                 logger.debug('createSummary token usage', JSON.stringify(resp.usage));
-                cumulativeUsage.completionTokens += (resp.usage as any)?.outputTokens || 0;
-                cumulativeUsage.promptTokens += (resp.usage as any)?.inputTokens || 0;
-                cumulativeUsage.totalTokens += resp.usage.totalTokens || 0;
+                const outTok = (resp.usage as any)?.outputTokens || 0;
+                const inTok = (resp.usage as any)?.inputTokens || 0;
+                const totTok = resp.usage.totalTokens || 0;
+                cumulativeUsage.completionTokens += outTok;
+                cumulativeUsage.promptTokens += inTok;
+                cumulativeUsage.totalTokens += totTok;
+                creditSession?.addUsage({ inputTokens: inTok, outputTokens: outTok, totalTokens: totTok });
               }
             },
           });
@@ -227,19 +298,25 @@ async function chatAction({ context, request }: ActionFunctionArgs) {
           console.log(`Messages count: ${processedMessages.length}`);
           filteredFiles = await selectContext({
             messages: [...processedMessages],
-            env: context.cloudflare?.env,
+            env: cloudflareEnv,
             apiKeys,
             files: files ?? {},
             providerSettings,
             promptId,
             contextOptimization,
             summary,
+            userId: auth.user.id,
+            requestId,
             onFinish(resp) {
               if (resp.usage) {
                 logger.debug('selectContext token usage', JSON.stringify(resp.usage));
-                cumulativeUsage.completionTokens += (resp.usage as any)?.outputTokens || 0;
-                cumulativeUsage.promptTokens += (resp.usage as any)?.inputTokens || 0;
-                cumulativeUsage.totalTokens += resp.usage.totalTokens || 0;
+                const outTok = (resp.usage as any)?.outputTokens || 0;
+                const inTok = (resp.usage as any)?.inputTokens || 0;
+                const totTok = resp.usage.totalTokens || 0;
+                cumulativeUsage.completionTokens += outTok;
+                cumulativeUsage.promptTokens += inTok;
+                cumulativeUsage.totalTokens += totTok;
+                creditSession?.addUsage({ inputTokens: inTok, outputTokens: outTok, totalTokens: totTok });
               }
             },
           });
@@ -386,8 +463,17 @@ async function chatAction({ context, request }: ActionFunctionArgs) {
           stopWhen: isStepCount(agentLoopEnabled ? Math.min(maxLLMSteps ?? 12, 12) : (maxLLMSteps ?? 1)),
           timeout: recoveringAgent ? { stepMs: 660_000, totalMs: 900_000 } : { chunkMs: 45_000 },
           ...(recoveringAgent
-            ? { streamRetries: 0, onError: recovery.onError, onToolCallRetry: () => notifyRetry('tool-call') }
-            : {}),
+            ? {
+                streamRetries: 0,
+                onError: recovery.onError,
+                onToolCallRetry: () => notifyRetry('tool-call'),
+              }
+            : chatMode === 'build' && hasTools
+              ? {
+                  streamRetries: 0,
+                  onError: recovery.onError,
+                }
+              : {}),
 
           abortSignal: request.signal,
           telemetry: { functionId: 'bolt-chat' },
@@ -443,22 +529,46 @@ async function chatAction({ context, request }: ActionFunctionArgs) {
             logger.debug('usage', JSON.stringify(usage));
 
             if (usage) {
-              cumulativeUsage.completionTokens += usage.outputTokens || 0;
-              cumulativeUsage.promptTokens += usage.inputTokens || 0;
-              cumulativeUsage.totalTokens += usage.totalTokens || 0;
+              const outTok = usage.outputTokens || 0;
+              const inTok = usage.inputTokens || 0;
+              const totTok = usage.totalTokens || 0;
+              cumulativeUsage.completionTokens += outTok;
+              cumulativeUsage.promptTokens += inTok;
+              cumulativeUsage.totalTokens += totTok;
+              creditSession?.addUsage({
+                inputTokens: inTok,
+                outputTokens: outTok,
+                totalTokens: totTok,
+              });
             }
 
             if (finishReason === 'error') {
+              await creditSession?.finalizeOnStreamEnd(false);
               return;
             }
 
             if (finishReason !== 'length') {
+              const settlement = await creditSession?.settle(200);
               writer.write({
                 type: 'data-usage',
                 data: {
                   completionTokens: cumulativeUsage.completionTokens,
                   promptTokens: cumulativeUsage.promptTokens,
                   totalTokens: cumulativeUsage.totalTokens,
+                  ...(autoPilotDecision
+                    ? {
+                        tier: autoPilotDecision.tier,
+                        tierCredits: autoPilotDecision.tierCredits,
+                        routingSource: autoPilotDecision.source,
+                        planTier: autoPilotDecision.planTier,
+                      }
+                    : {}),
+                  ...(settlement
+                    ? {
+                        creditsCharged: settlement.amountSettled,
+                        remainingBalance: settlement.availableBalance,
+                      }
+                    : {}),
                 },
               });
               writer.write({
@@ -499,7 +609,7 @@ async function chatAction({ context, request }: ActionFunctionArgs) {
 
             const result = await streamText({
               messages: [...processedMessages],
-              env: context.cloudflare?.env,
+              env: cloudflareEnv,
               options,
               apiKeys,
               files,
@@ -512,6 +622,32 @@ async function chatAction({ context, request }: ActionFunctionArgs) {
               designScheme,
               summary,
               messageSliceId,
+              userId: auth.user.id,
+              endpoint: '/api/chat',
+              requestId,
+              ...(autoPilotDecision
+                ? {
+                    policyId: autoPilotDecision.policyId,
+                    planTier: autoPilotDecision.planTier,
+                    tier: autoPilotDecision.tier,
+                    routingSource: autoPilotDecision.source,
+                    skipRateLimit: true,
+                  }
+                : {}),
+              onGatewayUsage: (meta) => {
+                creditSession?.addUsage({
+                  provider: meta.provider,
+                  model: meta.model,
+                  cacheReadTokens: meta.cacheReadTokens,
+                  ...(meta.status !== 'success'
+                    ? {
+                        inputTokens: meta.inputTokens,
+                        outputTokens: meta.outputTokens,
+                        totalTokens: meta.totalTokens,
+                      }
+                    : {}),
+                });
+              },
 
               /*
                * Without this the continuation segment produces no activity, so a
@@ -553,7 +689,7 @@ async function chatAction({ context, request }: ActionFunctionArgs) {
 
         const result = await streamText({
           messages: [...processedMessages],
-          env: context.cloudflare?.env,
+          env: cloudflareEnv,
           options,
           apiKeys,
           files,
@@ -567,6 +703,25 @@ async function chatAction({ context, request }: ActionFunctionArgs) {
           summary,
           messageSliceId,
           onChunk: observeChunk,
+          userId: auth.user.id,
+          endpoint: '/api/chat',
+          requestId,
+          ...(autoPilotDecision
+            ? {
+                policyId: autoPilotDecision.policyId,
+                planTier: autoPilotDecision.planTier,
+                tier: autoPilotDecision.tier,
+                routingSource: autoPilotDecision.source,
+                skipRateLimit: true,
+              }
+            : {}),
+          onGatewayUsage: (meta) => {
+            creditSession?.addUsage({
+              provider: meta.provider,
+              model: meta.model,
+              cacheReadTokens: meta.cacheReadTokens,
+            });
+          },
         });
 
         writer.merge(
@@ -593,10 +748,12 @@ async function chatAction({ context, request }: ActionFunctionArgs) {
        * that every merged stream has drained.
        */
       onEnd: () => {
-        // no-op: stream is managed by merged consumer
+        void creditSession?.finalizeOnStreamEnd(request.signal?.aborted ?? false);
       },
       onError: (error: any) => {
-        return toSafeStreamErrorMessage(error);
+        const msg = toSafeStreamErrorMessage(error);
+        void creditSession?.cancel('Stream failed before completion', 500, 'stream_error', msg);
+        return msg;
       },
     });
 
@@ -612,18 +769,23 @@ async function chatAction({ context, request }: ActionFunctionArgs) {
     });
   } catch (error: unknown) {
     logger.error('Chat route error');
-
-    /*
-     * Same credential check as before, but as a typed error so the status,
-     * retryability and provider survive into the response body. The client reads
-     * those fields to pick its alert type, so they are part of the contract.
-     */
     const message = error instanceof Error ? error.message : String(error);
+    await creditSession?.cancel(
+      'Chat request failed before streaming completed',
+      error instanceof Error && 'status' in error && typeof (error as any).status === 'number'
+        ? (error as any).status
+        : 500,
+      error instanceof Error && 'code' in error && typeof (error as any).code === 'string'
+        ? (error as any).code
+        : 'chat_error',
+      message,
+    );
+    const errorProvider = managedMode ? PUBLIC_GATEWAY_PROVIDER_LABEL : 'unknown';
 
     if (message.includes('API key')) {
-      return toApiErrorResponse(toMissingCredentialError('unknown', message));
+      return toApiErrorResponse(toMissingCredentialError(errorProvider, message));
     }
 
-    return toApiErrorResponse(error);
+    return toApiErrorResponse(error, errorProvider);
   }
 }

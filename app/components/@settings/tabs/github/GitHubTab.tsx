@@ -6,6 +6,7 @@ import { ServiceConnectionCard } from '~/components/@settings/shared/ServiceConn
 import { ServiceResourceList } from '~/components/@settings/shared/ServiceResourceList';
 import { ServiceStatsPanel } from '~/components/@settings/shared/ServiceStatsPanel';
 import { Button } from '~/components/ui/Button';
+import { BRANDING } from '~/config/branding';
 import {
   githubConnection,
   updateGitHubConnection,
@@ -55,7 +56,7 @@ export default function GitHubTab() {
         headers: {
           Accept: 'application/vnd.github.v3+json',
           Authorization: `Bearer ${tokenInput}`,
-          'User-Agent': 'Bolt.diy',
+          'User-Agent': `${BRANDING.name}`,
         },
       });
 
@@ -148,7 +149,7 @@ export default function GitHubTab() {
           headers: {
             Accept: 'application/vnd.github.v3+json',
             Authorization: `Bearer ${connection.token}`,
-            'User-Agent': 'Bolt.diy',
+            'User-Agent': `${BRANDING.name}`,
           },
         });
 
@@ -285,7 +286,7 @@ export default function GitHubTab() {
       </motion.div>
 
       <p className="text-sm text-bolt-elements-textSecondary">
-        Connect your GitHub account to access repositories and manage your projects directly from bolt.diy
+        Connect your GitHub account to access repositories and manage your projects directly from {BRANDING.name}
       </p>
 
       {/* Connection Card */}

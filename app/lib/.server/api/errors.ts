@@ -8,6 +8,23 @@ import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('api.errors');
 
+const SENSITIVE_TEXT_PATTERNS: RegExp[] = [
+  /sk-[a-zA-Z0-9_-]{8,}/g,
+  /Bearer\s+[a-zA-Z0-9._-]+/gi,
+  /api[_-]?key\s*[:=]\s*[^\s,;]+/gi,
+  /https?:\/\/[^\s]*\?(?:[^#\s]*(?:key|token|secret)[^#\s]*)/gi,
+];
+
+export function redactSensitiveText(input: string): string {
+  let sanitized = input;
+
+  for (const pattern of SENSITIVE_TEXT_PATTERNS) {
+    sanitized = sanitized.replace(pattern, '[REDACTED]');
+  }
+
+  return sanitized;
+}
+
 /**
  * Error shape returned by the chat/llmcall routes.
  *
@@ -21,6 +38,8 @@ export interface ApiErrorBody {
   error: true;
   message: string;
   statusCode: number;
+  code?: string;
+  upgradeRequired?: boolean;
   isRetryable: boolean;
   provider: string;
 }
@@ -63,6 +82,8 @@ export class ApiError extends Error {
       error: true,
       message: this.message,
       statusCode: this.status,
+      code: this.code,
+      ...(this.status === 402 || this.code === 'tier_3_locked' ? { upgradeRequired: true } : {}),
       isRetryable: this.isRetryable,
       provider: this.provider ?? 'unknown',
     };
@@ -156,19 +177,36 @@ export function toSafeStreamErrorMessage(error: unknown): string {
     return `Invalid numbered edit arguments. ${hint}`;
   }
 
+  if (error instanceof ApiError) {
+    return error.message;
+  }
+
   const providerMessage = error instanceof Error ? error.message : String(error);
   const normalizedMessage = providerMessage.toLowerCase();
 
   const statusCode =
-    typeof error === 'object' && error !== null && 'statusCode' in error ? error.statusCode : undefined;
+    typeof error === 'object' && error !== null
+      ? 'statusCode' in error && typeof error.statusCode === 'number'
+        ? error.statusCode
+        : 'status' in error && typeof (error as { status?: unknown }).status === 'number'
+          ? (error as { status: number }).status
+          : undefined
+      : undefined;
 
   const details =
     error && typeof error === 'object' ? JSON.stringify(error, Object.getOwnPropertyNames(error)) : String(error);
 
   logger.error(
-    `Streaming provider error (${error instanceof Error ? error.name : 'UnknownError'}): ${providerMessage}`,
+    `Streaming provider error (${error instanceof Error ? error.name : 'UnknownError'}): ${redactSensitiveText(providerMessage)}`,
   );
-  logger.error(`Streaming provider error details: ${details}`);
+  logger.error(`Streaming provider error details: ${redactSensitiveText(details)}`);
+
+  if (
+    statusCode === 402 ||
+    /insufficient_quota|insufficient balance|insufficient_balance|quota exceeded/.test(normalizedMessage)
+  ) {
+    return 'Custom error: ORIX AI service capacity is currently unavailable due to an upstream balance limit. Please contact support or try again shortly.';
+  }
 
   if ((error instanceof Error && error.name === 'TimeoutError') || /timeout|timed\s*out/.test(normalizedMessage)) {
     return 'Custom error: The AI provider stopped responding before the next step completed. Completed file changes and tool results are preserved. Retry to continue, or select a different model.';
@@ -340,6 +378,8 @@ export function toApiErrorResponse(error: unknown, fallbackProvider = 'unknown')
         error: true,
         message: error.message,
         statusCode: error.status,
+        code: error.code,
+        ...(error.status === 402 || error.code === 'tier_3_locked' ? { upgradeRequired: true } : {}),
         isRetryable: error.isRetryable,
         provider: error.provider ?? fallbackProvider,
       } satisfies ApiErrorBody,

@@ -2,6 +2,7 @@ import { generateText, type UIMessage } from 'ai';
 import ignore from 'ignore';
 import { IGNORE_PATTERNS, type FileMap } from './constants';
 import { createFilesContext, extractCurrentContext, extractPropertiesFromMessage, simplifyBoltActions } from './utils';
+import { executeGatewayGenerate, getGatewayProviderOptions, isManagedAiMode } from '~/lib/.server/ai-gateway';
 import { LLMManager } from '~/lib/modules/llm/manager';
 import { createMessage, getFirstTextPart, getMessageText } from '~/lib/persistence/messageMigration';
 import type { IProviderSetting } from '~/types/model';
@@ -22,16 +23,24 @@ export async function selectContext(props: {
   promptId?: string;
   contextOptimization?: boolean;
   summary: string;
+  userId?: string;
+  requestId?: string;
   onFinish?: (resp: Awaited<ReturnType<typeof generateText>>) => void;
 }) {
-  const { messages, env: serverEnv, apiKeys, files, providerSettings, summary, onFinish } = props;
+  const { messages, env: serverEnv, apiKeys, files, providerSettings, summary, onFinish, userId, requestId } = props;
+  const managedMode = isManagedAiMode(serverEnv);
 
   let currentModel = DEFAULT_MODEL;
   let currentProvider = DEFAULT_PROVIDER.name;
 
   const processedMessages = messages.map((message) => {
     if (message.role === 'user') {
-      const { model, provider } = extractPropertiesFromMessage(message);
+      const { model, provider, content: strippedContent } = extractPropertiesFromMessage(message);
+
+      if (managedMode) {
+        return createMessage({ id: message.id, role: 'user', text: strippedContent }) as UIMessage;
+      }
+
       currentModel = model;
       currentProvider = provider;
 
@@ -46,33 +55,37 @@ export async function selectContext(props: {
     return message;
   });
 
-  const provider = PROVIDER_LIST.find((p) => p.name === currentProvider) || DEFAULT_PROVIDER;
-  const staticModels = LLMManager.getInstance().getStaticModelListFromProvider(provider);
+  let provider: (typeof PROVIDER_LIST)[number] | undefined;
 
-  let modelDetails = staticModels.find((m) => m.name === currentModel);
+  if (!managedMode) {
+    provider = PROVIDER_LIST.find((p) => p.name === currentProvider) || DEFAULT_PROVIDER;
+    const staticModels = LLMManager.getInstance().getStaticModelListFromProvider(provider);
 
-  if (!modelDetails) {
-    const modelsList = [
-      ...(provider.staticModels || []),
-      ...(await LLMManager.getInstance().getModelListFromProvider(provider, {
-        apiKeys,
-        providerSettings,
-        serverEnv: serverEnv as any,
-      })),
-    ];
-
-    if (!modelsList.length) {
-      throw new Error(`No models found for provider ${provider.name}`);
-    }
-
-    modelDetails = modelsList.find((m) => m.name === currentModel);
+    let modelDetails = staticModels.find((m) => m.name === currentModel);
 
     if (!modelDetails) {
-      // Fallback to first model
-      logger.warn(
-        `MODEL [${currentModel}] not found in provider [${provider.name}]. Falling back to first model. ${modelsList[0].name}`,
-      );
-      modelDetails = modelsList[0];
+      const modelsList = [
+        ...(provider.staticModels || []),
+        ...(await LLMManager.getInstance().getModelListFromProvider(provider, {
+          apiKeys,
+          providerSettings,
+          serverEnv: serverEnv as any,
+        })),
+      ];
+
+      if (!modelsList.length) {
+        throw new Error(`No models found for provider ${provider.name}`);
+      }
+
+      modelDetails = modelsList.find((m) => m.name === currentModel);
+
+      if (!modelDetails) {
+        // Fallback to first model
+        logger.warn(
+          `MODEL [${currentModel}] not found in provider [${provider.name}]. Falling back to first model. ${modelsList[0].name}`,
+        );
+        modelDetails = modelsList[0];
+      }
     }
   }
 
@@ -116,9 +129,7 @@ export async function selectContext(props: {
     throw new Error('No user message found');
   }
 
-  // select files from the list of code file from the project that might be useful for the current request from the user
-  const resp = await generateText({
-    system: `
+  const contextSystemPrompt = `
         You are a software engineer. You are working on a project. You have access to the following files:
 
         AVAILABLE FILES PATHS
@@ -149,8 +160,9 @@ export async function selectContext(props: {
         * You should not include any file that is not in the list of files above.
         * You should not include any file that is already in the context buffer.
         * If no changes are needed, you can leave the response empty updateContextBuffer tag.
-        `,
-    prompt: `
+        `;
+
+  const contextUserPrompt = `
         ${summaryText}
 
         Users Question: ${extractTextContent(lastUserMessage)}
@@ -165,15 +177,43 @@ export async function selectContext(props: {
         * Only 5 files can be placed in the context buffer at a time.
         * if the buffer is full, you need to exclude files that is not needed and include files that is relevent.
 
-        `,
-    model: provider.getModelInstance({
-      model: currentModel,
+        `;
+
+  let resp: Awaited<ReturnType<typeof generateText>>;
+
+  if (managedMode) {
+    const generated = await executeGatewayGenerate({
+      userId: userId ?? 'anonymous',
+      endpoint: 'internal',
+      requestId,
       serverEnv,
-      apiKeys,
-      providerSettings,
-    }),
-    reasoning: 'none',
-  });
+      createAttempt: ({ model, target, abortSignal }) => {
+        const providerOptions = getGatewayProviderOptions(target, serverEnv);
+        return generateText({
+          system: contextSystemPrompt,
+          prompt: contextUserPrompt,
+          model,
+          maxRetries: 0,
+          abortSignal,
+          reasoning: 'none',
+          ...(providerOptions ? { providerOptions } : {}),
+        });
+      },
+    });
+    resp = generated.result;
+  } else {
+    resp = await generateText({
+      system: contextSystemPrompt,
+      prompt: contextUserPrompt,
+      model: provider!.getModelInstance({
+        model: currentModel,
+        serverEnv,
+        apiKeys,
+        providerSettings,
+      }),
+      reasoning: 'none',
+    });
+  }
 
   const response = resp.text;
   const updateContextBuffer = response.match(/<updateContextBuffer>([\s\S]*?)<\/updateContextBuffer>/);

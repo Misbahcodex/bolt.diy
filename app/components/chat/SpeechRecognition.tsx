@@ -7,22 +7,34 @@ export const SpeechRecognitionButton = ({
   onStart,
   onStop,
   disabled,
+  className,
+  iconClassName = 'text-xl',
 }: {
   isListening: boolean;
   onStart: () => void;
   onStop: () => void;
   disabled: boolean;
+  className?: string;
+  iconClassName?: string;
 }) => {
   return (
     <IconButton
       title={isListening ? 'Stop listening' : 'Start speech recognition'}
       disabled={disabled}
-      className={classNames('transition-all', {
-        'text-bolt-elements-item-contentAccent': isListening,
-      })}
+      className={classNames(
+        'transition-all',
+        {
+          'text-bolt-elements-item-contentAccent': isListening,
+        },
+        className,
+      )}
       onClick={isListening ? onStop : onStart}
     >
-      {isListening ? <div className="i-ph:microphone-slash text-xl" /> : <div className="i-ph:microphone text-xl" />}
+      {isListening ? (
+        <div className={classNames('i-ph:microphone-slash', iconClassName)} />
+      ) : (
+        <div className={classNames('i-ph:microphone', iconClassName)} />
+      )}
     </IconButton>
   );
 };

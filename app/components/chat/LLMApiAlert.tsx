@@ -1,4 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion';
+import { Link } from 'react-router';
+import { openUpgradeModal } from '~/lib/stores/credits';
 import type { LlmErrorAlertType } from '~/types/actions';
 import { classNames } from '~/utils/classNames';
 
@@ -16,6 +18,8 @@ export default function LlmErrorAlert({ alert, clearAlert }: Props) {
         return 'i-ph:key-duotone';
       case 'rate_limit':
         return 'i-ph:clock-duotone';
+      case 'insufficient_credits':
+        return 'i-ph:coins-duotone';
       case 'quota':
         return 'i-ph:warning-circle-duotone';
       default:
@@ -29,6 +33,8 @@ export default function LlmErrorAlert({ alert, clearAlert }: Props) {
         return `Authentication failed with ${provider}. Please check your API key.`;
       case 'rate_limit':
         return `Rate limit exceeded for ${provider}. Please wait before retrying.`;
+      case 'insufficient_credits':
+        return 'You do not have enough ORIX credits to start this generation.';
       case 'quota':
         return `Quota exceeded for ${provider}. Please check your account limits.`;
       default:
@@ -87,6 +93,29 @@ export default function LlmErrorAlert({ alert, clearAlert }: Props) {
               transition={{ delay: 0.3 }}
             >
               <div className="flex gap-2">
+                {errorType === 'insufficient_credits' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => openUpgradeModal('insufficient_credits')}
+                      className={classNames(
+                        'px-2.5 py-1.5 rounded-md text-sm font-medium cursor-pointer',
+                        'bg-[#345B63] text-[#F8FFFE] hover:bg-[#29494f] transition-colors',
+                      )}
+                    >
+                      Upgrade Plan
+                    </button>
+                    <Link
+                      to="/account"
+                      className={classNames(
+                        'px-2.5 py-1.5 rounded-md text-sm font-medium',
+                        'bg-bolt-elements-button-secondary-background text-bolt-elements-button-secondary-text hover:bg-bolt-elements-button-secondary-backgroundHover transition-colors',
+                      )}
+                    >
+                      Account
+                    </Link>
+                  </>
+                )}
                 <button
                   onClick={clearAlert}
                   className={classNames(

@@ -14,6 +14,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BRANDING } from '~/config/branding';
 import { getPluginToolName } from '~/lib/plugins/adapters';
 import type { MarketplaceSnapshot, MarketplacePlugin } from '~/lib/plugins/marketplace';
 import { pluginCategorySchema, pluginManifestSchema, type PluginManifest } from '~/lib/plugins/schema';
@@ -148,10 +149,10 @@ export default function PluginTab() {
   const [draftStep, setDraftStep] = useState(0);
 
   const [draft, setDraft] = useState<Draft>({
-    id: 'boltdiy.text-utilities',
+    id: 'orix.text-utilities',
     name: 'Text Utilities',
     description: 'Count and transform text with deterministic tools.',
-    publisher: 'Bolt.diy',
+    publisher: BRANDING.name,
     license: 'MIT',
     category: 'Productivity',
     version: '1.0.0',
@@ -373,7 +374,7 @@ export default function PluginTab() {
               <p className="text-xs font-semibold uppercase tracking-[0.16em] text-purple-400">Extensions</p>
               <h2 className="mt-1 text-2xl font-semibold text-bolt-elements-textPrimary">Plugin Marketplace</h2>
               <p className="mt-1 max-w-2xl text-sm text-bolt-elements-textSecondary">
-                Discover and manage reviewed plugins from the Bolt marketplace.
+                Discover and manage reviewed plugins from the {BRANDING.shortName} marketplace.
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -954,7 +955,7 @@ function DeveloperWizard({
           <p className="text-xs font-semibold uppercase tracking-[0.16em] text-purple-400">Extensions</p>
           <h2 className="mt-1 text-2xl font-semibold text-bolt-elements-textPrimary">Develop Plugin</h2>
           <p className="mt-1 text-sm text-bolt-elements-textSecondary">
-            Create a validated draft for a supported Bolt adapter.
+            Create a validated draft for a supported {BRANDING.shortName} adapter.
           </p>
         </div>
         <button type="button" onClick={onCancel} className={buttonClass}>

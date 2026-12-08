@@ -1,6 +1,7 @@
-import type { ActionFunction } from 'react-router';
+import type { ActionFunctionArgs } from 'react-router';
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 
-export const action: ActionFunction = async ({ request }) => {
+async function updateAction({ request }: ActionFunctionArgs) {
   if (request.method !== 'POST') {
     return Response.json({ error: 'Method not allowed' }, { status: 405 });
   }
@@ -18,4 +19,9 @@ export const action: ActionFunction = async ({ request }) => {
     },
     { status: 400 },
   );
-};
+}
+
+export const action = withAuthenticatedApi(updateAction, {
+  allowedMethods: ['POST'],
+  rateLimit: false,
+});

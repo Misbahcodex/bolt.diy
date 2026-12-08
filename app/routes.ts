@@ -7,10 +7,12 @@ import type { RouteConfig } from '@react-router/dev/routes';
  * those dependencies correctly.
  */
 export default [
+  { file: 'routes/landing.tsx', index: true },
+  { file: 'routes/landing.redirect.ts', path: '/landing' },
   {
     file: 'routes/_index.tsx',
     children: [
-      { file: 'routes/chat-home.tsx', index: true },
+      { file: 'routes/chat-home.tsx', path: 'studio' },
       { file: 'routes/chat.$id.tsx', path: 'chat/:id' },
     ],
   },
@@ -19,6 +21,26 @@ export default [
   { file: 'routes/well-known.chrome-devtools.ts', path: '/.well-known/appspecific/com.chrome.devtools.json' },
   { file: 'routes/webcontainer.connect.$id.tsx', path: '/webcontainer/connect/:id' },
   { file: 'routes/webcontainer.preview.$id.tsx', path: '/webcontainer/preview/:id' },
+  { file: 'routes/auth.login.tsx', path: '/auth/login' },
+  { file: 'routes/auth.signup.tsx', path: '/auth/signup' },
+  { file: 'routes/sign-in.redirect.ts', path: '/sign-in' },
+  { file: 'routes/sign-up.redirect.ts', path: '/sign-up' },
+  { file: 'routes/auth.forgot-password.tsx', path: '/auth/forgot-password' },
+  { file: 'routes/auth.reset-password.tsx', path: '/auth/reset-password' },
+  { file: 'routes/auth.callback.tsx', path: '/auth/callback' },
+  { file: 'routes/auth.logout.ts', path: '/auth/logout' },
+  { file: 'routes/account.tsx', path: '/account' },
+  { file: 'routes/privacy.tsx', path: '/privacy' },
+  { file: 'routes/terms.tsx', path: '/terms' },
+  { file: 'routes/docs.tsx', path: '/docs' },
+  { file: 'routes/support.tsx', path: '/support' },
+  { file: 'routes/support.bug-report.tsx', path: '/support/bug-report' },
+  { file: 'routes/api.auth.session.ts', path: '/api/auth/session' },
+  { file: 'routes/api.profile.ts', path: '/api/profile' },
+  { file: 'routes/api.credits.ts', path: '/api/credits' },
+  { file: 'routes/api.projects.ts', path: '/api/projects' },
+  { file: 'routes/api.projects.sync.ts', path: '/api/projects/sync' },
+  { file: 'routes/api.projects.$id.ts', path: '/api/projects/:id' },
   { file: 'routes/api.bug-report.ts', path: '/api/bug-report' },
   { file: 'routes/api.chat.ts', path: '/api/chat' },
   { file: 'routes/api.check-env-key.ts', path: '/api/check-env-key' },
@@ -51,4 +73,5 @@ export default [
   { file: 'routes/api.vercel-deploy.ts', path: '/api/vercel-deploy' },
   { file: 'routes/api.vercel-user.ts', path: '/api/vercel-user' },
   { file: 'routes/api.web-search.ts', path: '/api/web-search' },
+  { file: 'routes/$.tsx', path: '*' },
 ] satisfies RouteConfig;

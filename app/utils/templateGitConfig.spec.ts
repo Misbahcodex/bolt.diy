@@ -1,7 +1,21 @@
+import type { User } from '@supabase/supabase-js';
 import JSZip from 'jszip';
+import { RouterContextProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getTemplates } from './selectStarterTemplate';
+import { createSupabaseCookieAdapter } from '~/lib/.server/supabase/cookies';
+import * as serverModule from '~/lib/.server/supabase/server';
 import { loader } from '~/routes/api.github-template';
+
+const authenticatedTestUser: User = {
+  id: 'usr_template_git_config_1',
+  app_metadata: {},
+  user_metadata: {},
+  aud: 'authenticated',
+  created_at: '2026-11-25T00:00:00.000Z',
+  email: 'template@orix.studio',
+  email_confirmed_at: '2026-11-25T00:00:00.000Z',
+};
 
 vi.mock('./constants', () => ({
   STARTER_TEMPLATES: [
@@ -34,6 +48,18 @@ beforeEach(() => {
   vi.stubEnv('NODE_ENV', 'test');
   vi.stubEnv('GITHUB_TOKEN', '');
   vi.stubEnv('VITE_GITHUB_ACCESS_TOKEN', '');
+  vi.spyOn(serverModule, 'createServerSupabaseClient').mockImplementation((request: Request) => {
+    const cookieAdapter = createSupabaseCookieAdapter(request);
+    return {
+      supabase: {
+        auth: {
+          getUser: vi.fn().mockResolvedValue({ data: { user: authenticatedTestUser }, error: null }),
+        },
+      } as never,
+      headers: cookieAdapter.headers,
+      cookieAdapter,
+    };
+  });
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => {
@@ -108,15 +134,21 @@ describe.each(['ZIP', 'Branch archive', 'Cloudflare Pages', 'Cloudflare Workers'
     });
 
     async function loadFiles() {
+      const request = new Request(`http://localhost/api/github-template?repo=${repo}`);
       const response = await loader({
-        request: new Request(`http://localhost/api/github-template?repo=${repo}`),
-        context:
+        request,
+        url: new URL(request.url),
+        pattern: '/api/github-template',
+        context: Object.assign(
+          new RouterContextProvider(),
           method === 'Cloudflare Pages'
             ? { cloudflare: { env: { CF_PAGES: '1' } } }
             : method === 'Cloudflare Workers'
               ? { cloudflare: { ctx: { waitUntil: vi.fn() } } }
               : {},
-      });
+        ),
+        params: {},
+      } as Parameters<typeof loader>[0]);
 
       expect(response.status).toBe(200);
 

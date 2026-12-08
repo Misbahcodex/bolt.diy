@@ -115,6 +115,22 @@ export default defineConfig({
   theme: {
     colors: {
       ...COLOR_PRIMITIVES,
+      orix: {
+        'deep-azure': '#112031',
+        'deep-azure-2': '#152D35',
+        'rich-teal': '#345B63',
+        'pale-jade': '#D4ECDD',
+        'pale-teal': '#F8FFFE',
+        canvas: 'var(--orix-bg-canvas)',
+        sidebar: 'var(--orix-bg-sidebar)',
+        surface: 'var(--orix-bg-surface)',
+        border: 'var(--orix-border)',
+        'border-subtle': 'var(--orix-border-subtle)',
+        'border-focus': 'var(--orix-border-focus)',
+        'text-primary': 'var(--orix-text-primary)',
+        'text-secondary': 'var(--orix-text-secondary)',
+        'text-muted': 'var(--orix-text-tertiary)',
+      },
       bolt: {
         elements: {
           borderColor: 'var(--bolt-elements-borderColor)',

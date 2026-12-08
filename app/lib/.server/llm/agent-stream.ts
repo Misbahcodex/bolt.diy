@@ -10,6 +10,22 @@ const DEFAULT_ATTEMPT_LIMITS = { firstMs: 120_000, idleMs: 120_000, attemptMs: 3
 const MAX_RECOVERY_ATTEMPTS = 2;
 const MAX_RECOVERED_CALLS = 8;
 
+/** Preserve prototype getters (`provider`, `modelId`, `specificationVersion`, `supportedUrls`) across nested model wrappers. */
+function withDoStreamOverride(
+  normalized: ReturnType<typeof wrapLanguageModel>,
+  doStream: typeof normalized.doStream,
+) {
+  return {
+    ...normalized,
+    specificationVersion: normalized.specificationVersion,
+    provider: normalized.provider,
+    modelId: normalized.modelId,
+    supportedUrls: normalized.supportedUrls,
+    doGenerate: normalized.doGenerate.bind(normalized),
+    doStream,
+  };
+}
+
 /** Recover complete JSON calls to available tools or retry once. Effects still use normal validation and approvals. */
 export function withAgentToolCallRecovery(model: LanguageModel, onRetry: () => void) {
   if (typeof model === 'string') {
@@ -18,9 +34,7 @@ export function withAgentToolCallRecovery(model: LanguageModel, onRetry: () => v
 
   const normalized = wrapLanguageModel({ model, middleware: [] });
 
-  return {
-    ...normalized,
-    doStream: async (params: Parameters<typeof normalized.doStream>[0]) => {
+  return withDoStreamOverride(normalized, async (params: Parameters<typeof normalized.doStream>[0]) => {
       const choice = params.toolChoice;
 
       if (!choice || (choice.type !== 'required' && choice.type !== 'tool')) {
@@ -44,9 +58,21 @@ export function withAgentToolCallRecovery(model: LanguageModel, onRetry: () => v
         stream: new ReadableStream<Part>({
           async start(controller) {
             try {
+              const availableTools = new Set(
+                params.tools?.filter((tool) => tool.type === 'function').map((tool) => tool.name),
+              );
+              const availableToolsList = [...availableTools].join(', ');
+              let lastDisallowedTools: string[] = [];
+
               for (let attempt = 0; attempt < MAX_RECOVERY_ATTEMPTS && !cancelled; attempt++) {
                 const requiredTool = choice.type === 'tool' ? `Call ${choice.toolName}.` : 'Call an available tool.';
-                const correction = `Your previous response did not call a required tool. ${requiredTool} Use the native tools interface and follow its input schema exactly. If native tool calling is unavailable, return only a complete JSON object of the form {"name":"<tool name>","parameters":{...}} with no surrounding explanation. Bolt can validate and recover that call.`;
+                const disallowedHint =
+                  lastDisallowedTools.length > 0 && availableToolsList
+                    ? ` Do not call unavailable tools (${lastDisallowedTools.join(', ')}); only these tools are currently active: ${availableToolsList}.`
+                    : availableToolsList
+                      ? ` Only these tools are currently active: ${availableToolsList}.`
+                      : '';
+                const correction = `Your previous response did not call a required tool. ${requiredTool}${disallowedHint} Use the native tools interface and follow its input schema exactly. If native tool calling is unavailable, return only a complete JSON object of the form {"name":"<tool name>","parameters":{...}} with no surrounding explanation. Bolt can validate and recover that call.`;
 
                 const retryPrompt =
                   params.prompt[0]?.role === 'system'
@@ -67,6 +93,8 @@ export function withAgentToolCallRecovery(model: LanguageModel, onRetry: () => v
                 reader = result.stream.getReader();
 
                 const buffered: Part[] = [];
+                const disallowedInputIds = new Set<string>();
+                const disallowedCalls: string[] = [];
 
                 let satisfied = false;
                 let failed = false;
@@ -79,8 +107,29 @@ export function withAgentToolCallRecovery(model: LanguageModel, onRetry: () => v
                     break;
                   }
 
+                  if (value.type === 'tool-input-start' && !availableTools.has(value.toolName)) {
+                    disallowedInputIds.add(value.id);
+                    continue;
+                  }
+
+                  if (
+                    (value.type === 'tool-input-delta' || value.type === 'tool-input-end') &&
+                    disallowedInputIds.has(value.id)
+                  ) {
+                    continue;
+                  }
+
+                  if (value.type === 'tool-call' && !availableTools.has(value.toolName)) {
+                    disallowedCalls.push(value.toolName);
+                    if (attempt > 0 && !satisfied) {
+                      buffered.push(value);
+                    }
+                    continue;
+                  }
+
                   if (
                     value.type === 'tool-call' &&
+                    availableTools.has(value.toolName) &&
                     (choice.type === 'required' || value.toolName === choice.toolName)
                   ) {
                     satisfied = true;
@@ -147,6 +196,7 @@ export function withAgentToolCallRecovery(model: LanguageModel, onRetry: () => v
                 }
 
                 if (attempt === 0 && finished && !satisfied && !failed) {
+                  lastDisallowedTools = [...new Set(disallowedCalls)];
                   onRetry();
                   continue;
                 }
@@ -175,7 +225,7 @@ export function withAgentToolCallRecovery(model: LanguageModel, onRetry: () => v
         }),
       };
     },
-  };
+  );
 }
 
 /**
@@ -254,9 +304,7 @@ export function withAgentStreamDeadlines(model: LanguageModel, limits = DEFAULT_
 
   const normalized = wrapLanguageModel({ model, middleware: [] });
 
-  return {
-    ...normalized,
-    doStream: async (params: Parameters<typeof normalized.doStream>[0]) => {
+  return withDoStreamOverride(normalized, async (params: Parameters<typeof normalized.doStream>[0]) => {
       const attempt = new AbortController();
       const signal = params.abortSignal ? AbortSignal.any([params.abortSignal, attempt.signal]) : attempt.signal;
       const timeout = () => attempt.abort(new DOMException('Agent model response timed out.', 'TimeoutError'));
@@ -363,7 +411,7 @@ export function withAgentStreamDeadlines(model: LanguageModel, limits = DEFAULT_
         };
       }
     },
-  };
+  );
 }
 
 /** The SDK buffers tool inputs until an attempt succeeds, preserving earlier steps on retry. */
@@ -379,7 +427,16 @@ export function createAgentStreamRecovery(onRetry: (reason: 'tool-call' | 'provi
     }
 
     const message = error instanceof Error ? error.message.toLowerCase() : '';
-    const status = error && typeof error === 'object' && 'statusCode' in error ? error.statusCode : undefined;
+    const status =
+      error && typeof error === 'object'
+        ? 'statusCode' in error && typeof error.statusCode === 'number'
+          ? error.statusCode
+          : 'status' in error && typeof (error as { status?: unknown }).status === 'number'
+            ? (error as { status: number }).status
+            : undefined
+        : undefined;
+    const explicitRetryable =
+      error && typeof error === 'object' && 'isRetryable' in error && (error as { isRetryable?: unknown }).isRetryable === true;
 
     if (
       (error instanceof Error && error.name === 'AbortError') ||
@@ -390,7 +447,10 @@ export function createAgentStreamRecovery(onRetry: (reason: 'tool-call' | 'provi
 
     const retryable =
       (error instanceof Error && error.name === 'TimeoutError') ||
-      /network|fetch failed|connection|timed?\s*out|timeout/.test(message) ||
+      explicitRetryable ||
+      /network|fetch failed|connection|timed?\s*out|timeout|internal error|internal_server_error|server_error|service_unavailable/.test(
+        message,
+      ) ||
       (typeof status === 'number' && status >= 500);
 
     if (!retryable) {

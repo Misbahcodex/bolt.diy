@@ -1,5 +1,6 @@
 import { generateText, type UIMessage } from 'ai';
 import { extractCurrentContext, extractPropertiesFromMessage, simplifyBoltActions } from './utils';
+import { executeGatewayGenerate, getGatewayProviderOptions, isManagedAiMode } from '~/lib/.server/ai-gateway';
 import { LLMManager } from '~/lib/modules/llm/manager';
 import { createMessage, getFirstTextPart, getMessageText } from '~/lib/persistence/messageMigration';
 import type { IProviderSetting } from '~/types/model';
@@ -15,16 +16,29 @@ export async function createSummary(props: {
   providerSettings?: Record<string, IProviderSetting>;
   promptId?: string;
   contextOptimization?: boolean;
+  userId?: string;
+  requestId?: string;
   onFinish?: (resp: Awaited<ReturnType<typeof generateText>>) => void;
 }) {
-  const { messages, env: serverEnv, apiKeys, providerSettings, onFinish } = props;
+  const { messages, env: serverEnv, apiKeys, providerSettings, onFinish, userId, requestId } = props;
+  const managedMode = isManagedAiMode(serverEnv);
 
   let currentModel = DEFAULT_MODEL;
   let currentProvider = DEFAULT_PROVIDER.name;
 
   const processedMessages = messages.map((message) => {
     if (message.role === 'user') {
-      const { model, provider } = extractPropertiesFromMessage(message);
+      const { model, provider, parts: strippedParts, content: strippedContent } = extractPropertiesFromMessage(message);
+
+      if (managedMode) {
+        return createMessage({
+          id: message.id,
+          role: 'user',
+          text: strippedContent,
+          ...(strippedParts ? {} : {}),
+        }) as UIMessage;
+      }
+
       currentModel = model;
       currentProvider = provider;
 
@@ -45,33 +59,37 @@ export async function createSummary(props: {
     return message;
   });
 
-  const provider = PROVIDER_LIST.find((p) => p.name === currentProvider) || DEFAULT_PROVIDER;
-  const staticModels = LLMManager.getInstance().getStaticModelListFromProvider(provider);
+  let provider: (typeof PROVIDER_LIST)[number] | undefined;
 
-  let modelDetails = staticModels.find((m) => m.name === currentModel);
+  if (!managedMode) {
+    provider = PROVIDER_LIST.find((p) => p.name === currentProvider) || DEFAULT_PROVIDER;
+    const staticModels = LLMManager.getInstance().getStaticModelListFromProvider(provider);
 
-  if (!modelDetails) {
-    const modelsList = [
-      ...(provider.staticModels || []),
-      ...(await LLMManager.getInstance().getModelListFromProvider(provider, {
-        apiKeys,
-        providerSettings,
-        serverEnv: serverEnv as any,
-      })),
-    ];
-
-    if (!modelsList.length) {
-      throw new Error(`No models found for provider ${provider.name}`);
-    }
-
-    modelDetails = modelsList.find((m) => m.name === currentModel);
+    let modelDetails = staticModels.find((m) => m.name === currentModel);
 
     if (!modelDetails) {
-      // Fallback to first model
-      logger.warn(
-        `MODEL [${currentModel}] not found in provider [${provider.name}]. Falling back to first model. ${modelsList[0].name}`,
-      );
-      modelDetails = modelsList[0];
+      const modelsList = [
+        ...(provider.staticModels || []),
+        ...(await LLMManager.getInstance().getModelListFromProvider(provider, {
+          apiKeys,
+          providerSettings,
+          serverEnv: serverEnv as any,
+        })),
+      ];
+
+      if (!modelsList.length) {
+        throw new Error(`No models found for provider ${provider.name}`);
+      }
+
+      modelDetails = modelsList.find((m) => m.name === currentModel);
+
+      if (!modelDetails) {
+        // Fallback to first model
+        logger.warn(
+          `MODEL [${currentModel}] not found in provider [${provider.name}]. Falling back to first model. ${modelsList[0].name}`,
+        );
+        modelDetails = modelsList[0];
+      }
     }
   }
 
@@ -105,9 +123,7 @@ ${summary.summary}`;
 
   const extractTextContent = getFirstTextPart;
 
-  // select files from the list of code file from the project that might be useful for the current request from the user
-  const resp = await generateText({
-    system: `
+  const summarySystemPrompt = `
         You are a software engineer. You are working on a project. you need to summarize the work till now and provide a summary of the chat till now.
 
         Please only use the following format to generate the summary:
@@ -164,8 +180,9 @@ Note:
         * Do not provide any new information.
         * DO not need to think too much just start writing imidiately
         * do not write any thing other that the summary with with the provided structure
-        `,
-    prompt: `
+        `;
+
+  const summaryPrompt = `
 
 Here is the previous summary of the chat:
 <old_summary>
@@ -184,15 +201,43 @@ ${slicedMessages
 ---
 
 Please provide a summary of the chat till now including the hitorical summary of the chat.
-`,
-    model: provider.getModelInstance({
-      model: currentModel,
+`;
+
+  let resp: Awaited<ReturnType<typeof generateText>>;
+
+  if (managedMode) {
+    const generated = await executeGatewayGenerate({
+      userId: userId ?? 'anonymous',
+      endpoint: 'internal',
+      requestId,
       serverEnv,
-      apiKeys,
-      providerSettings,
-    }),
-    reasoning: 'none',
-  });
+      createAttempt: ({ model, target, abortSignal }) => {
+        const providerOptions = getGatewayProviderOptions(target, serverEnv);
+        return generateText({
+          system: summarySystemPrompt,
+          prompt: summaryPrompt,
+          model,
+          maxRetries: 0,
+          abortSignal,
+          reasoning: 'none',
+          ...(providerOptions ? { providerOptions } : {}),
+        });
+      },
+    });
+    resp = generated.result;
+  } else {
+    resp = await generateText({
+      system: summarySystemPrompt,
+      prompt: summaryPrompt,
+      model: provider!.getModelInstance({
+        model: currentModel,
+        serverEnv,
+        apiKeys,
+        providerSettings,
+      }),
+      reasoning: 'none',
+    });
+  }
 
   const response = resp.text;
 

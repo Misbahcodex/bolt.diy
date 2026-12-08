@@ -1,6 +1,7 @@
 import Cookies from 'js-cookie';
 import { useEffect, useMemo, useState } from 'react';
 import { Dialog, DialogDescription, DialogRoot, DialogTitle } from '~/components/ui/Dialog';
+import { isManagedAiUiEnabled } from '~/lib/ai/managed-mode';
 import { API_KEYS_UPDATED_EVENT, type ApiKeysUpdatedDetail } from '~/lib/api/apiKeys';
 import { setSecureCookie } from '~/lib/api/secure-cookies';
 import { getAll, openDatabase } from '~/lib/persistence/db';
@@ -11,6 +12,8 @@ import { providersStore, updateProviderSettings } from '~/lib/stores/settings';
 import { setTheme, themeStore } from '~/lib/stores/theme';
 import { THEMES, type Theme } from '~/types/theme';
 import { PROVIDER_LIST } from '~/utils/constants';
+
+import { BRANDING } from '~/config/branding';
 
 const COMPLETED_KEY = 'bolt_onboarding_completed';
 const EMPTY_MCP_CONFIG = { mcpServers: {} };
@@ -42,10 +45,21 @@ export function FirstRunOnboarding() {
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
+  const managedAiUi = isManagedAiUiEnabled();
   const initializeMcp = useMCPStore((store) => store.initialize);
   const updateMcpSettings = useMCPStore((store) => store.updateSettings);
   const mcpInitialized = useMCPStore((store) => store.isInitialized);
-  const stepTitles = useMemo(() => ['Your profile', 'Connect an AI provider', 'MCP servers', 'Appearance'], []);
+  const stepTitles = useMemo(
+    () =>
+      managedAiUi
+        ? ['Your profile', 'MCP servers', 'Appearance']
+        : ['Your profile', 'Connect an AI provider', 'MCP servers', 'Appearance'],
+    [managedAiUi],
+  );
+  const currentStepKey = managedAiUi
+    ? (['profile', 'mcp', 'appearance'][step] ?? 'profile')
+    : (['profile', 'provider', 'mcp', 'appearance'][step] ?? 'profile');
+  const lastStepIndex = stepTitles.length - 1;
 
   useEffect(() => {
     let active = true;
@@ -155,17 +169,17 @@ export function FirstRunOnboarding() {
   const next = async () => {
     setError('');
 
-    if (step === 0 && name.trim()) {
+    if (currentStepKey === 'profile' && name.trim()) {
       updateProfile({ username: name.trim(), avatar });
-    } else if (step === 0) {
+    } else if (currentStepKey === 'profile') {
       updateProfile({ avatar });
     }
 
-    if (step === 1) {
+    if (currentStepKey === 'provider') {
       saveApiKey();
     }
 
-    if (step === 2) {
+    if (currentStepKey === 'mcp') {
       try {
         const config = JSON.parse(mcpText) as MCPConfig;
 
@@ -186,7 +200,7 @@ export function FirstRunOnboarding() {
       setSaving(false);
     }
 
-    if (step === 3) {
+    if (currentStepKey === 'appearance') {
       setTheme(selectedTheme);
       localStorage.setItem('bolt_interface_options', JSON.stringify(interfaceOptions));
 
@@ -198,7 +212,7 @@ export function FirstRunOnboarding() {
       root.dataset.animatedTransitions = String(interfaceOptions.animatedTransitions);
     }
 
-    if (step >= 3) {
+    if (step >= lastStepIndex) {
       finish();
     } else {
       setStep((current) => current + 1);
@@ -235,7 +249,7 @@ export function FirstRunOnboarding() {
               />
             ))}
           </div>
-          <DialogTitle className="text-xl font-semibold">Welcome to Bolt</DialogTitle>
+          <DialogTitle className="text-xl font-semibold">Welcome to {BRANDING.name}</DialogTitle>
           <DialogDescription className="mt-1 text-sm !text-[#a09baa]">
             Let’s get your workspace ready. Optional details can be left blank and changed later in Settings.
           </DialogDescription>
@@ -325,7 +339,7 @@ export function FirstRunOnboarding() {
           </div>
         )}
 
-        {step === 1 && (
+        {currentStepKey === 'provider' && (
           <div className="space-y-3">
             <p className="text-sm text-[#a09baa]">
               Choose a provider and add its API key to start building. You can skip this and enable providers later in
@@ -362,7 +376,7 @@ export function FirstRunOnboarding() {
           </div>
         )}
 
-        {step === 2 && (
+        {currentStepKey === 'mcp' && (
           <div className="space-y-3">
             <p className="text-sm text-[#a09baa]">
               Add MCP server configuration as JSON. You can leave this empty and set it up later in Settings.
@@ -386,7 +400,7 @@ export function FirstRunOnboarding() {
           </div>
         )}
 
-        {step === 3 && (
+        {currentStepKey === 'appearance' && (
           <div className="space-y-4">
             <div>
               <label className="mb-1 block text-sm font-medium" htmlFor="onboarding-theme">
@@ -488,7 +502,7 @@ export function FirstRunOnboarding() {
               onClick={() => void next()}
               className="rounded-md bg-[#8b5cf6] px-4 py-2 text-sm font-medium text-white hover:bg-[#9a6bff] disabled:opacity-60"
             >
-              {saving ? 'Saving…' : step === 3 ? 'Finish setup' : 'Continue'}
+              {saving ? 'Saving…' : step >= lastStepIndex ? 'Finish setup' : 'Continue'}
             </button>
           </div>
         </div>

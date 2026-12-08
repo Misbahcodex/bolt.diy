@@ -1,4 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
-  <rect width="16" height="16" rx="2" fill="#8A5FFF" />
-  <path d="M7.398 9.091h-3.58L10.364 2 8.602 6.909h3.58L5.636 14l1.762-4.909Z" fill="#fff" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" fill="none">
+  <defs>
+    <linearGradient id="orix-fav-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#345B63" />
+      <stop offset="100%" stop-color="#112031" />
+    </linearGradient>
+    <linearGradient id="orix-sparkle-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F8FFFE" />
+      <stop offset="100%" stop-color="#D4ECDD" />
+    </linearGradient>
+  </defs>
+  <!-- Background Container -->
+  <rect width="32" height="32" rx="8" fill="url(#orix-fav-grad)" stroke="#345B63" stroke-width="1.5" />
+  <!-- ORIX Luminous Sparkle / Diamond Prism -->
+  <path d="M16 5.5 C16 11 11 16 5.5 16 C11 16 16 21 16 26.5 C16 21 21 16 26.5 16 C21 16 16 11 16 5.5 Z" fill="url(#orix-sparkle-grad)" />
+  <!-- Center Core -->
+  <circle cx="16" cy="16" r="2.2" fill="#FFFFFF" />
 </svg>

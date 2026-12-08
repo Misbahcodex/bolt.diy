@@ -6,6 +6,7 @@ import { ServiceConnectionCard } from '~/components/@settings/shared/ServiceConn
 import { ServiceResourceList } from '~/components/@settings/shared/ServiceResourceList';
 import { ServiceStatsPanel } from '~/components/@settings/shared/ServiceStatsPanel';
 import { Button } from '~/components/ui/Button';
+import { BRANDING } from '~/config/branding';
 import {
   vercelConnection,
   updateVercelConnection,
@@ -281,7 +282,7 @@ export default function VercelTab() {
       </motion.div>
 
       <p className="text-sm text-bolt-elements-textSecondary">
-        Connect your Vercel account to deploy and manage your projects directly from bolt.diy
+        Connect your Vercel account to deploy and manage your projects directly from {BRANDING.name}
       </p>
 
       {/* Connection Card */}

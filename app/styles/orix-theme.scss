@@ -1,0 +1,516 @@
+/* ==========================================================================
+   ORIX Studio — Brand Theme & Design System (S1-UI-04: Premium Deep Azure)
+   ========================================================================== */
+
+:root,
+:root[data-theme='light'] {
+  /* Approved Brand Color System (Deep Azure Palette) */
+  --orix-deep-azure: #112031;
+  --orix-deep-azure-hover: #152D35;
+  --orix-deep-azure-2: #152D35;
+  --orix-rich-teal: #345B63;
+  --orix-rich-teal-hover: #29494f;
+  --orix-rich-teal-light: rgba(52, 91, 99, 0.12);
+  --orix-rich-teal-subtle: rgba(52, 91, 99, 0.06);
+  --orix-pale-jade: #D4ECDD;
+  --orix-pale-jade-light: rgba(212, 236, 221, 0.35);
+  --orix-pale-jade-hover: #c5e6d0;
+  --orix-pale-teal: #F8FFFE;
+  --orix-pale-teal-surface: #f4f9f8;
+
+  /* Surfaces & Canvas (Crisp, High-Contrast Commercial SaaS Aesthetic) */
+  --orix-bg-canvas: #f8fafb;
+  --orix-bg-sidebar: #112031;
+  --orix-bg-sidebar-secondary: #152D35;
+  --orix-bg-surface: #ffffff;
+  --orix-bg-surface-hover: #f5faf9;
+  --orix-border: #d4e5e2;
+  --orix-border-subtle: #e6f1ef;
+  --orix-border-focus: #345B63;
+
+  /* Typography */
+  --orix-text-primary: #112031;
+  --orix-text-secondary: #345B63;
+  --orix-text-tertiary: #6c8c92;
+  --orix-text-on-dark: #F8FFFE;
+  --orix-text-sidebar-muted: #95b8b2;
+
+  /* Multi-Layered Premium Shadows */
+  --orix-shadow-subtle: 0 1px 2px rgba(17, 32, 49, 0.04), 0 1px 3px rgba(17, 32, 49, 0.02);
+  --orix-shadow-card: 0 2px 6px -1px rgba(17, 32, 49, 0.06), 0 1px 3px rgba(17, 32, 49, 0.03);
+  --orix-shadow-composer: 0 4px 6px -1px rgba(17, 32, 49, 0.05), 0 12px 28px -4px rgba(17, 32, 49, 0.09), 0 0 0 1px rgba(52, 91, 99, 0.06);
+  --orix-shadow-composer-focus: 0 0 0 3px rgba(52, 91, 99, 0.18), 0 16px 36px -6px rgba(17, 32, 49, 0.14);
+  --orix-shadow-popover: 0 10px 32px rgba(17, 32, 49, 0.12), 0 2px 8px rgba(17, 32, 49, 0.05);
+
+  /* Dotted canvas settings (technical precision grid) */
+  --orix-dot-color: rgba(52, 91, 99, 0.08);
+  --orix-dot-size: 1.25px;
+  --orix-dot-space: 24px;
+
+  /* S1-UI-06: Static Atmospheric Teal/Jade Gradient Canvas (Light Mode) */
+  --orix-landing-bg-top: #F8FFFE;
+  --orix-landing-bg-mid: #f3faf8;
+  --orix-landing-bg-bottom: #e0f2ec;
+  --orix-landing-glow-core: rgba(212, 236, 221, 0.85);
+  --orix-landing-glow-mid: rgba(182, 222, 209, 0.52);
+  --orix-landing-glow-ambient: rgba(52, 91, 99, 0.14);
+
+  /* Landing Page Design Tokens (Light Theme) */
+  --orix-landing-page-bg: #F8FFFE;
+  --orix-landing-text-primary: #112031;
+  --orix-landing-text-secondary: #345B63;
+  --orix-landing-text-muted: #516f75;
+  --orix-landing-card-bg: #ffffff;
+  --orix-landing-card-border: #d4e5e2;
+  --orix-landing-card-hover-border: #345B63;
+  --orix-landing-card-shadow: 0 4px 20px rgba(17, 32, 49, 0.05), 0 1px 3px rgba(17, 32, 49, 0.03);
+  --orix-landing-card-hover-shadow: 0 10px 30px rgba(17, 32, 49, 0.1), 0 0 20px rgba(52, 91, 99, 0.08);
+  --orix-landing-badge-bg: rgba(212, 236, 221, 0.7);
+  --orix-landing-badge-border: rgba(52, 91, 99, 0.35);
+  --orix-landing-badge-text: #112031;
+  --orix-landing-btn-primary-bg: linear-gradient(135deg, #112031 0%, #152D35 60%, #345B63 100%);
+  --orix-landing-btn-primary-text: #F8FFFE;
+  --orix-landing-btn-primary-border: rgba(17, 32, 49, 0.25);
+  --orix-landing-btn-primary-shadow: 0 4px 14px rgba(17, 32, 49, 0.25);
+  --orix-landing-btn-secondary-bg: #ffffff;
+  --orix-landing-btn-secondary-text: #112031;
+  --orix-landing-btn-secondary-border: #d4e5e2;
+  --orix-landing-nav-bg: rgba(248, 255, 254, 0.88);
+  --orix-landing-nav-border: #d4e5e2;
+  --orix-landing-subsurface: #f4f9f8;
+  --orix-landing-footer-bg: #f0f7f5;
+  --orix-landing-footer-border: #d4e5e2;
+  --orix-landing-spotlight-top: radial-gradient(ellipse 70% 60% at 50% -10%, rgba(212, 236, 221, 0.85) 0%, rgba(182, 222, 209, 0.35) 40%, transparent 70%);
+  --orix-landing-spotlight-section: radial-gradient(ellipse 65% 55% at 50% 0%, rgba(212, 236, 221, 0.65) 0%, rgba(52, 91, 99, 0.06) 45%, transparent 70%);
+  --orix-landing-spotlight-beacon: radial-gradient(circle, rgba(212, 236, 221, 0.85) 0%, rgba(52, 91, 99, 0.12) 40%, transparent 70%);
+  --orix-landing-heading-gradient: linear-gradient(135deg, #112031 0%, #152D35 40%, #345B63 100%);
+}
+
+:root[data-theme='dark'] {
+  /* Approved Brand Color System (ORIX Purpose-Designed Dark Palette) */
+  --orix-deep-azure: #0B1220;
+  --orix-deep-azure-hover: #152D35;
+  --orix-deep-azure-2: #101B2B;
+  --orix-rich-teal: #7DB7B0;
+  --orix-rich-teal-hover: #8fc5bf;
+  --orix-rich-teal-light: rgba(125, 183, 176, 0.2);
+  --orix-rich-teal-subtle: rgba(125, 183, 176, 0.1);
+  --orix-pale-jade: #D4ECDD;
+  --orix-pale-jade-light: rgba(212, 236, 221, 0.2);
+  --orix-pale-jade-hover: #e0f2e7;
+  --orix-pale-teal: #F8FFFE;
+  --orix-pale-teal-surface: #1B303B;
+
+  /* Surfaces & Canvas (Comfortable for long coding sessions) */
+  --orix-bg-canvas: #0B1220;
+  --orix-bg-sidebar: #101B2B;
+  --orix-bg-sidebar-secondary: #0d1624;
+  --orix-bg-surface: #152D35;
+  --orix-bg-surface-elevated: #1B303B;
+  --orix-bg-surface-hover: #1e3a45;
+  --orix-border: #2B414B;
+  --orix-border-subtle: #1c323a;
+  --orix-border-focus: #7DB7B0;
+
+  /* Typography */
+  --orix-text-primary: #F8FFFE;
+  --orix-text-secondary: #A9BBC2;
+  --orix-text-tertiary: #6c8c92;
+  --orix-text-on-dark: #F8FFFE;
+  --orix-text-sidebar-muted: #8cb1aa;
+
+  /* Multi-Layered Premium Shadows */
+  --orix-shadow-subtle: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --orix-shadow-card: 0 2px 8px rgba(0, 0, 0, 0.4);
+  --orix-shadow-composer: 0 4px 20px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(43, 65, 75, 0.5);
+  --orix-shadow-composer-focus: 0 0 0 3px rgba(125, 183, 176, 0.3), 0 16px 36px rgba(0, 0, 0, 0.6);
+  --orix-shadow-popover: 0 8px 30px rgba(0, 0, 0, 0.6);
+
+  /* Dotted canvas settings (technical precision grid - Dark) */
+  --orix-dot-color: rgba(125, 183, 176, 0.08);
+  --orix-dot-size: 1.25px;
+  --orix-dot-space: 24px;
+
+  /* S1-UI-06: Static Atmospheric Teal/Jade Gradient Canvas (Dark Mode) */
+  --orix-landing-bg-top: #0B1220;
+  --orix-landing-bg-mid: #0E1826;
+  --orix-landing-bg-bottom: #132731;
+  --orix-landing-glow-core: rgba(212, 236, 221, 0.22);
+  --orix-landing-glow-mid: rgba(125, 183, 176, 0.28);
+  --orix-landing-glow-ambient: rgba(52, 91, 99, 0.42);
+
+  /* Landing Page Design Tokens (Dark Theme) */
+  --orix-landing-page-bg: #070e17;
+  --orix-landing-text-primary: #F8FFFE;
+  --orix-landing-text-secondary: #A9BBC2;
+  --orix-landing-text-muted: #6c8c92;
+  --orix-landing-card-bg: rgba(17, 32, 49, 0.72);
+  --orix-landing-card-border: rgba(52, 91, 99, 0.38);
+  --orix-landing-card-hover-border: rgba(212, 236, 221, 0.5);
+  --orix-landing-card-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
+  --orix-landing-card-hover-shadow: 0 8px 32px rgba(17, 32, 49, 0.6), 0 0 24px rgba(52, 91, 99, 0.3);
+  --orix-landing-badge-bg: rgba(21, 45, 53, 0.8);
+  --orix-landing-badge-border: rgba(52, 91, 99, 0.55);
+  --orix-landing-badge-text: #D4ECDD;
+  --orix-landing-btn-primary-bg: linear-gradient(135deg, #345B63 0%, #20616b 60%, #152D35 100%);
+  --orix-landing-btn-primary-text: #F8FFFE;
+  --orix-landing-btn-primary-border: rgba(212, 236, 221, 0.45);
+  --orix-landing-btn-primary-shadow: 0 0 20px rgba(52, 91, 99, 0.5);
+  --orix-landing-btn-secondary-bg: rgba(21, 45, 53, 0.5);
+  --orix-landing-btn-secondary-text: #D4ECDD;
+  --orix-landing-btn-secondary-border: rgba(52, 91, 99, 0.4);
+  --orix-landing-nav-bg: rgba(7, 14, 23, 0.85);
+  --orix-landing-nav-border: rgba(52, 91, 99, 0.3);
+  --orix-landing-subsurface: #0B1420;
+  --orix-landing-footer-bg: #050a11;
+  --orix-landing-footer-border: rgba(52, 91, 99, 0.3);
+  --orix-landing-spotlight-top: radial-gradient(ellipse 70% 60% at 50% -10%, rgba(52, 91, 99, 0.45) 0%, rgba(212, 236, 221, 0.14) 35%, transparent 70%);
+  --orix-landing-spotlight-section: radial-gradient(ellipse 65% 55% at 50% 0%, rgba(52, 91, 99, 0.38) 0%, rgba(212, 236, 221, 0.10) 40%, transparent 70%);
+  --orix-landing-spotlight-beacon: radial-gradient(circle, rgba(52, 91, 99, 0.55) 0%, rgba(212, 236, 221, 0.22) 30%, transparent 70%);
+  --orix-landing-heading-gradient: linear-gradient(135deg, #F8FFFE 0%, #D4ECDD 50%, #7DB7B0 100%);
+}
+
+/* ==========================================================================
+   S1-UI-06: Static Atmospheric Teal/Jade Gradient Canvas (Landing Page Only)
+   ========================================================================== */
+.orix-dotted-canvas {
+  position: relative;
+  background-color: var(--orix-landing-bg-top);
+  background-image:
+    /* Layer 1: Technical precision dots (topmost layer) */
+    radial-gradient(
+      circle,
+      var(--orix-dot-color) var(--orix-dot-size),
+      transparent calc(var(--orix-dot-size) + 0.5px)
+    ),
+    /* Layer 2: Core luminous Jade horizon glow (anchored at bottom center) */
+    radial-gradient(
+      ellipse 85% 50% at 50% 100%,
+      var(--orix-landing-glow-core) 0%,
+      var(--orix-landing-glow-mid) 35%,
+      var(--orix-landing-glow-ambient) 65%,
+      transparent 85%
+    ),
+    /* Layer 3: Wide ambient diffuse Teal/Jade horizon spread */
+    radial-gradient(
+      ellipse 130% 65% at 50% 115%,
+      var(--orix-landing-glow-ambient) 0%,
+      transparent 75%
+    ),
+    /* Layer 4: Vertical linear atmospheric transition */
+    linear-gradient(
+      180deg,
+      var(--orix-landing-bg-top) 0%,
+      var(--orix-landing-bg-top) 25%,
+      var(--orix-landing-bg-mid) 55%,
+      var(--orix-landing-bg-bottom) 100%
+    );
+  background-size:
+    var(--orix-dot-space) var(--orix-dot-space),
+    100% 100%,
+    100% 100%,
+    100% 100%;
+  background-position:
+    center center,
+    center bottom,
+    center bottom,
+    center center;
+  background-repeat:
+    repeat,
+    no-repeat,
+    no-repeat,
+    no-repeat;
+}
+
+/* Card hover animation */
+.orix-card-hover {
+  transition: transform 0.18s cubic-bezier(0.4, 0, 0.2, 1),
+              box-shadow 0.18s cubic-bezier(0.4, 0, 0.2, 1),
+              border-color 0.18s cubic-bezier(0.4, 0, 0.2, 1),
+              background-color 0.18s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.orix-card-hover:hover {
+  transform: translateY(-1.5px);
+  box-shadow: var(--orix-shadow-card);
+  border-color: var(--orix-rich-teal);
+}
+
+/* Compact box-style quick-action option states (UI-07) */
+.orix-option-compact {
+  transition: background-color 0.15s cubic-bezier(0.4, 0, 0.2, 1),
+              border-color 0.15s cubic-bezier(0.4, 0, 0.2, 1),
+              color 0.15s cubic-bezier(0.4, 0, 0.2, 1),
+              box-shadow 0.15s cubic-bezier(0.4, 0, 0.2, 1),
+              transform 0.1s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.orix-option-compact:hover {
+  border-color: var(--orix-rich-teal);
+  background-color: #f2f8f7;
+  box-shadow: 0 2px 6px rgba(17, 32, 49, 0.06);
+}
+
+.orix-option-compact:active {
+  transform: scale(0.98);
+}
+
+.orix-option-compact.is-active {
+  border-color: var(--orix-rich-teal);
+  background-color: rgba(212, 236, 221, 0.65);
+  color: var(--orix-deep-azure);
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(52, 91, 99, 0.14);
+}
+
+/* Premium Gradient CTA */
+.orix-btn-primary {
+  background: linear-gradient(135deg, #112031 0%, #152D35 45%, #345B63 100%);
+  color: #ffffff;
+  transition: all 0.18s cubic-bezier(0.4, 0, 0.2, 1);
+  box-shadow: 0 2px 6px rgba(17, 32, 49, 0.2);
+}
+
+.orix-btn-primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #152D35 0%, #1e3e47 50%, #3e6a73 100%);
+  box-shadow: 0 4px 12px rgba(17, 32, 49, 0.3);
+  transform: translateY(-0.5px);
+}
+
+.orix-btn-primary:active:not(:disabled) {
+  transform: translateY(0.5px);
+  box-shadow: 0 1px 4px rgba(17, 32, 49, 0.2);
+}
+
+[data-theme='dark'] .orix-btn-primary {
+  background: linear-gradient(135deg, #1B303B 0%, #213c4a 50%, #345B63 100%);
+  border: 1px solid rgba(125, 183, 176, 0.3);
+  color: #F8FFFE;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+
+[data-theme='dark'] .orix-btn-primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #244150 0%, #2a4e5f 50%, #3d6a74 100%);
+  border-color: #7DB7B0;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+}
+
+[data-theme='dark'] .orix-option-compact {
+  background-color: rgba(21, 45, 53, 0.92);
+  border-color: #2B414B;
+  color: #E6F1F0;
+}
+
+[data-theme='dark'] .orix-option-compact:hover {
+  background-color: #1B303B;
+  border-color: #7DB7B0;
+  color: #F8FFFE;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+
+[data-theme='dark'] .orix-option-compact.is-active {
+  background-color: #1B303B;
+  border-color: #7DB7B0;
+  color: #D4ECDD;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
+}
+
+/* Sidebar button reset */
+aside button:not(.orix-btn-primary):not([class*='bg-gradient']) {
+  background-color: transparent;
+  border-width: 0;
+  box-shadow: none;
+}
+
+/* Smooth transitions */
+.orix-transition-fast {
+  transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Scrollbars */
+.orix-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.orix-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.orix-scrollbar::-webkit-scrollbar-thumb {
+  background: var(--orix-border);
+  border-radius: 9999px;
+}
+.orix-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: var(--orix-rich-teal);
+}
+
+/* ==========================================================================
+   ORIX Studio — High-Fidelity Landing Page Styles (CodeGent Layout in Deep Azure)
+   ========================================================================== */
+
+.orix-landing-canvas {
+  background-color: var(--orix-landing-page-bg);
+  color: var(--orix-landing-text-primary);
+  position: relative;
+  overflow-x: hidden;
+  font-family: inherit;
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+
+/* Downward atmospheric spotlights in ORIX Rich Teal / Pale Jade */
+.orix-spotlight-top {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 100%;
+  max-width: 1200px;
+  height: 650px;
+  background: var(--orix-landing-spotlight-top);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.orix-spotlight-section {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 90%;
+  max-width: 1100px;
+  height: 500px;
+  background: var(--orix-landing-spotlight-section);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.orix-spotlight-beacon {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 600px;
+  height: 400px;
+  background: var(--orix-landing-spotlight-beacon);
+  filter: blur(40px);
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* Landing Glass Cards */
+.orix-landing-card {
+  background: var(--orix-landing-card-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--orix-landing-card-border);
+  border-radius: 16px;
+  box-shadow: var(--orix-landing-card-shadow);
+  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  position: relative;
+  overflow: hidden;
+}
+
+.orix-landing-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent 0%, rgba(212, 236, 221, 0.35) 50%, transparent 100%);
+  opacity: 0.8;
+}
+
+.orix-landing-card:hover {
+  border-color: var(--orix-landing-card-hover-border);
+  box-shadow: var(--orix-landing-card-hover-shadow);
+  transform: translateY(-2px);
+}
+
+/* Eyebrow Pill Badge */
+.orix-landing-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  border-radius: 9999px;
+  background: var(--orix-landing-badge-bg);
+  border: 1px solid var(--orix-landing-badge-border);
+  box-shadow: 0 0 16px rgba(52, 91, 99, 0.15);
+  color: var(--orix-landing-badge-text);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* Primary Landing CTA Button (Teal / Jade Glow) */
+.orix-landing-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 24px;
+  border-radius: 9999px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  background: var(--orix-landing-btn-primary-bg);
+  color: var(--orix-landing-btn-primary-text);
+  border: 1px solid var(--orix-landing-btn-primary-border);
+  box-shadow: var(--orix-landing-btn-primary-shadow);
+  transition: all 0.2s ease;
+  cursor: pointer;
+}
+
+.orix-landing-btn-primary:hover {
+  filter: brightness(1.1);
+  box-shadow: 0 0 28px rgba(82, 160, 168, 0.6), 0 4px 12px rgba(0, 0, 0, 0.3);
+  transform: translateY(-1px);
+}
+
+/* Secondary Glass Button */
+.orix-landing-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 24px;
+  border-radius: 9999px;
+  font-size: 0.875rem;
+  font-weight: 500;
+  background: var(--orix-landing-btn-secondary-bg);
+  color: var(--orix-landing-btn-secondary-text);
+  border: 1px solid var(--orix-landing-btn-secondary-border);
+  backdrop-filter: blur(8px);
+  transition: all 0.2s ease;
+  cursor: pointer;
+}
+
+.orix-landing-btn-secondary:hover {
+  border-color: var(--orix-landing-card-hover-border);
+  transform: translateY(-1px);
+}
+
+/* Code Editor Mockup Frame */
+.orix-code-window {
+  background: #0B1420;
+  border: 1px solid rgba(52, 91, 99, 0.45);
+  border-radius: 12px;
+  box-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.7), 0 0 40px rgba(52, 91, 99, 0.25);
+  overflow: hidden;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+[data-theme='light'] .orix-code-window {
+  background: #0d1825;
+  border: 1px solid rgba(52, 91, 99, 0.3);
+  box-shadow: 0 20px 50px -10px rgba(17, 32, 49, 0.25), 0 0 30px rgba(52, 91, 99, 0.12);
+}
+
+/* Landing Heading Gradient Class */
+.orix-landing-heading-gradient {
+  background-image: var(--orix-landing-heading-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+

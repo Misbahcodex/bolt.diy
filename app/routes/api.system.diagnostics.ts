@@ -1,4 +1,5 @@
-import type { LoaderFunction, LoaderFunctionArgs } from 'react-router';
+import type { LoaderFunctionArgs } from 'react-router';
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 
 /**
  * Diagnostic API for troubleshooting connection issues
@@ -11,7 +12,7 @@ interface AppContext {
   };
 }
 
-export const loader: LoaderFunction = async ({ request, context }: LoaderFunctionArgs & { context: AppContext }) => {
+async function diagnosticsLoader({ request, context }: LoaderFunctionArgs & { context?: AppContext }) {
   // Get environment variables
   const envVars = {
     hasGithubToken: Boolean(process.env.GITHUB_ACCESS_TOKEN || context.env?.GITHUB_ACCESS_TOKEN),
@@ -137,7 +138,12 @@ export const loader: LoaderFunction = async ({ request, context }: LoaderFunctio
       technicalDetails,
     },
     {
-      headers: corsStatus.headers,
+      headers: { 'Cache-Control': 'no-store' },
     },
   );
-};
+}
+
+export const loader = withAuthenticatedApi(diagnosticsLoader, {
+  allowedMethods: ['GET'],
+  rateLimit: false,
+});

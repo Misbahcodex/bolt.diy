@@ -19,14 +19,17 @@ function ChatSession() {
 it('preserves the mounted chat when a new chat receives its persisted route', async () => {
   const chatLayout = routes.find((route) => route.file === 'routes/_index.tsx');
 
-  const router = createMemoryRouter([
-    {
-      element: <ChatSession />,
-      children: chatLayout?.children?.map((route) =>
-        route.index ? { index: true, element: null } : { path: route.path, element: null },
-      ),
-    },
-  ]);
+  const router = createMemoryRouter(
+    [
+      {
+        element: <ChatSession />,
+        children: chatLayout?.children?.map((route) =>
+          'index' in route && route.index ? { index: true, element: null } : { path: route.path, element: null },
+        ),
+      },
+    ],
+    { initialEntries: ['/studio'] },
+  );
 
   render(<RouterProvider router={router} />);
   fireEvent.change(screen.getByLabelText('Draft message'), { target: { value: 'Build my app' } });

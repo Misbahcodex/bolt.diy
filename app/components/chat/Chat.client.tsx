@@ -6,9 +6,11 @@ import Cookies from 'js-cookie';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { toast } from 'react-toastify';
+import { BRANDING } from '~/config/branding';
 import { BaseChat } from './BaseChat';
-import { shouldContinueAfterToolResults } from './toolActivity';
+import { pruneFailedTrailingMessage, shouldContinueAfterToolResults } from './toolActivity';
 import type { ElementInfo } from '~/components/workbench/Inspector';
+import { isManagedAiUiEnabled, ORIX_MANAGED_PROVIDER_LABEL } from '~/lib/ai/managed-mode';
 import { API_KEYS_UPDATED_EVENT, type ApiKeysUpdatedDetail } from '~/lib/api/apiKeys';
 import { removeSecureCookie, setSecureCookie } from '~/lib/api/secure-cookies';
 import { isServerAgentTool } from '~/lib/common/agentLoop';
@@ -34,6 +36,7 @@ import type { PluginManifest } from '~/lib/plugins/schema';
 import { pluginManifestSchema } from '~/lib/plugins/schema';
 import { callProjectMcpTool, PROJECT_TOOL_NAMES, startRestoredProject } from '~/lib/runtime/projectMcp';
 import { chatStore } from '~/lib/stores/chat';
+import { applyLiveUsageUpdate, fetchCreditsSummary, openUpgradeModal } from '~/lib/stores/credits';
 import { logStore } from '~/lib/stores/logs';
 import { useMCPStore } from '~/lib/stores/mcp';
 import { usePluginStore } from '~/lib/stores/plugins';
@@ -192,11 +195,17 @@ export const ChatImpl = memo(
     const smokeTestMode =
       import.meta.env.DEV && new URLSearchParams(window.location.search).get('smokeTest') === 'true';
 
+    const managedUi = isManagedAiUiEnabled();
+
     const [llmErrorAlert, setLlmErrorAlert] = useState<LlmErrorAlertType | undefined>(undefined);
 
     const [model, setModel] = useState(() => {
       if (smokeTestMode) {
         return 'model-test';
+      }
+
+      if (managedUi) {
+        return 'orix-default';
       }
 
       const savedModel = Cookies.get('selectedModel');
@@ -206,6 +215,10 @@ export const ChatImpl = memo(
     const [provider, setProvider] = useState(() => {
       if (smokeTestMode) {
         return SMOKE_TEST_PROVIDER;
+      }
+
+      if (managedUi) {
+        return { name: ORIX_MANAGED_PROVIDER_LABEL, staticModels: [] } as ProviderInfo;
       }
 
       const savedProvider = Cookies.get('selectedProvider');
@@ -262,7 +275,7 @@ export const ChatImpl = memo(
     );
 
     const requestSettings = {
-      apiKeys,
+      ...(managedUi ? {} : { apiKeys }),
       promptId,
       contextOptimization: contextOptimizationEnabled,
       chatMode,
@@ -322,6 +335,14 @@ export const ChatImpl = memo(
        * instead, and ProgressCompilation renders whatever this holds.
        */
       onData: (part) => {
+        if (part.type === 'data-usage') {
+          const usageData = part.data as { remainingBalance?: number; creditsCharged?: number } | undefined;
+          if (usageData) {
+            applyLiveUsageUpdate(usageData);
+          }
+          return;
+        }
+
         const data = part.data as Partial<ProgressAnnotation> | undefined;
 
         if (data?.type === 'progress' && typeof data.label === 'string') {
@@ -670,7 +691,7 @@ export const ChatImpl = memo(
         void sendChatMessage(
           createMessage({
             role: 'user',
-            text: `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${prompt}`,
+            text: managedUi ? prompt : `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${prompt}`,
           }) as any,
         );
       }
@@ -741,7 +762,7 @@ export const ChatImpl = memo(
           .catch((error) => {
             if (workbenchStore.projectGeneration.get() === generation && chatId.get() === activeChatId) {
               logStore.logError('Failed to start the restored project', error);
-              toast.error('Could not start the restored project. See Bolt Terminal for details.');
+              toast.error(`Could not start the restored project. See ${BRANDING.terminalName} for details.`);
             }
           });
       }
@@ -868,7 +889,16 @@ export const ChatImpl = memo(
         let errorType: LlmErrorAlertType['errorType'] = 'unknown';
         let title = 'Request Failed';
 
-        if (errorInfo.statusCode === 401 || errorInfo.message.toLowerCase().includes('api key')) {
+        if (errorInfo.statusCode === 402) {
+          errorType = 'insufficient_credits';
+          title = 'Insufficient Credits';
+          void fetchCreditsSummary();
+          openUpgradeModal('insufficient_credits');
+        } else if (errorInfo.statusCode === 403 && /tier 3/i.test(errorInfo.message)) {
+          errorType = 'quota';
+          title = 'Upgrade Required';
+          openUpgradeModal('tier_3_locked');
+        } else if (errorInfo.statusCode === 401 || errorInfo.message.toLowerCase().includes('api key')) {
           errorType = 'authentication';
           title = 'Authentication Error';
         } else if (errorInfo.statusCode === 429 || errorInfo.message.toLowerCase().includes('rate limit')) {
@@ -927,10 +957,19 @@ export const ChatImpl = memo(
         return;
       }
 
-      await Promise.all([
-        animate('#examples', { opacity: 0, display: 'none' }, { duration: 0.1 }),
-        animate('#intro', { opacity: 0, flex: 1 }, { duration: 0.2, ease: cubicEasingFn }),
-      ]);
+      try {
+        const hasExamples = typeof document !== 'undefined' && document.querySelector('#examples');
+        const hasIntro = typeof document !== 'undefined' && document.querySelector('#intro');
+
+        if (hasExamples || hasIntro) {
+          await Promise.all([
+            hasExamples ? animate('#examples', { opacity: 0, display: 'none' }, { duration: 0.1 }) : Promise.resolve(),
+            hasIntro ? animate('#intro', { opacity: 0, flex: 1 }, { duration: 0.2, ease: cubicEasingFn }) : Promise.resolve(),
+          ]);
+        }
+      } catch (err) {
+        logger.warn('Animation transition skipped:', err);
+      }
 
       chatStore.setKey('started', true);
 
@@ -1059,11 +1098,15 @@ export const ChatImpl = memo(
 
             if (temResp) {
               const { assistantMessage, userMessage } = temResp;
-              const userMessageText = `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${finalMessageContent}`;
+              const userMessageText = managedUi
+                ? finalMessageContent
+                : `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${finalMessageContent}`;
 
               pendingTemplateContinuationRef.current = createMessage({
                 role: 'user',
-                text: `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${userMessage}\n\nOriginal request:\n${finalMessageContent}`,
+                text: managedUi
+                  ? `${userMessage}\n\nOriginal request:\n${finalMessageContent}`
+                  : `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${userMessage}\n\nOriginal request:\n${finalMessageContent}`,
                 flags: ['hidden', STARTER_BUILD_FLAG],
               }) as unknown as UIMessage;
 
@@ -1098,7 +1141,9 @@ export const ChatImpl = memo(
         }
 
         // If autoSelectTemplate is disabled or template selection failed, proceed with normal message
-        const userMessageText = `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${finalMessageContent}`;
+        const userMessageText = managedUi
+          ? finalMessageContent
+          : `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${finalMessageContent}`;
         const fileParts = await filesToFileParts(uploadedFiles);
 
         void sendChatMessage({
@@ -1123,7 +1168,7 @@ export const ChatImpl = memo(
       }
 
       if (error != null) {
-        setMessages(messages.slice(0, -1));
+        setMessages(pruneFailedTrailingMessage(messages));
       }
 
       const modifiedFiles = workbenchStore.getModifiedFiles();
@@ -1132,13 +1177,17 @@ export const ChatImpl = memo(
 
       if (modifiedFiles !== undefined) {
         const userUpdateArtifact = filesToArtifacts(modifiedFiles, `${Date.now()}`);
-        const messageText = `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${userUpdateArtifact}${finalMessageContent}`;
+        const messageText = managedUi
+          ? `${userUpdateArtifact}${finalMessageContent}`
+          : `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${userUpdateArtifact}${finalMessageContent}`;
 
         void sendChatMessage((await buildUserMessage(messageText)) as any);
 
         workbenchStore.resetAllFileModifications();
       } else {
-        const messageText = `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${finalMessageContent}`;
+        const messageText = managedUi
+          ? finalMessageContent
+          : `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${finalMessageContent}`;
 
         void sendChatMessage((await buildUserMessage(messageText)) as any);
       }
@@ -1191,6 +1240,11 @@ export const ChatImpl = memo(
     );
 
     useEffect(() => {
+      if (managedUi) {
+        setApiKeys({});
+        return undefined;
+      }
+
       const storedApiKeys = Cookies.get('apiKeys');
 
       if (storedApiKeys) {
@@ -1243,7 +1297,7 @@ export const ChatImpl = memo(
         setModel={handleModelChange}
         provider={provider}
         setProvider={handleProviderChange}
-        providerList={smokeTestMode ? [SMOKE_TEST_PROVIDER] : activeProviders}
+        providerList={managedUi ? [] : smokeTestMode ? [SMOKE_TEST_PROVIDER] : activeProviders}
         handleInputChange={(e) => {
           onTextareaChange(e);
           debouncedCachePrompt(e);

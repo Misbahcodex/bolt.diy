@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { ActionFunctionArgs } from 'react-router';
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import type { NetlifySiteInfo } from '~/types/netlify';
 
 interface DeployRequestBody {
@@ -25,7 +26,7 @@ async function readNetlifyError(response: Response) {
   }
 }
 
-export async function action({ request }: ActionFunctionArgs) {
+async function netlifyDeployAction({ request }: ActionFunctionArgs) {
   try {
     const { siteId, files, token, chatId } = (await request.json()) as DeployRequestBody & { token: string };
 
@@ -38,7 +39,7 @@ export async function action({ request }: ActionFunctionArgs) {
 
     // If no siteId provided, create a new site
     if (!targetSiteId) {
-      const siteName = `bolt-diy-${chatId}-${Date.now()}`;
+      const siteName = `orix-${chatId}-${Date.now()}`;
 
       const createSiteResponse = await fetch('https://api.netlify.com/api/v1/sites', {
         method: 'POST',
@@ -92,7 +93,7 @@ export async function action({ request }: ActionFunctionArgs) {
 
       // If no siteId provided or site doesn't exist, create a new site
       if (!targetSiteId) {
-        const siteName = `bolt-diy-${chatId}-${Date.now()}`;
+        const siteName = `orix-${chatId}-${Date.now()}`;
 
         const createSiteResponse = await fetch('https://api.netlify.com/api/v1/sites', {
           method: 'POST',
@@ -274,3 +275,8 @@ export async function action({ request }: ActionFunctionArgs) {
     return Response.json({ error: 'Deployment failed' }, { status: 500 });
   }
 }
+
+export const action = withAuthenticatedApi(netlifyDeployAction, {
+  allowedMethods: ['POST'],
+  rateLimit: false,
+});

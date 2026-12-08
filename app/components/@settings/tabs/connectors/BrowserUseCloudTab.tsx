@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'react-toastify';
+import { BRANDING } from '~/config/branding';
 import { Button } from '~/components/ui/Button';
 import { Switch } from '~/components/ui/Switch';
 import { useMCPStore } from '~/lib/stores/mcp';
@@ -119,7 +120,7 @@ export default function BrowserUseCloudTab() {
         <div>
           <h2 className="text-lg font-medium text-bolt-elements-textPrimary">Browser Use Cloud</h2>
           <p className="mt-1 text-sm text-bolt-elements-textSecondary">
-            Give Bolt hosted browser tools for visiting websites, interacting with pages, and reporting results.
+            Give {BRANDING.shortName} hosted browser tools for visiting websites, interacting with pages, and reporting results.
           </p>
         </div>
       </div>
@@ -164,7 +165,7 @@ export default function BrowserUseCloudTab() {
             >
               Browser Use settings
             </a>
-            . The key is saved in Bolt’s MCP settings in this browser.
+            . The key is saved in {BRANDING.shortName}’s MCP settings in this browser.
           </p>
         </div>
 
@@ -213,7 +214,7 @@ export default function BrowserUseCloudTab() {
           <div className="mb-4">
             <h3 className="text-sm font-semibold text-bolt-elements-textPrimary">Action permissions</h3>
             <p className="mt-1 text-xs text-bolt-elements-textSecondary">
-              Choose which Browser Use actions Bolt can access. Enabled actions still ask before each run.
+              Choose which Browser Use actions {BRANDING.shortName} can access. Enabled actions still ask before each run.
             </p>
           </div>
           <div className="space-y-2">
@@ -246,7 +247,7 @@ export default function BrowserUseCloudTab() {
       <div className="rounded-xl border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 p-5">
         <h3 className="mb-2 text-sm font-semibold text-bolt-elements-textPrimary">Using the connector</h3>
         <p className="text-sm text-bolt-elements-textSecondary">
-          Once connected, Browser Use tools appear with your other MCP tools in chat. Ask Bolt to use Browser Use Cloud
+          Once connected, Browser Use tools appear with your other MCP tools in chat. Ask {BRANDING.shortName} to use Browser Use Cloud
           for a task; starting a hosted browser run may incur usage charges with Browser Use.
         </p>
       </div>

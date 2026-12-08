@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { isManagedAiUiEnabled } from '~/lib/ai/managed-mode';
 import type { ProviderInfo } from '~/types/model';
 import { createScopedLogger } from '~/utils/logger';
 
@@ -16,25 +17,29 @@ export function usePromptEnhancer() {
   const enhancePrompt = async (
     input: string,
     setInput: (value: string) => void,
-    model: string,
-    provider: ProviderInfo,
+    model?: string,
+    provider?: ProviderInfo,
     apiKeys?: Record<string, string>,
   ) => {
     setEnhancingPrompt(true);
     setPromptEnhanced(false);
 
-    const requestBody: any = {
-      message: input,
-      model,
-      provider,
-    };
-
-    if (apiKeys) {
-      requestBody.apiKeys = apiKeys;
-    }
+    const requestBody: Record<string, unknown> = isManagedAiUiEnabled()
+      ? {
+          message: input,
+        }
+      : {
+          message: input,
+          model,
+          provider,
+          ...(apiKeys ? { apiKeys } : {}),
+        };
 
     const response = await fetch('/api/enhancer', {
       method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
       body: JSON.stringify(requestBody),
     });
 

@@ -1,5 +1,6 @@
-import type { LoaderFunction } from 'react-router';
-
+import type { LoaderFunctionArgs } from 'react-router';
+import { isManagedAiMode } from '~/lib/.server/ai-gateway';
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import { LLMManager } from '~/lib/modules/llm/manager';
 import { LOCAL_PROVIDERS } from '~/lib/stores/settings';
 
@@ -13,7 +14,16 @@ interface ConfiguredProvider {
  * API endpoint that detects which providers are configured via environment variables
  * This helps auto-enable providers that have been set up by the user
  */
-export const loader: LoaderFunction = async ({ context }) => {
+async function configuredProvidersLoader({ context }: LoaderFunctionArgs) {
+  const cloudflareEnv = (context as unknown as { cloudflare?: { env?: Record<string, string> } })?.cloudflare?.env;
+
+  if (isManagedAiMode(cloudflareEnv)) {
+    return Response.json({
+      managed: true,
+      providers: [],
+    });
+  }
+
   try {
     const llmManager = LLMManager.getInstance(context?.cloudflare?.env as any);
     const configuredProviders: ConfiguredProvider[] = [];
@@ -105,4 +115,9 @@ export const loader: LoaderFunction = async ({ context }) => {
       })),
     });
   }
-};
+}
+
+export const loader = withAuthenticatedApi(configuredProvidersLoader, {
+  allowedMethods: ['GET'],
+  rateLimit: false,
+});

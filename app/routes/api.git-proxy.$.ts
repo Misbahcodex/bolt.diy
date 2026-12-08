@@ -1,4 +1,6 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
+import { validatePublicHttpUrl } from '~/lib/services/webTools.server';
 
 // Allowed headers to forward to the target server
 const ALLOW_HEADERS = [
@@ -41,14 +43,24 @@ const EXPOSE_HEADERS = [
   'x-redirected-url',
 ];
 
-// Handle all HTTP methods
-export async function action({ request, params }: ActionFunctionArgs) {
-  return handleProxyRequest(request, params['*']);
-}
+// Handle authenticated GET/POST HTTP methods
+export const action = withAuthenticatedApi(
+  async ({ request, params }: ActionFunctionArgs) => handleProxyRequest(request, params['*']),
+  {
+    allowedMethods: ['POST'],
+    authSource: 'cookie',
+    rateLimit: false,
+  },
+);
 
-export async function loader({ request, params }: LoaderFunctionArgs) {
-  return handleProxyRequest(request, params['*']);
-}
+export const loader = withAuthenticatedApi(
+  async ({ request, params }: LoaderFunctionArgs) => handleProxyRequest(request, params['*']),
+  {
+    allowedMethods: ['GET'],
+    authSource: 'cookie',
+    rateLimit: false,
+  },
+);
 
 async function handleProxyRequest(request: Request, path: string | undefined) {
   try {
@@ -80,9 +92,25 @@ async function handleProxyRequest(request: Request, path: string | undefined) {
     const domain = parts[1];
     const remainingPath = parts[2] || '';
 
-    // Reconstruct the target URL with query parameters
+    // Reconstruct the target URL with query parameters and reject non-public / SSRF targets
     const url = new URL(request.url);
-    const targetURL = `https://${domain}/${remainingPath}${url.search}`;
+    const candidateURL = `https://${domain}/${remainingPath}${url.search}`;
+    let parsedTargetURL: URL;
+
+    try {
+      parsedTargetURL = validatePublicHttpUrl(candidateURL);
+
+      if (parsedTargetURL.protocol !== 'https:') {
+        throw new Error('Only HTTPS git remotes are allowed');
+      }
+    } catch (error) {
+      return Response.json(
+        { error: error instanceof Error ? error.message : 'Disallowed proxy target URL' },
+        { status: 400 },
+      );
+    }
+
+    const targetURL = parsedTargetURL.toString();
 
     console.log('Target URL:', targetURL);
 

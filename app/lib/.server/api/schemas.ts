@@ -160,6 +160,8 @@ export const chatRequestSchema = z
     supabase: supabaseSchema.optional(),
     maxLLMSteps: z.number().int().min(1).max(REQUEST_LIMITS.MAX_LLM_STEPS).optional(),
     webSearchEnabled: z.boolean().optional(),
+    requestedTier: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
+    deepReasoning: z.boolean().optional(),
     connectorEnabled: z
       .object({
         github: z.boolean().optional(),
@@ -185,27 +187,31 @@ export const chatRequestSchema = z
       .max(20)
       .optional(),
   })
-  .transform(({ apiKeys: _discarded, ...rest }) => rest);
+  .transform(({ apiKeys: _discarded, userId: _ignoredUserId, model: _ignoredModel, provider: _ignoredProvider, ...rest }) => rest);
 
 export type ChatRequest = z.infer<typeof chatRequestSchema>;
 
 /** Body of POST /api/llmcall, in both its streaming and non-streaming modes. */
-export const llmCallRequestSchema = z.looseObject({
-  system: z.string().max(REQUEST_LIMITS.MAX_TEXT_PART_CHARS).optional(),
-  message: z.string().max(REQUEST_LIMITS.MAX_TEXT_PART_CHARS),
-  model: z.string().min(1).max(256),
-  provider: providerSchema,
-  streamOutput: z.boolean().optional(),
-});
+export const llmCallRequestSchema = z
+  .looseObject({
+    system: z.string().max(REQUEST_LIMITS.MAX_TEXT_PART_CHARS).optional(),
+    message: z.string().max(REQUEST_LIMITS.MAX_TEXT_PART_CHARS),
+    model: z.string().min(1).max(256).optional(),
+    provider: providerSchema.optional(),
+    streamOutput: z.boolean().optional(),
+  })
+  .transform(({ apiKeys: _discarded, userId: _ignoredUserId, ...rest }) => rest);
 
 export type LlmCallRequest = z.infer<typeof llmCallRequestSchema>;
 
 /** Body of POST /api/enhancer. */
-export const enhancerRequestSchema = z.looseObject({
-  message: z.string().min(1).max(REQUEST_LIMITS.MAX_TEXT_PART_CHARS),
-  model: z.string().min(1).max(256),
-  provider: providerSchema,
-});
+export const enhancerRequestSchema = z
+  .looseObject({
+    message: z.string().min(1).max(REQUEST_LIMITS.MAX_TEXT_PART_CHARS),
+    model: z.string().min(1).max(256).optional(),
+    provider: providerSchema.optional(),
+  })
+  .transform(({ apiKeys: _discarded, userId: _ignoredUserId, ...rest }) => rest);
 
 export type EnhancerRequest = z.infer<typeof enhancerRequestSchema>;
 

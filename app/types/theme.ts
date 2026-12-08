@@ -36,7 +36,7 @@ export const THEMES = [
   { id: 'dark-one-dark-pro', name: 'One Dark Pro', mode: 'dark', colors: ['#21252b', '#282c34', '#61afef'] },
 ] as const;
 
-export type Theme = (typeof THEMES)[number]['id'] | 'dark';
+export type Theme = (typeof THEMES)[number]['id'] | 'dark' | 'system';
 export type ThemeMode = 'light' | 'dark';
 
 export function getThemeMode(theme: Theme | string): ThemeMode {

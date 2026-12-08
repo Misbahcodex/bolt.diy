@@ -4,6 +4,7 @@ import type { UIMessage } from 'ai';
 import React, { lazy, Suspense, type RefCallback, useEffect, useState } from 'react';
 import { ClientOnly } from 'remix-utils/client-only';
 import { getApiKeysFromCookies } from './APIKeyManager';
+import { isManagedAiUiEnabled } from '~/lib/ai/managed-mode';
 import styles from './BaseChat.module.scss';
 import ChatAlert from './ChatAlert';
 import { ChatBox } from './ChatBox';
@@ -13,11 +14,15 @@ import { Messages, type DisplayMessage } from './Messages.client';
 import ProgressCompilation from './ProgressCompilation';
 import StarterTemplates from './StarterTemplates';
 import { ToolApprovalTray } from './ToolApprovalTray';
+import { UpgradeModal } from './UpgradeModal';
 import { ExamplePrompts } from '~/components/chat/ExamplePrompts';
 import { ImportFolderButton } from '~/components/chat/ImportFolderButton';
 import { ImportZipButton } from '~/components/chat/ImportZipButton';
 import DeployChatAlert from '~/components/deploy/DeployAlert';
 import { Menu } from '~/components/sidebar/Menu.client';
+import { OrixSidebar, type OrixNavSection } from '~/components/sidebar/OrixSidebar';
+import { OrixHeader } from '~/components/header/OrixHeader';
+import { OrixEmptyState } from '~/components/chat/OrixEmptyState';
 import type { ElementInfo } from '~/components/workbench/Inspector';
 import { WorkbenchReopenButton } from '~/components/workbench/WorkbenchReopenButton';
 import { API_KEYS_UPDATED_EVENT, type ApiKeysUpdatedDetail } from '~/lib/api/apiKeys';
@@ -138,10 +143,11 @@ export const BaseChat = React.forwardRef<HTMLDivElement, BaseChatProps>(
     },
     ref,
   ) => {
+    const managedUi = isManagedAiUiEnabled();
     const TEXTAREA_MAX_HEIGHT = chatStarted ? 400 : 200;
-    const [apiKeys, setApiKeys] = useState<Record<string, string>>(getApiKeysFromCookies());
+    const [apiKeys, setApiKeys] = useState<Record<string, string>>(() => (managedUi ? {} : getApiKeysFromCookies()));
     const [modelList, setModelList] = useState<ModelInfo[]>([]);
-    const [isModelSettingsCollapsed, setIsModelSettingsCollapsed] = useState(false);
+    const [isModelSettingsCollapsed, setIsModelSettingsCollapsed] = useState(managedUi);
     const [isListening, setIsListening] = useState(false);
     const [recognition, setRecognition] = useState<SpeechRecognition | null>(null);
     const [transcript, setTranscript] = useState('');
@@ -150,6 +156,9 @@ export const BaseChat = React.forwardRef<HTMLDivElement, BaseChatProps>(
     const expoUrl = useStore(expoUrlAtom);
     const showWorkbench = useStore(workbenchStore.showWorkbench);
     const [qrModalOpen, setQrModalOpen] = useState(false);
+    const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+    const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+    const [activeSection, setActiveSection] = useState<OrixNavSection>('assistant');
 
     useEffect(() => {
       if (expoUrl) {
@@ -199,6 +208,14 @@ export const BaseChat = React.forwardRef<HTMLDivElement, BaseChatProps>(
 
     useEffect(() => {
       if (typeof window !== 'undefined') {
+        if (managedUi) {
+          setApiKeys({});
+          setModelList([]);
+          setIsModelLoading(undefined);
+
+          return;
+        }
+
         let parsedApiKeys: Record<string, string> | undefined = {};
 
         try {
@@ -236,6 +253,10 @@ export const BaseChat = React.forwardRef<HTMLDivElement, BaseChatProps>(
     }, [providerList]);
 
     const onApiKeysChange = async (providerName: string, apiKey: string) => {
+      if (managedUi) {
+        return;
+      }
+
       const newApiKeys = { ...apiKeys, [providerName]: apiKey };
       setApiKeys(newApiKeys);
       setSecureCookie('apiKeys', JSON.stringify(newApiKeys));
@@ -261,6 +282,10 @@ export const BaseChat = React.forwardRef<HTMLDivElement, BaseChatProps>(
     };
 
     useEffect(() => {
+      if (managedUi) {
+        return undefined;
+      }
+
       const handleApiKeysUpdated = (event: Event) => {
         const { apiKeys, providerName } = (event as CustomEvent<ApiKeysUpdatedDetail>).detail;
         setApiKeys(apiKeys);
@@ -376,186 +401,207 @@ export const BaseChat = React.forwardRef<HTMLDivElement, BaseChatProps>(
     const baseChat = (
       <div
         ref={ref}
-        className={classNames(styles.BaseChat, 'relative flex h-full w-full overflow-hidden')}
+        className="relative flex h-full w-full overflow-hidden bg-[var(--orix-bg-canvas)]"
         data-chat-visible={showChat}
+        style={{
+          '--orix-sidebar-width': sidebarCollapsed ? '58px' : '230px',
+        } as React.CSSProperties}
       >
-        <ClientOnly>{() => <Menu />}</ClientOnly>
-        {chatStarted && showChat && !showWorkbench && (
-          <WorkbenchReopenButton onClick={() => workbenchStore.showWorkbench.set(true)} />
-        )}
-        <div className="flex flex-col lg:flex-row overflow-y-auto w-full h-full">
-          <div className={classNames(styles.Chat, 'flex flex-col flex-grow lg:min-w-[var(--chat-min-width)] h-full')}>
-            {!chatStarted && (
-              <div id="intro" className="mt-[16vh] max-w-2xl mx-auto text-center px-4 lg:px-0">
-                <h1 className="text-3xl lg:text-6xl font-bold text-bolt-elements-textPrimary mb-4 animate-fade-in">
-                  Where ideas begin
-                </h1>
-                <p className="text-md lg:text-xl mb-8 text-bolt-elements-textSecondary animate-fade-in animation-delay-200">
-                  Bring ideas to life in seconds or get help on existing projects.
-                </p>
-              </div>
-            )}
-            <StickToBottom
-              className={classNames('pt-6 px-2 sm:px-6 relative', {
-                'h-full flex flex-col modern-scrollbar': chatStarted,
-              })}
-              resize="smooth"
-              initial="smooth"
-            >
-              <StickToBottom.Content className="flex flex-col gap-4 relative ">
-                <ClientOnly>
-                  {() => {
-                    return chatStarted ? (
-                      <Messages
-                        className="flex flex-col w-full flex-1 max-w-chat pb-4 mx-auto z-1"
-                        messages={messages}
-                        archivedMessages={archivedMessages}
+        {/* Persistent ORIX Left Sidebar */}
+        <ClientOnly>
+          {() => (
+            <OrixSidebar
+              activeSection={activeSection}
+              onSectionChange={setActiveSection}
+              collapsed={sidebarCollapsed}
+              onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
+              isMobileOpen={isMobileSidebarOpen}
+              onCloseMobile={() => setIsMobileSidebarOpen(false)}
+            />
+          )}
+        </ClientOnly>
+
+        {/* Main Workspace Column */}
+        <div className="flex flex-col flex-1 h-full min-w-0 overflow-hidden">
+          {/* Main Workspace Header */}
+          <OrixHeader
+            onToggleMobileSidebar={() => setIsMobileSidebarOpen((prev) => !prev)}
+            onExportChat={exportChat}
+            activeSectionTitle={
+              activeSection === 'assistant'
+                ? 'AI Assistant'
+                : activeSection === 'explorer'
+                  ? 'Explorer'
+                  : activeSection === 'search'
+                    ? 'Search'
+                    : activeSection === 'git'
+                      ? 'Git'
+                      : 'Extensions'
+            }
+          />
+
+          {/* Central Workspace Canvas / Active Coding Panels */}
+          <main className="flex-1 overflow-hidden relative flex flex-col">
+            {!chatStarted ? (
+              <OrixEmptyState
+                input={input}
+                onInputChange={(e) => handleInputChange?.(e)}
+                onSendMessage={(e, messageInput) => handleSendMessage(e, messageInput)}
+                isStreaming={isStreaming}
+                onStop={handleStop}
+                textareaRef={textareaRef}
+                uploadedFiles={uploadedFiles}
+                setUploadedFiles={setUploadedFiles}
+                imageDataList={imageDataList}
+                setImageDataList={setImageDataList}
+                handleFileUpload={handleFileUpload}
+                enhancingPrompt={enhancingPrompt}
+                enhancePrompt={enhancePrompt}
+                isListening={isListening}
+                startListening={startListening}
+                stopListening={stopListening}
+                agentMode={agentMode}
+                setAgentMode={setAgentMode}
+                chatMode={chatMode}
+                setChatMode={setChatMode}
+                importChat={importChat}
+                onSelectSuggestion={(promptText) => {
+                  if (handleInputChange) {
+                    const syntheticEvent = {
+                      target: { value: promptText },
+                    } as React.ChangeEvent<HTMLTextAreaElement>;
+                    handleInputChange(syntheticEvent);
+                  }
+                }}
+              />
+            ) : (
+              <div className="flex flex-col lg:flex-row overflow-y-auto w-full h-full relative">
+                {chatStarted && showChat && !showWorkbench && (
+                  <WorkbenchReopenButton onClick={() => workbenchStore.showWorkbench.set(true)} />
+                )}
+                <div
+                  className={classNames(
+                    styles.Chat,
+                    'flex flex-col h-full transition-[width,max-width] duration-200',
+                    showWorkbench
+                      ? 'lg:w-[var(--chat-min-width)] lg:max-w-[var(--chat-min-width)] lg:min-w-[var(--chat-min-width)]'
+                      : 'w-full flex-grow',
+                  )}
+                >
+                  <StickToBottom
+                    className="pt-4 px-2 sm:px-6 relative h-full flex flex-col modern-scrollbar"
+                    resize="smooth"
+                    initial="smooth"
+                  >
+                    <StickToBottom.Content className="flex flex-col gap-4 relative">
+                      <ClientOnly>
+                        {() => (
+                          <Messages
+                            className="flex flex-col w-full flex-1 max-w-chat pb-4 mx-auto z-1"
+                            messages={messages}
+                            archivedMessages={archivedMessages}
+                            isStreaming={isStreaming}
+                            append={append}
+                            chatMode={chatMode}
+                            setChatMode={setChatMode}
+                            provider={provider}
+                            model={model}
+                            addToolResult={addToolOutput}
+                          />
+                        )}
+                      </ClientOnly>
+                      <ScrollToBottom />
+                    </StickToBottom.Content>
+                    <div className="my-auto flex flex-col gap-2 w-full max-w-chat mx-auto z-prompt mb-4 sticky bottom-2">
+                      <div className="flex flex-col gap-2">
+                        {deployAlert && (
+                          <DeployChatAlert
+                            alert={deployAlert}
+                            clearAlert={() => _clearDeployAlert?.()}
+                            postMessage={(message: string | undefined) => {
+                              sendMessage?.({} as any, message);
+                            }}
+                          />
+                        )}
+                        {actionAlert && (
+                          <ChatAlert
+                            alert={actionAlert}
+                            clearAlert={() => clearAlert?.()}
+                            postMessage={(message) => {
+                              sendMessage?.({} as any, message);
+                              clearAlert?.();
+                            }}
+                          />
+                        )}
+                        {llmErrorAlert && <LlmErrorAlert alert={llmErrorAlert} clearAlert={() => clearLlmErrorAlert?.()} />}
+                      </div>
+                      {chatMode === 'build' && <ToolApprovalTray messages={messages} addToolOutput={addToolOutput} />}
+                      {incomingProgressAnnotations && <ProgressCompilation data={incomingProgressAnnotations} />}
+                      <ChatBox
+                        isModelSettingsCollapsed={isModelSettingsCollapsed}
+                        setIsModelSettingsCollapsed={setIsModelSettingsCollapsed}
+                        provider={provider}
+                        setProvider={setProvider}
+                        providerList={providerList || (PROVIDER_LIST as ProviderInfo[])}
+                        model={model}
+                        setModel={setModel}
+                        modelList={modelList}
+                        apiKeys={apiKeys}
+                        isModelLoading={isModelLoading}
+                        onApiKeysChange={onApiKeysChange}
+                        uploadedFiles={uploadedFiles}
+                        setUploadedFiles={setUploadedFiles}
+                        imageDataList={imageDataList}
+                        setImageDataList={setImageDataList}
+                        textareaRef={textareaRef}
+                        input={input}
+                        handleInputChange={handleInputChange}
+                        handlePaste={handlePaste}
+                        TEXTAREA_MIN_HEIGHT={TEXTAREA_MIN_HEIGHT}
+                        TEXTAREA_MAX_HEIGHT={TEXTAREA_MAX_HEIGHT}
                         isStreaming={isStreaming}
-                        append={append}
+                        handleStop={handleStop}
+                        handleSendMessage={handleSendMessage}
+                        enhancingPrompt={enhancingPrompt}
+                        enhancePrompt={enhancePrompt}
+                        isListening={isListening}
+                        startListening={startListening}
+                        stopListening={stopListening}
+                        chatStarted={chatStarted}
+                        exportChat={exportChat}
+                        qrModalOpen={qrModalOpen}
+                        setQrModalOpen={setQrModalOpen}
+                        handleFileUpload={handleFileUpload}
                         chatMode={chatMode}
                         setChatMode={setChatMode}
-                        provider={provider}
-                        model={model}
-                        addToolResult={addToolOutput}
+                        agentMode={agentMode}
+                        setAgentMode={setAgentMode}
+                        designScheme={designScheme}
+                        setDesignScheme={setDesignScheme}
+                        selectedElement={selectedElement}
+                        setSelectedElement={setSelectedElement}
                       />
-                    ) : null;
-                  }}
+                    </div>
+                  </StickToBottom>
+                </div>
+                <ClientOnly>
+                  {() => (
+                    <Suspense fallback={null}>
+                      <LazyWorkbench
+                        chatStarted={chatStarted}
+                        isStreaming={isStreaming}
+                        selectedElement={selectedElement}
+                        setSelectedElement={setSelectedElement}
+                        exportChat={exportChat}
+                      />
+                    </Suspense>
+                  )}
                 </ClientOnly>
-                <ScrollToBottom />
-              </StickToBottom.Content>
-              <div
-                className={classNames('my-auto flex flex-col gap-2 w-full max-w-chat mx-auto z-prompt mb-6', {
-                  'sticky bottom-2': chatStarted,
-                })}
-              >
-                <div className="flex flex-col gap-2">
-                  {deployAlert && (
-                    <DeployChatAlert
-                      alert={deployAlert}
-                      clearAlert={() => _clearDeployAlert?.()}
-                      postMessage={(message: string | undefined) => {
-                        sendMessage?.({} as any, message);
-                      }}
-                    />
-                  )}
-                  {actionAlert && (
-                    <ChatAlert
-                      alert={actionAlert}
-                      clearAlert={() => clearAlert?.()}
-                      postMessage={(message) => {
-                        sendMessage?.({} as any, message);
-                        clearAlert?.();
-                      }}
-                    />
-                  )}
-                  {llmErrorAlert && <LlmErrorAlert alert={llmErrorAlert} clearAlert={() => clearLlmErrorAlert?.()} />}
-                </div>
-                {chatMode === 'build' && <ToolApprovalTray messages={messages} addToolOutput={addToolOutput} />}
-                {incomingProgressAnnotations && <ProgressCompilation data={incomingProgressAnnotations} />}
-                <ChatBox
-                  isModelSettingsCollapsed={isModelSettingsCollapsed}
-                  setIsModelSettingsCollapsed={setIsModelSettingsCollapsed}
-                  provider={provider}
-                  setProvider={setProvider}
-                  providerList={providerList || (PROVIDER_LIST as ProviderInfo[])}
-                  model={model}
-                  setModel={setModel}
-                  modelList={modelList}
-                  apiKeys={apiKeys}
-                  isModelLoading={isModelLoading}
-                  onApiKeysChange={onApiKeysChange}
-                  uploadedFiles={uploadedFiles}
-                  setUploadedFiles={setUploadedFiles}
-                  imageDataList={imageDataList}
-                  setImageDataList={setImageDataList}
-                  textareaRef={textareaRef}
-                  input={input}
-                  handleInputChange={handleInputChange}
-                  handlePaste={handlePaste}
-                  TEXTAREA_MIN_HEIGHT={TEXTAREA_MIN_HEIGHT}
-                  TEXTAREA_MAX_HEIGHT={TEXTAREA_MAX_HEIGHT}
-                  isStreaming={isStreaming}
-                  handleStop={handleStop}
-                  handleSendMessage={handleSendMessage}
-                  enhancingPrompt={enhancingPrompt}
-                  enhancePrompt={enhancePrompt}
-                  isListening={isListening}
-                  startListening={startListening}
-                  stopListening={stopListening}
-                  chatStarted={chatStarted}
-                  exportChat={exportChat}
-                  qrModalOpen={qrModalOpen}
-                  setQrModalOpen={setQrModalOpen}
-                  handleFileUpload={handleFileUpload}
-                  chatMode={chatMode}
-                  setChatMode={setChatMode}
-                  agentMode={agentMode}
-                  setAgentMode={setAgentMode}
-                  designScheme={designScheme}
-                  setDesignScheme={setDesignScheme}
-                  selectedElement={selectedElement}
-                  setSelectedElement={setSelectedElement}
-                />
               </div>
-            </StickToBottom>
-            <div className="flex flex-col justify-center">
-              {!chatStarted && (
-                <div className="flex justify-center gap-2">
-                  <ImportFolderButton
-                    importChat={importChat}
-                    className={classNames(
-                      'gap-2 bg-bolt-elements-background-depth-1',
-                      'text-bolt-elements-textPrimary',
-                      'hover:bg-bolt-elements-background-depth-2',
-                      'border border-[rgba(0,0,0,0.08)] dark:border-[rgba(255,255,255,0.08)]',
-                      'h-10 px-4 py-2 min-w-[120px] justify-center',
-                      'transition-all duration-200 ease-in-out rounded-lg',
-                    )}
-                  />
-                  <ImportZipButton
-                    importChat={importChat}
-                    className={classNames(
-                      'gap-2 bg-bolt-elements-background-depth-1',
-                      'text-bolt-elements-textPrimary',
-                      'hover:bg-bolt-elements-background-depth-2',
-                      'border border-[rgba(0,0,0,0.08)] dark:border-[rgba(255,255,255,0.08)]',
-                      'h-10 px-4 py-2 min-w-[120px] justify-center',
-                      'transition-all duration-200 ease-in-out rounded-lg',
-                    )}
-                  />
-                  <GitCloneButton importChat={importChat} />
-                </div>
-              )}
-              <div className="flex flex-col gap-5">
-                {!chatStarted &&
-                  ExamplePrompts((event, messageInput) => {
-                    if (isStreaming) {
-                      handleStop?.();
-                      return;
-                    }
-
-                    handleSendMessage?.(event, messageInput);
-                  })}
-                {!chatStarted && <StarterTemplates />}
-              </div>
-            </div>
-          </div>
-          {chatStarted && (
-            <ClientOnly>
-              {() => (
-                <Suspense fallback={null}>
-                  <LazyWorkbench
-                    chatStarted={chatStarted}
-                    isStreaming={isStreaming}
-                    selectedElement={selectedElement}
-                    setSelectedElement={setSelectedElement}
-                    exportChat={exportChat}
-                  />
-                </Suspense>
-              )}
-            </ClientOnly>
-          )}
+            )}
+          </main>
         </div>
+        <UpgradeModal />
       </div>
     );
 

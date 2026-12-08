@@ -1,13 +1,76 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
 
-// Rate limiting store (in-memory for serverless environments)
-const rateLimitStore = new Map<string, { count: number; resetTime: number }>();
+export interface SecurityRateLimitResult {
+  allowed: boolean;
+  resetTime?: number;
+  unavailable?: boolean;
+}
+
+export interface SecurityRateLimiter {
+  consume(
+    key: string,
+    limit: number,
+    windowMs: number,
+  ): Promise<SecurityRateLimitResult> | SecurityRateLimitResult;
+  reset?(): void;
+}
+
+// Rate limiting store (in-memory fallback; inject Cloudflare KV / Durable Object / Redis via setSecurityRateLimiter)
+class InMemorySecurityRateLimiter implements SecurityRateLimiter {
+  private readonly store = new Map<string, { count: number; resetTime: number }>();
+
+  consume(key: string, limit: number, windowMs: number): SecurityRateLimitResult {
+    const now = Date.now();
+
+    // Clean up old entries periodically to avoid O(N) cost on every single request
+    if (this.store.size > 200) {
+      for (const [storedKey, data] of this.store.entries()) {
+        if (data.resetTime < now) {
+          this.store.delete(storedKey);
+        }
+      }
+    }
+
+    const existing = this.store.get(key);
+    const rateLimitData = existing && existing.resetTime > now ? existing : { count: 0, resetTime: now + windowMs };
+
+    if (rateLimitData.count >= limit) {
+      return { allowed: false, resetTime: rateLimitData.resetTime };
+    }
+
+    rateLimitData.count++;
+    this.store.set(key, rateLimitData);
+
+    return { allowed: true };
+  }
+
+  reset(): void {
+    this.store.clear();
+  }
+}
+
+const defaultSecurityRateLimiter = new InMemorySecurityRateLimiter();
+let activeSecurityRateLimiter: SecurityRateLimiter = defaultSecurityRateLimiter;
+
+/**
+ * Configure a shared/distributed rate limiter (for example Cloudflare KV, Durable Objects, or Redis)
+ * so per-IP/per-endpoint limits hold across multiple Workers isolates or server instances.
+ */
+export function setSecurityRateLimiter(limiter: SecurityRateLimiter): void {
+  activeSecurityRateLimiter = limiter;
+}
+
+export function resetSecurityRateLimiterForTesting(): void {
+  defaultSecurityRateLimiter.reset();
+  activeSecurityRateLimiter = defaultSecurityRateLimiter;
+}
 
 // Rate limit configuration
 const RATE_LIMITS: Record<string, { windowMs: number; maxRequests: number }> = {
   // LLM streaming and call APIs (most restrictive)
   '/api/chat': { windowMs: 60 * 1000, maxRequests: 60 }, // 60 requests per minute
   '/api/llmcall': { windowMs: 60 * 1000, maxRequests: 30 }, // 30 requests per minute
+  '/api/enhancer': { windowMs: 60 * 1000, maxRequests: 30 }, // 30 requests per minute
 
   // GitHub API endpoints
   '/api/github-*': { windowMs: 60 * 1000, maxRequests: 30 }, // 30 requests per minute
@@ -19,18 +82,18 @@ const RATE_LIMITS: Record<string, { windowMs: number; maxRequests: number }> = {
   '/api/*': { windowMs: 15 * 60 * 1000, maxRequests: 100 }, // 100 requests per 15 minutes
 };
 
-/**
- * Rate limiting middleware
- */
-export function checkRateLimit(
+function resolveRateLimitInput(
   request: Request,
   endpoint: string,
   context?: unknown,
-): { allowed: boolean; resetTime?: number; unavailable?: boolean } {
+):
+  | { skip: true }
+  | { unavailable: true }
+  | { skip?: false; unavailable?: false; key: string; maxRequests: number; windowMs: number } {
   const clientIP = getTrustedClientIP(request, context);
 
   if (!clientIP) {
-    return { allowed: false, unavailable: true };
+    return { unavailable: true };
   }
 
   const key = `${clientIP}:${endpoint}`;
@@ -58,36 +121,65 @@ export function checkRateLimit(
     });
 
   if (!rule) {
-    return { allowed: true }; // No rate limit for this endpoint
+    return { skip: true };
   }
 
   const [, config] = rule;
-  const now = Date.now();
+  return { key, maxRequests: config.maxRequests, windowMs: config.windowMs };
+}
 
-  // Clean up old entries periodically to avoid O(N) cost on every single request
-  if (rateLimitStore.size > 200) {
-    for (const [storedKey, data] of rateLimitStore.entries()) {
-      if (data.resetTime < now) {
-        rateLimitStore.delete(storedKey);
-      }
-    }
+/**
+ * Synchronous in-memory rate limiting check
+ */
+export function checkRateLimit(
+  request: Request,
+  endpoint: string,
+  context?: unknown,
+): SecurityRateLimitResult {
+  const resolved = resolveRateLimitInput(request, endpoint, context);
+
+  if ('unavailable' in resolved && resolved.unavailable) {
+    return { allowed: false, unavailable: true };
   }
 
-  // Get or create rate limit data
-  const existing = rateLimitStore.get(key);
-
-  const rateLimitData =
-    existing && existing.resetTime > now ? existing : { count: 0, resetTime: now + config.windowMs };
-
-  if (rateLimitData.count >= config.maxRequests) {
-    return { allowed: false, resetTime: rateLimitData.resetTime };
+  if ('skip' in resolved && resolved.skip) {
+    return { allowed: true };
   }
 
-  // Update rate limit data
-  rateLimitData.count++;
-  rateLimitStore.set(key, rateLimitData);
+  return defaultSecurityRateLimiter.consume(resolved.key, resolved.maxRequests, resolved.windowMs);
+}
 
-  return { allowed: true };
+/**
+ * Pluggable async rate limiting helper backed by activeSecurityRateLimiter so custom-quota
+ * API routes (such as /api/bug-report and /api/web-search) share distributed adapters.
+ */
+export async function consumeSecurityRateLimit(params: {
+  key: string;
+  limit: number;
+  windowMs: number;
+}): Promise<SecurityRateLimitResult> {
+  return await activeSecurityRateLimiter.consume(params.key, params.limit, params.windowMs);
+}
+
+/**
+ * Pluggable async rate limiting check used by withSecurity so distributed stores work across isolates
+ */
+export async function checkRateLimitAsync(
+  request: Request,
+  endpoint: string,
+  context?: unknown,
+): Promise<SecurityRateLimitResult> {
+  const resolved = resolveRateLimitInput(request, endpoint, context);
+
+  if ('unavailable' in resolved && resolved.unavailable) {
+    return { allowed: false, unavailable: true };
+  }
+
+  if ('skip' in resolved && resolved.skip) {
+    return { allowed: true };
+  }
+
+  return await activeSecurityRateLimiter.consume(resolved.key, resolved.maxRequests, resolved.windowMs);
 }
 
 /**
@@ -219,7 +311,13 @@ function getAllowedOrigin(request: Request): string | undefined {
     return origin;
   }
 
-  const configuredOrigins = [process.env.VITE_PUBLIC_APP_URL, 'https://bolt.diy', 'https://www.bolt.diy'];
+  const configuredOrigins = [
+    process.env.VITE_PUBLIC_APP_URL,
+    'https://orix.studio',
+    'https://www.orix.studio',
+    'https://bolt.diy',
+    'https://www.bolt.diy',
+  ];
 
   if (process.env.NODE_ENV === 'development') {
     configuredOrigins.push('http://localhost:5173', 'http://127.0.0.1:5173');
@@ -310,17 +408,23 @@ export function sanitizeErrorMessage(error: unknown, isDevelopment = false): str
 }
 
 /**
- * Security wrapper for API routes
+ * Security wrapper for API routes.
+ * Note: For routes requiring Supabase authentication, use `withAuthenticatedApi`
+ * from `~/lib/.server/auth/guard` rather than `withSecurity`.
  */
 export function withSecurity<T extends (args: ActionFunctionArgs | LoaderFunctionArgs) => Promise<Response>>(
   handler: T,
   options: {
-    requireAuth?: boolean;
+    requireAuth?: never;
     rateLimit?: boolean;
     allowedMethods?: string[];
   } = {},
 ) {
   return async (args: ActionFunctionArgs | LoaderFunctionArgs): Promise<Response> => {
+    if ((options as { requireAuth?: boolean }).requireAuth) {
+      throw new Error('withSecurity does not enforce authentication; use withAuthenticatedApi instead.');
+    }
+
     const { request } = args;
     const url = new URL(request.url);
     const endpoint = url.pathname;
@@ -355,7 +459,7 @@ export function withSecurity<T extends (args: ActionFunctionArgs | LoaderFunctio
 
     // Apply rate limiting
     if (options.rateLimit !== false) {
-      const rateLimitResult = checkRateLimit(request, endpoint, args.context);
+      const rateLimitResult = await checkRateLimitAsync(request, endpoint, args.context);
 
       if (rateLimitResult.unavailable) {
         return new Response('Rate limiting requires trusted client IP configuration', {
