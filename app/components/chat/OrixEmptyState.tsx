@@ -2,10 +2,11 @@ import { useStore } from '@nanostores/react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import React, { useRef } from 'react';
 import { toast } from 'react-toastify';
-import { SpeechRecognitionButton } from './SpeechRecognition';
 import GitCloneButton from './GitCloneButton';
 import { ImportFolderButton } from './ImportFolderButton';
 import { ImportZipButton } from './ImportZipButton';
+import { SpeechRecognitionButton } from './SpeechRecognition';
+import { ToolAccessMenu } from './ToolAccessMenu';
 import { creditsStore, isCreditsExhausted, openUpgradeModal } from '~/lib/stores/credits';
 import { classNames } from '~/utils/classNames';
 
@@ -66,10 +67,12 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
+
       if (creditsLocked) {
         openUpgradeModal('insufficient_credits');
         return;
       }
+
       if (isStreaming) {
         onStop?.();
       } else if (input.trim().length > 0 || uploadedFiles.length > 0) {
@@ -80,15 +83,19 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
 
   const triggerHiddenButton = (title: string, fallbackMessage?: string) => {
     const button = importTriggersRef.current?.querySelector<HTMLButtonElement>(`button[title="${title}"]`);
+
     if (!button) {
       return;
     }
+
     if (button.disabled) {
       if (fallbackMessage) {
         toast.info(fallbackMessage);
       }
+
       return;
     }
+
     button.click();
   };
 
@@ -108,7 +115,10 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
           {imageDataList.length > 0 && (
             <div className="flex flex-wrap gap-2 px-4 pt-3.5 pb-1">
               {imageDataList.map((data, idx) => (
-                <div key={idx} className="relative group rounded-lg overflow-hidden border border-[#d4e5e2] dark:border-[#2B414B]">
+                <div
+                  key={idx}
+                  className="relative group rounded-lg overflow-hidden border border-[#d4e5e2] dark:border-[#2B414B]"
+                >
                   <img src={data} alt="attachment" className="w-14 h-14 object-cover" />
                   <button
                     type="button"
@@ -116,6 +126,7 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
                       const nextImages = [...imageDataList];
                       nextImages.splice(idx, 1);
                       setImageDataList?.(nextImages);
+
                       const nextFiles = [...uploadedFiles];
                       nextFiles.splice(idx, 1);
                       setUploadedFiles?.(nextFiles);
@@ -137,7 +148,9 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
             onChange={onInputChange}
             onKeyDown={handleKeyDown}
             disabled={creditsLocked}
-            placeholder={creditsLocked ? '0 credits remaining — upgrade to continue building.' : 'Build a web app that...'}
+            placeholder={
+              creditsLocked ? '0 credits remaining — upgrade to continue building.' : 'Build a web app that...'
+            }
             rows={3}
             className={classNames(
               'w-full min-h-[92px] sm:min-h-[104px] px-4 pt-3.5 pb-2.5 bg-transparent text-[#112031] dark:text-[#F8FFFE] placeholder-[#6c8c92] dark:placeholder-[#7ea0a6] text-sm sm:text-[15px] outline-none resize-none leading-relaxed',
@@ -148,8 +161,7 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
           {creditsLocked && (
             <div className="flex items-center justify-between gap-2 px-4 py-2 bg-amber-500/10 border-t border-amber-500/30 text-xs text-amber-800 dark:text-amber-200">
               <span className="flex items-center gap-1.5 font-medium">
-                <div className="i-ph:lock text-sm" />
-                0 credits remaining. Upgrade to continue generating.
+                <div className="i-ph:lock text-sm" />0 credits remaining. Upgrade to continue generating.
               </span>
               <button
                 type="button"
@@ -245,7 +257,12 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
                   )}
                   title="Enhance prompt with AI"
                 >
-                  <div className={classNames('text-[15px]', enhancingPrompt ? 'i-svg-spinners:ring-resize' : 'i-ph:sparkle')} />
+                  <div
+                    className={classNames(
+                      'text-[15px]',
+                      enhancingPrompt ? 'i-svg-spinners:ring-resize' : 'i-ph:sparkle',
+                    )}
+                  />
                   <span className="hidden sm:inline">Enhance</span>
                 </button>
               )}
@@ -258,15 +275,23 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
                     if (setChatMode) {
                       setChatMode(chatMode === 'build' ? 'discuss' : 'build');
                     }
+
                     setAgentMode(!agentMode);
                   }}
                   className="inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg border border-[#d4e5e2] dark:border-[#2B414B] bg-white dark:bg-[#152D35] text-[#112031] dark:text-[#F8FFFE] hover:border-[#345B63] dark:hover:border-[#7DB7B0] shadow-xs text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#345B63]/40 dark:focus-visible:ring-[#7DB7B0]/45"
                   title="Toggle Agent / Discuss Mode"
                 >
-                  <div className={classNames('text-[15px] text-[#345B63] dark:text-[#7DB7B0]', chatMode === 'build' ? 'i-ph:robot' : 'i-ph:chats')} />
+                  <div
+                    className={classNames(
+                      'text-[15px] text-[#345B63] dark:text-[#7DB7B0]',
+                      chatMode === 'build' ? 'i-ph:robot' : 'i-ph:chats',
+                    )}
+                  />
                   <span className="capitalize">{chatMode === 'build' ? 'Agent' : 'Discuss'}</span>
                 </button>
               )}
+
+              <ToolAccessMenu />
 
               {/* Speech Recognition */}
               {startListening && stopListening && (
@@ -283,9 +308,7 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
 
             {/* Right Controls: Send / Run Button */}
             <div className="flex items-center gap-2 shrink-0">
-              <span className="hidden md:inline text-[11px] text-[#6c8c92] dark:text-[#8eaab0] font-mono">
-                Enter ↵
-              </span>
+              <span className="hidden md:inline text-[11px] text-[#6c8c92] dark:text-[#8eaab0] font-mono">Enter ↵</span>
 
               <button
                 type="button"
@@ -294,6 +317,7 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
                     openUpgradeModal('insufficient_credits');
                     return;
                   }
+
                   if (isStreaming) {
                     onStop?.();
                   } else if (input.trim().length > 0 || uploadedFiles.length > 0) {

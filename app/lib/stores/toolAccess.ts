@@ -1,15 +1,19 @@
 import { create } from 'zustand';
+import { isToolAccessMode, type ToolAccessMode } from '~/lib/common/toolApproval';
 
-export type ToolAccessMode = 'full-access' | 'ask-for-all';
+export type { ToolAccessMode };
 
 const TOOL_ACCESS_MODE_KEY = 'tool_access_mode';
+const DEFAULT_TOOL_ACCESS_MODE: ToolAccessMode = 'smart';
 
 function getInitialMode(): ToolAccessMode {
   if (typeof window === 'undefined') {
-    return 'ask-for-all';
+    return DEFAULT_TOOL_ACCESS_MODE;
   }
 
-  return window.localStorage.getItem(TOOL_ACCESS_MODE_KEY) === 'full-access' ? 'full-access' : 'ask-for-all';
+  const stored = window.localStorage.getItem(TOOL_ACCESS_MODE_KEY);
+
+  return isToolAccessMode(stored) ? stored : DEFAULT_TOOL_ACCESS_MODE;
 }
 
 type ToolAccessStore = {

@@ -6,16 +6,17 @@ import Cookies from 'js-cookie';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { toast } from 'react-toastify';
-import { BRANDING } from '~/config/branding';
 import { BaseChat } from './BaseChat';
 import { pruneFailedTrailingMessage, shouldContinueAfterToolResults } from './toolActivity';
 import type { ElementInfo } from '~/components/workbench/Inspector';
+import { BRANDING } from '~/config/branding';
 import { isManagedAiUiEnabled, ORIX_MANAGED_PROVIDER_LABEL } from '~/lib/ai/managed-mode';
 import { API_KEYS_UPDATED_EVENT, type ApiKeysUpdatedDetail } from '~/lib/api/apiKeys';
 import { removeSecureCookie, setSecureCookie } from '~/lib/api/secure-cookies';
 import { isServerAgentTool } from '~/lib/common/agentLoop';
 import { getChatRequestFiles } from '~/lib/common/chatRequestFiles';
 import { STARTER_BUILD_FLAG } from '~/lib/common/starterBuild';
+import { requiresApproval } from '~/lib/common/toolApproval';
 import { useMessageParser, usePromptEnhancer, useShortcuts } from '~/lib/hooks';
 import { useSettings } from '~/lib/hooks/useSettings';
 import { description, useChatHistory } from '~/lib/persistence';
@@ -43,6 +44,7 @@ import { usePluginStore } from '~/lib/stores/plugins';
 import { streamingState } from '~/lib/stores/streaming';
 import { supabaseConnection } from '~/lib/stores/supabase';
 import { clearTerminalContext, terminalContextAttachments } from '~/lib/stores/terminalContext';
+import { useToolAccessStore } from '~/lib/stores/toolAccess';
 import { workbenchStore } from '~/lib/stores/workbench';
 import type { LlmErrorAlertType } from '~/types/actions';
 import type { ProgressAnnotation } from '~/types/context';
@@ -337,9 +339,11 @@ export const ChatImpl = memo(
       onData: (part) => {
         if (part.type === 'data-usage') {
           const usageData = part.data as { remainingBalance?: number; creditsCharged?: number } | undefined;
+
           if (usageData) {
             applyLiveUsageUpdate(usageData);
           }
+
           return;
         }
 
@@ -477,20 +481,33 @@ export const ChatImpl = memo(
           return;
         }
 
+        const findToolInput = (id: string): unknown => {
+          for (const message of messagesRef.current) {
+            const parts = getMessageParts(message) ?? [];
+            const call = parts.find((part) => isToolCallPart(part) && getToolCallId(part) === id);
+
+            if (call) {
+              return getToolInput(call);
+            }
+          }
+
+          return undefined;
+        };
+
+        const input = findToolInput(toolCallId);
+        const approvalRequired = requiresApproval(tool, input, useToolAccessStore.getState().mode);
+
         if (tool.startsWith('plugin_')) {
-          if (output !== TOOL_EXECUTION_APPROVAL.APPROVE) {
+          if (
+            output === TOOL_EXECUTION_APPROVAL.REJECT ||
+            (approvalRequired && output !== TOOL_EXECUTION_APPROVAL.APPROVE)
+          ) {
             addToolOutput({
               ...options,
               output: { isError: true, denied: true, error: 'Plugin tool execution was rejected.' },
             });
             return;
           }
-
-          const call = messagesRef.current
-            .flatMap((message) => getMessageParts(message) ?? [])
-            .find((part) => isToolCallPart(part) && getToolCallId(part) === toolCallId);
-
-          const input = call ? getToolInput(call) : undefined;
 
           void pluginDatabase
             .getAll()
@@ -536,41 +553,33 @@ export const ChatImpl = memo(
           return;
         }
 
+        const isProjectTool = PROJECT_TOOL_NAMES.includes(tool as (typeof PROJECT_TOOL_NAMES)[number]);
+
         if (
-          PROJECT_TOOL_NAMES.includes(tool as (typeof PROJECT_TOOL_NAMES)[number]) &&
+          isProjectTool &&
           output === TOOL_EXECUTION_APPROVAL.REJECT &&
           executingProjectCallsRef.current.has(toolCallId)
         ) {
           return;
         }
 
-        if (
-          !PROJECT_TOOL_NAMES.includes(tool as (typeof PROJECT_TOOL_NAMES)[number]) ||
-          output !== TOOL_EXECUTION_APPROVAL.APPROVE
-        ) {
+        const canProceed =
+          output === TOOL_EXECUTION_APPROVAL.APPROVE ||
+          (!approvalRequired && output !== TOOL_EXECUTION_APPROVAL.REJECT);
+
+        if (!isProjectTool || !canProceed) {
           addToolOutput(
-            PROJECT_TOOL_NAMES.includes(tool as (typeof PROJECT_TOOL_NAMES)[number]) &&
-              output === TOOL_EXECUTION_APPROVAL.REJECT
+            isProjectTool && output === TOOL_EXECUTION_APPROVAL.REJECT
               ? { ...options, output: { isError: true, denied: true, error: 'Tool execution was rejected.' } }
-              : options,
+              : isProjectTool && approvalRequired
+                ? { ...options, output: { isError: true, denied: true, error: 'Tool execution requires approval.' } }
+                : options,
           );
           return;
         }
 
         if (executingProjectCallsRef.current.has(toolCallId)) {
           return;
-        }
-
-        let input: unknown;
-
-        for (const message of messagesRef.current) {
-          const parts = getMessageParts(message) ?? [];
-          const call = parts.find((part) => isToolCallPart(part) && getToolCallId(part) === toolCallId);
-
-          if (call) {
-            input = getToolInput(call);
-            break;
-          }
         }
 
         if (!input || typeof input !== 'object' || Array.isArray(input)) {
@@ -964,7 +973,9 @@ export const ChatImpl = memo(
         if (hasExamples || hasIntro) {
           await Promise.all([
             hasExamples ? animate('#examples', { opacity: 0, display: 'none' }, { duration: 0.1 }) : Promise.resolve(),
-            hasIntro ? animate('#intro', { opacity: 0, flex: 1 }, { duration: 0.2, ease: cubicEasingFn }) : Promise.resolve(),
+            hasIntro
+              ? animate('#intro', { opacity: 0, flex: 1 }, { duration: 0.2, ease: cubicEasingFn })
+              : Promise.resolve(),
           ]);
         }
       } catch (err) {
@@ -1098,6 +1109,7 @@ export const ChatImpl = memo(
 
             if (temResp) {
               const { assistantMessage, userMessage } = temResp;
+
               const userMessageText = managedUi
                 ? finalMessageContent
                 : `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${finalMessageContent}`;
@@ -1144,6 +1156,7 @@ export const ChatImpl = memo(
         const userMessageText = managedUi
           ? finalMessageContent
           : `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${finalMessageContent}`;
+
         const fileParts = await filesToFileParts(uploadedFiles);
 
         void sendChatMessage({
@@ -1177,6 +1190,7 @@ export const ChatImpl = memo(
 
       if (modifiedFiles !== undefined) {
         const userUpdateArtifact = filesToArtifacts(modifiedFiles, `${Date.now()}`);
+
         const messageText = managedUi
           ? `${userUpdateArtifact}${finalMessageContent}`
           : `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${userUpdateArtifact}${finalMessageContent}`;

@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { useMemo, useState } from 'react';
-import { isServerAgentTool } from '~/lib/common/agentLoop';
+import { requiresApproval } from '~/lib/common/toolApproval';
 import {
   getMessageParts,
   getToolCallId,
@@ -23,21 +23,21 @@ export function ToolApprovalTray({
   messages?: ApprovalMessage[];
   addToolOutput: ToolOutputHandler;
 }) {
-  const fullAccess = useToolAccessStore((state) => state.mode === 'full-access');
+  const toolAccessMode = useToolAccessStore((state) => state.mode);
   const [respondingIds, setRespondingIds] = useState<Set<string>>(new Set());
 
   const pending = useMemo(
     () =>
       messages.flatMap((message) =>
         (getMessageParts(message) ?? [])
-          .filter(
-            (part) =>
-              isToolCallPart(part) && getToolState(part) === 'input-available' && !isServerAgentTool(getToolName(part)),
-          )
+          .filter((part) => {
+            const name = isToolCallPart(part) && getToolState(part) === 'input-available' ? getToolName(part) : '';
+            return Boolean(name) && requiresApproval(name!, getToolInput(part), toolAccessMode);
+          })
           .map((part) => ({ id: getToolCallId(part), name: getToolName(part), input: getToolInput(part) }))
           .filter((tool): tool is { id: string; name: string; input: unknown } => Boolean(tool.id && tool.name)),
       ),
-    [messages],
+    [messages, toolAccessMode],
   );
 
   const respond = (tool: { id: string; name: string; input: unknown }, approved: boolean) => {
@@ -55,7 +55,7 @@ export function ToolApprovalTray({
 
   return (
     <AnimatePresence initial={false}>
-      {!fullAccess && pending.length > 0 && (
+      {pending.length > 0 && (
         <motion.section
           key="tool-approval-tray"
           initial={{ opacity: 0, y: 24, height: 0 }}

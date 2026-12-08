@@ -2,9 +2,25 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { useToolAccessStore, type ToolAccessMode } from '~/lib/stores/toolAccess';
 import { classNames } from '~/utils/classNames';
 
-const MODES: Array<{ id: ToolAccessMode; label: string; description: string }> = [
-  { id: 'ask-for-all', label: 'Ask For All', description: 'Ask before running each tool' },
-  { id: 'full-access', label: 'Full Access', description: 'Run tools without asking each time' },
+const MODES: Array<{ id: ToolAccessMode; label: string; description: string; icon: string }> = [
+  {
+    id: 'smart',
+    label: 'Smart (recommended)',
+    description: 'Auto-approve workspace edits and safe commands; ask before risky actions',
+    icon: 'i-ph:shield-check',
+  },
+  {
+    id: 'ask-for-all',
+    label: 'Ask every time',
+    description: 'Ask before running any tool',
+    icon: 'i-ph:hand',
+  },
+  {
+    id: 'full-access',
+    label: 'Full access',
+    description: 'Run all tools without asking',
+    icon: 'i-ph:shield-warning',
+  },
 ];
 
 export function ToolAccessMenu() {
@@ -27,7 +43,7 @@ export function ToolAccessMenu() {
               : 'text-bolt-elements-textPrimary hover:text-bolt-elements-textPrimary',
           )}
         >
-          <div className={mode === 'full-access' ? 'i-ph:shield-warning' : 'i-ph:hand'} />
+          <div className={selectedMode.icon} />
           <span>{selectedMode.label}</span>
           <div className="i-ph:caret-down" />
         </button>
@@ -37,7 +53,7 @@ export function ToolAccessMenu() {
         <DropdownMenu.Content
           align="start"
           sideOffset={6}
-          className="z-[1000] min-w-[245px] rounded-lg border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 p-1 shadow-lg"
+          className="z-[1000] min-w-[265px] rounded-lg border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 p-1 shadow-lg"
         >
           {MODES.map((item) => {
             const selected = item.id === mode;
@@ -53,12 +69,7 @@ export function ToolAccessMenu() {
                   !selected && 'text-bolt-elements-textPrimary',
                 )}
               >
-                <div
-                  className={classNames(
-                    'mt-0.5 text-base',
-                    item.id === 'full-access' ? 'i-ph:shield-warning' : 'i-ph:hand',
-                  )}
-                />
+                <div className={classNames('mt-0.5 text-base', item.icon)} />
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="text-sm font-medium">{item.label}</span>
                   <span className="text-xs text-bolt-elements-textSecondary">{item.description}</span>

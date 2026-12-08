@@ -5,6 +5,7 @@ import { createHighlighter, type Highlighter } from 'shiki';
 import { Markdown } from './Markdown';
 import { getToolDisplayError, getToolDisplayState } from './toolActivity';
 import { isAgentPlan, isServerAgentTool } from '~/lib/common/agentLoop';
+import { requiresApproval, type ToolAccessMode } from '~/lib/common/toolApproval';
 import {
   getToolCallId,
   getToolInput,
@@ -334,14 +335,10 @@ interface ToolCallsListProps {
 const ToolCallsList = memo(
   ({ toolInvocations, orderedParts, toolCallAnnotations, addToolResult }: ToolCallsListProps) => {
     const [runningToolCalls, setRunningToolCalls] = useState<Set<string>>(new Set());
-    const fullAccess = useToolAccessStore((state) => state.mode === 'full-access');
+    const toolAccessMode = useToolAccessStore((state) => state.mode);
     const autoApprovedCalls = useRef(new Set<string>());
 
     useEffect(() => {
-      if (!fullAccess) {
-        return;
-      }
-
       for (const invocation of toolInvocations) {
         if (!isToolCallPart(invocation) || getToolState(invocation) !== 'input-available') {
           continue;
@@ -350,7 +347,13 @@ const ToolCallsList = memo(
         const toolCallId = getToolCallId(invocation);
         const toolName = getToolName(invocation);
 
-        if (!toolCallId || !toolName || isServerAgentTool(toolName) || autoApprovedCalls.current.has(toolCallId)) {
+        if (
+          !toolCallId ||
+          !toolName ||
+          isServerAgentTool(toolName) ||
+          autoApprovedCalls.current.has(toolCallId) ||
+          requiresApproval(toolName, getToolInput(invocation), toolAccessMode)
+        ) {
           continue;
         }
 
@@ -358,7 +361,7 @@ const ToolCallsList = memo(
         setRunningToolCalls((current) => new Set(current).add(toolCallId));
         addToolResult({ tool: toolName, toolCallId, output: TOOL_EXECUTION_APPROVAL.APPROVE });
       }
-    }, [addToolResult, fullAccess, toolInvocations]);
+    }, [addToolResult, toolAccessMode, toolInvocations]);
 
     useEffect(() => {
       const pendingIds = new Set(
@@ -411,7 +414,7 @@ const ToolCallsList = memo(
                         key={getToolCallId(item) ?? itemIndex}
                         tool={item}
                         running={runningToolCalls.has(getToolCallId(item) ?? '')}
-                        fullAccess={fullAccess}
+                        toolAccessMode={toolAccessMode}
                         annotation={toolCallAnnotations.find((entry) => entry.toolCallId === getToolCallId(item))}
                       />
                     ))}
@@ -425,7 +428,7 @@ const ToolCallsList = memo(
                 key={toolCallId ?? index}
                 tool={part}
                 running={runningToolCalls.has(toolCallId ?? '')}
-                fullAccess={fullAccess}
+                toolAccessMode={toolAccessMode}
                 annotation={toolCallAnnotations.find((entry) => entry.toolCallId === toolCallId)}
               />
             );
@@ -484,7 +487,7 @@ const ToolCallsList = memo(
                     >
                       {activityLabel(toolName, getToolInput(tool), getToolOutput(tool), displayState)}
                     </span>
-                    {state === 'input-available' && !fullAccess && !isServerAgentTool(toolName) && (
+                    {state === 'input-available' && requiresApproval(toolName, getToolInput(tool), toolAccessMode) && (
                       <span className="shrink-0 text-xs text-bolt-elements-textTertiary">Awaiting approval</span>
                     )}
                   </div>
@@ -639,12 +642,12 @@ function cleanTimelineText(text: string): string {
 function ToolActivityRow({
   tool,
   running,
-  fullAccess,
+  toolAccessMode,
   annotation,
 }: {
   tool: AnyPart;
   running: boolean;
-  fullAccess: boolean;
+  toolAccessMode: ToolAccessMode;
   annotation?: ToolCallAnnotation;
 }) {
   const name = getToolName(tool) ?? '';
@@ -681,7 +684,7 @@ function ToolActivityRow({
         <span className="min-w-0 flex-1 truncate text-bolt-elements-textPrimary" title={annotation?.toolDescription}>
           {activityLabel(name, getToolInput(tool), getToolOutput(tool), displayState)}
         </span>
-        {state === 'input-available' && !fullAccess && !isServerAgentTool(name) && (
+        {state === 'input-available' && requiresApproval(name, getToolInput(tool), toolAccessMode) && (
           <span className="shrink-0 text-xs text-bolt-elements-textTertiary">Approval needed</span>
         )}
       </div>
