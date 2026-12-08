@@ -40,6 +40,7 @@ const DOM_TESTS = [
   'app/components/chat/Artifact.spec.tsx',
   'app/components/chat/ChatAgentMode.spec.tsx',
   'app/components/chat/ChatBox.spec.tsx',
+  'app/components/chat/ChatTurnContinuations.spec.tsx',
   'app/components/chat/ImportZipButton.spec.tsx',
   'app/components/chat/ManagedChatUi.spec.tsx',
   'app/components/chat/OrixEmptyState.spec.tsx',

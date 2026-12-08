@@ -8,11 +8,7 @@ import { createScopedLogger } from '~/utils/logger';
 const logger = createScopedLogger('ai-gateway.autopilot');
 
 export type AutoPilotRoutingSource =
-  | 'pre-filter'
-  | 'classifier'
-  | 'classifier_fallback'
-  | 'explicit'
-  | 'free_tier_cap';
+  'pre-filter' | 'classifier' | 'classifier_fallback' | 'explicit' | 'free_tier_cap' | 'turn-continuation';
 
 export interface AutoPilotPreFilterInput {
   promptText: string;
@@ -117,15 +113,7 @@ const TIER_3_COMPLEX_KEYWORDS = [
   'fullstack',
 ];
 
-const BUILD_ACTION_KEYWORDS = [
-  'build ',
-  'create ',
-  'generate ',
-  'implement ',
-  'scaffold ',
-  'develop ',
-  'redesign ',
-];
+const BUILD_ACTION_KEYWORDS = ['build ', 'create ', 'generate ', 'implement ', 'scaffold ', 'develop ', 'redesign '];
 
 function stripPromptHeaders(raw: string): string {
   return raw
@@ -149,6 +137,7 @@ function containsKeyword(normalizedLowerText: string, keywords: readonly string[
     }
 
     const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
     return new RegExp(`\\b${escaped}\\b`, 'i').test(normalizedLowerText);
   });
 }
@@ -159,13 +148,16 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
   }
 
   const parsed = Number.parseInt(raw, 10);
+
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 export function getAutoPilotTierCreditCost(tier: AutoPilotTier, serverEnv?: unknown): number {
   const raw = readServerEnvVar(`ORIX_TIER_${tier}_CREDITS`, serverEnv);
+
   if (raw) {
     const parsed = Number(raw);
+
     if (Number.isFinite(parsed) && parsed > 0) {
       return Number(parsed.toFixed(4));
     }
@@ -213,6 +205,7 @@ export function evaluateAutoPilotPreFilter(
   const maxSimpleFiles = parsePositiveInt(readServerEnvVar('ORIX_AUTOPILOT_TIER1_MAX_FILES', serverEnv), 5);
 
   const hasTier3Keyword = containsKeyword(lower, TIER_3_COMPLEX_KEYWORDS);
+
   if (hasTier3Keyword) {
     return {
       decided: false,
@@ -283,17 +276,20 @@ export function evaluateAutoPilotPreFilter(
 
 function parseClassifierTier(rawText: string): AutoPilotTier | null {
   const trimmed = rawText.trim();
+
   if (!trimmed) {
     return null;
   }
 
   // Try JSON payload first (e.g. {"tier": 2})
   const jsonMatch = trimmed.match(/\{[\s\S]*?"tier"\s*:\s*([123])[\s\S]*?\}/);
+
   if (jsonMatch) {
     return Number(jsonMatch[1]) as AutoPilotTier;
   }
 
   const standaloneMatch = trimmed.match(/\b([123])\b/);
+
   if (standaloneMatch) {
     return Number(standaloneMatch[1]) as AutoPilotTier;
   }
@@ -332,6 +328,7 @@ export async function classifyAutoPilotIntent(params: {
   }
 
   const targets = resolveGatewayTargets(params.serverEnv, 'tier_1');
+
   if (targets.length === 0) {
     return {
       tier: 2,
@@ -377,10 +374,12 @@ export async function classifyAutoPilotIntent(params: {
     const inTok = Math.max(0, Number((rawUsage as { inputTokens?: number })?.inputTokens ?? 0) || 0);
     const outTok = Math.max(0, Number((rawUsage as { outputTokens?: number })?.outputTokens ?? 0) || 0);
     const totTok = Math.max(inTok + outTok, Number((rawUsage as { totalTokens?: number })?.totalTokens ?? 0) || 0);
+
     const cacheTok = Math.max(
       0,
-      Number((rawUsage as { inputTokenDetails?: { cacheReadTokens?: number } })?.inputTokenDetails?.cacheReadTokens ?? 0) ||
-        0,
+      Number(
+        (rawUsage as { inputTokenDetails?: { cacheReadTokens?: number } })?.inputTokenDetails?.cacheReadTokens ?? 0,
+      ) || 0,
     );
 
     const usage: AutoPilotClassifierUsage = {
@@ -429,8 +428,14 @@ export async function classifyAutoPilotIntent(params: {
 }
 
 export function tierToPolicyId(tier: AutoPilotTier): GatewayRoutePolicyId {
-  if (tier === 1) return 'tier_1';
-  if (tier === 3) return 'tier_3';
+  if (tier === 1) {
+    return 'tier_1';
+  }
+
+  if (tier === 3) {
+    return 'tier_3';
+  }
+
   return 'tier_2';
 }
 
@@ -495,17 +500,15 @@ export async function resolveAutoPilotRoute(params: {
 
   // Server-side Free plan Tier-3 lock
   let tierCappedFrom: AutoPilotTier | undefined;
+
   if (params.planTier === 'free' && selectedTier === 3) {
     if (source === 'explicit') {
-      throw new ApiError(
-        'Tier 3 Deep Reasoning is locked on the Free plan. Upgrade to Pro to unlock Tier 3 models.',
-        {
-          status: 403,
-          code: 'tier_3_locked',
-          isRetryable: false,
-          provider: 'ORIX AI',
-        },
-      );
+      throw new ApiError('Tier 3 Deep Reasoning is locked on the Free plan. Upgrade to Pro to unlock Tier 3 models.', {
+        status: 403,
+        code: 'tier_3_locked',
+        isRetryable: false,
+        provider: 'ORIX AI',
+      });
     }
 
     tierCappedFrom = 3;

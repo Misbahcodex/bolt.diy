@@ -21,11 +21,14 @@ export {
   type PlanTierId,
 } from './subscriptions';
 export {
+  buildAutoPilotMarginDetails,
   cancelCreditReservation,
   createCreditReservationSession,
+  ensureMinimumCreditBalance,
   getCreditSummaryForUser,
   getUserPlanTier,
   recordAiAuditLog,
+  recordContinuationAuditLog,
   reserveCreditsForRequest,
   settleCreditReservation,
   shouldEnforceCredits,
@@ -38,3 +41,16 @@ export {
   type CreditUsageLogEntry,
   type UserCreditsPayload,
 } from './credits';
+export {
+  DEFAULT_MAX_CONTINUATIONS_PER_TURN,
+  DEFAULT_MAX_TOKENS_PER_TURN,
+  DEFAULT_TURN_TTL_MINUTES,
+  TURN_BUDGET_EXCEEDED_MESSAGE,
+  addChatTurnUsage,
+  claimChatTurnContinuation,
+  createChatTurn,
+  getTurnLimits,
+  type ChatTurnRecord,
+  type ChatTurnStatus,
+  type ClaimTurnResult,
+} from './turns';

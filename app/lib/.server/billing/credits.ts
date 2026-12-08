@@ -1,10 +1,3 @@
-import type { AutoPilotClassifierUsage, AutoPilotTier, GatewayEndpoint, PlanTier } from '~/lib/.server/ai-gateway';
-import { PUBLIC_GATEWAY_PROVIDER_LABEL } from '~/lib/.server/ai-gateway';
-import { ApiError } from '~/lib/.server/api/errors';
-import { createServiceRoleSupabaseClient } from '~/lib/.server/supabase/admin';
-import { isSupabaseServiceRoleConfigured } from '~/lib/.server/supabase/env';
-import { getTrustedClientIP } from '~/lib/security';
-import { createScopedLogger } from '~/utils/logger';
 import {
   calculateCreditsFromTokenUsage,
   estimateProviderTokenCostUsd,
@@ -12,6 +5,13 @@ import {
   getTierCreditCost,
   roundCredits,
 } from './pricing';
+import type { AutoPilotClassifierUsage, AutoPilotTier, GatewayEndpoint, PlanTier } from '~/lib/.server/ai-gateway';
+import { PUBLIC_GATEWAY_PROVIDER_LABEL } from '~/lib/.server/ai-gateway';
+import { ApiError } from '~/lib/.server/api/errors';
+import { createServiceRoleSupabaseClient } from '~/lib/.server/supabase/admin';
+import { isSupabaseServiceRoleConfigured } from '~/lib/.server/supabase/env';
+import { getTrustedClientIP } from '~/lib/security';
+import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('billing.credits');
 
@@ -92,6 +92,7 @@ export interface CreditReservationSession {
   readonly reservation: CreditReservation | null;
   readonly settled: boolean;
   readonly cancelled: boolean;
+  setTurnId: (turnId: string | null | undefined) => void;
   addUsage: (usage: {
     inputTokens?: number | null;
     outputTokens?: number | null;
@@ -109,14 +110,17 @@ function readEnvFlag(key: string, context?: unknown): string | undefined {
   const cfEnv = (context as { cloudflare?: { env?: Record<string, unknown> } } | undefined)?.cloudflare?.env;
   const cfVal = cfEnv && typeof cfEnv[key] === 'string' ? (cfEnv[key] as string) : undefined;
   const procVal = typeof process !== 'undefined' && process.env ? process.env[key] : undefined;
+
   return cfVal ?? procVal;
 }
 
 export function shouldEnforceCredits(context?: unknown): boolean {
   const explicitFlag = readEnvFlag('ORIX_ENFORCE_CREDITS', context);
+
   if (explicitFlag === 'true') {
     return true;
   }
+
   if (explicitFlag === 'false') {
     return false;
   }
@@ -185,9 +189,13 @@ function getServiceClientOrThrow(context?: unknown) {
 }
 
 function isMissingProvisioningRpcError(error: { code?: string; message?: string } | null | undefined): boolean {
-  if (!error) return false;
+  if (!error) {
+    return false;
+  }
+
   const code = String(error.code ?? '');
   const msg = String(error.message ?? '').toLowerCase();
+
   return (
     code === '42883' ||
     code === 'PGRST202' ||
@@ -220,9 +228,18 @@ async function ensureCreditAccountRow(
 
   // Fallback for existing pre-migration auth.users accounts before migration 20261208000001 is pushed
   try {
-    const adminApi = (supabase as unknown as {
-      auth?: { admin?: { getUserById?: (id: string) => Promise<{ data?: { user?: { id: string; email?: string; user_metadata?: Record<string, unknown> } | null }; error?: { message?: string } | null }> } };
-    }).auth?.admin;
+    const adminApi = (
+      supabase as unknown as {
+        auth?: {
+          admin?: {
+            getUserById?: (id: string) => Promise<{
+              data?: { user?: { id: string; email?: string; user_metadata?: Record<string, unknown> } | null };
+              error?: { message?: string } | null;
+            }>;
+          };
+        };
+      }
+    ).auth?.admin;
 
     if (!adminApi?.getUserById) {
       return null;
@@ -230,45 +247,46 @@ async function ensureCreditAccountRow(
 
     const { data: userRes, error: userErr } = await adminApi.getUserById(userId);
     const authUser = userRes?.user;
+
     if (userErr || !authUser?.email) {
       return null;
     }
 
     const meta = authUser.user_metadata ?? {};
-    const rawFullName = typeof meta.full_name === 'string' && meta.full_name.trim()
-      ? meta.full_name.trim()
-      : typeof meta.name === 'string' && meta.name.trim()
-        ? meta.name.trim()
-        : authUser.email.split('@')[0];
-    const avatarUrl = typeof meta.avatar_url === 'string' && meta.avatar_url.trim()
-      ? meta.avatar_url.trim()
-      : '/avatars/default-avatar.svg';
+
+    const rawFullName =
+      typeof meta.full_name === 'string' && meta.full_name.trim()
+        ? meta.full_name.trim()
+        : typeof meta.name === 'string' && meta.name.trim()
+          ? meta.name.trim()
+          : authUser.email.split('@')[0];
+    const avatarUrl =
+      typeof meta.avatar_url === 'string' && meta.avatar_url.trim()
+        ? meta.avatar_url.trim()
+        : '/avatars/default-avatar.svg';
+
     const country = typeof meta.country === 'string' && meta.country.trim() ? meta.country.trim() : 'PK';
 
-    await supabase
-      .from('profiles')
-      .upsert(
-        {
-          id: userId,
-          email: authUser.email,
-          full_name: rawFullName,
-          avatar_url: avatarUrl,
-          country,
-          plan_tier: 'free',
-        },
-        { onConflict: 'id', ignoreDuplicates: true },
-      );
+    await supabase.from('profiles').upsert(
+      {
+        id: userId,
+        email: authUser.email,
+        full_name: rawFullName,
+        avatar_url: avatarUrl,
+        country,
+        plan_tier: 'free',
+      },
+      { onConflict: 'id', ignoreDuplicates: true },
+    );
 
-    await supabase
-      .from('credit_accounts')
-      .upsert(
-        {
-          user_id: userId,
-          balance: DEFAULT_STARTING_CREDITS,
-          lifetime_granted: DEFAULT_STARTING_CREDITS,
-        },
-        { onConflict: 'user_id', ignoreDuplicates: true },
-      );
+    await supabase.from('credit_accounts').upsert(
+      {
+        user_id: userId,
+        balance: DEFAULT_STARTING_CREDITS,
+        lifetime_granted: DEFAULT_STARTING_CREDITS,
+      },
+      { onConflict: 'user_id', ignoreDuplicates: true },
+    );
 
     const { data: ensuredAccount } = await supabase
       .from('credit_accounts')
@@ -280,19 +298,17 @@ async function ensureCreditAccountRow(
       return null;
     }
 
-    await supabase
-      .from('credit_transactions')
-      .upsert(
-        {
-          account_id: ensuredAccount.id,
-          amount: DEFAULT_STARTING_CREDITS,
-          balance_after: DEFAULT_STARTING_CREDITS,
-          transaction_type: 'bonus',
-          idempotency_key: `welcome_bonus_${userId}`,
-          description: 'Initial Free Starting Credits',
-        },
-        { onConflict: 'idempotency_key', ignoreDuplicates: true },
-      );
+    await supabase.from('credit_transactions').upsert(
+      {
+        account_id: ensuredAccount.id,
+        amount: DEFAULT_STARTING_CREDITS,
+        balance_after: DEFAULT_STARTING_CREDITS,
+        transaction_type: 'bonus',
+        idempotency_key: `welcome_bonus_${userId}`,
+        description: 'Initial Free Starting Credits',
+      },
+      { onConflict: 'idempotency_key', ignoreDuplicates: true },
+    );
 
     return ensuredAccount as Record<string, unknown>;
   } catch (error) {
@@ -305,6 +321,7 @@ function normalizePlanTier(raw: unknown): PlanTier {
   if (raw === 'pro' || raw === 'enterprise') {
     return raw;
   }
+
   return 'free';
 }
 
@@ -315,11 +332,8 @@ export async function getUserPlanTier(userId: string, context?: unknown): Promis
 
   try {
     const supabase = createServiceRoleSupabaseClient(context);
-    const { data, error } = await supabase
-      .from('profiles')
-      .select('plan_tier')
-      .eq('id', userId)
-      .maybeSingle();
+
+    const { data, error } = await supabase.from('profiles').select('plan_tier').eq('id', userId).maybeSingle();
 
     if (error || !data) {
       return 'free';
@@ -374,6 +388,7 @@ export async function getCreditSummaryForUser(userId: string, context?: unknown)
     : null;
 
   let transactions: CreditTransactionEntry[] = [];
+
   if (account) {
     const { data: txRows } = await supabase
       .from('credit_transactions')
@@ -422,6 +437,53 @@ export async function getCreditSummaryForUser(userId: string, context?: unknown)
     transactions,
     usageLogs,
   };
+}
+
+export async function ensureMinimumCreditBalance(params: {
+  userId: string;
+  minCredits: number;
+  context?: unknown;
+}): Promise<number | null> {
+  if (!shouldEnforceCredits(params.context)) {
+    return null;
+  }
+
+  const supabase = getServiceClientOrThrow(params.context);
+
+  const { data: initialAccountRow, error: accountError } = await supabase
+    .from('credit_accounts')
+    .select('id, balance, reserved_balance')
+    .eq('user_id', params.userId)
+    .maybeSingle();
+
+  if (accountError) {
+    throw mapReserveRpcError(accountError.message);
+  }
+
+  const accountRow: Record<string, unknown> | null =
+    (initialAccountRow as Record<string, unknown> | null) ?? (await ensureCreditAccountRow(supabase, params.userId));
+
+  if (!accountRow?.id) {
+    throw new ApiError('No credit account was found for your profile. Please contact support.', {
+      status: 402,
+      code: 'insufficient_credits',
+      isRetryable: false,
+      provider: PUBLIC_GATEWAY_PROVIDER_LABEL,
+    });
+  }
+
+  const availableBalance = Number(accountRow.balance ?? 0);
+
+  if (!Number.isFinite(availableBalance) || availableBalance < params.minCredits) {
+    throw new ApiError('Insufficient ORIX credits remaining. Review your credit balance or plan to continue.', {
+      status: 402,
+      code: 'insufficient_credits',
+      isRetryable: false,
+      provider: PUBLIC_GATEWAY_PROVIDER_LABEL,
+    });
+  }
+
+  return availableBalance;
 }
 
 export async function reserveCreditsForRequest(params: {
@@ -510,6 +572,7 @@ export async function settleCreditReservation(params: {
   }
 
   const payload = data as Record<string, unknown>;
+
   return {
     status: String(payload.status ?? 'success'),
     reservationId: String(payload.reservation_id ?? params.reservationId),
@@ -545,6 +608,7 @@ export async function cancelCreditReservation(params: {
   }
 
   const payload = data as Record<string, unknown>;
+
   return {
     status: String(payload.status ?? 'success'),
     reservationId: String(payload.reservation_id ?? params.reservationId),
@@ -558,6 +622,7 @@ export async function cancelCreditReservation(params: {
 export async function recordAiAuditLog(params: {
   userId: string;
   conversationId?: string | null;
+  turnId?: string | null;
   endpoint: GatewayEndpoint;
   provider: string;
   model: string;
@@ -578,12 +643,13 @@ export async function recordAiAuditLog(params: {
 
   try {
     const supabase = createServiceRoleSupabaseClient(params.context);
-    const ipAddress = params.request ? getTrustedClientIP(params.request, params.context) ?? null : null;
+    const ipAddress = params.request ? (getTrustedClientIP(params.request, params.context) ?? null) : null;
     const userAgent = params.request?.headers.get('user-agent')?.slice(0, 255) ?? null;
 
     await supabase.from('api_audit_logs').insert({
       user_id: params.userId,
       conversation_id: params.conversationId ?? null,
+      turn_id: params.turnId ?? null,
       endpoint: params.endpoint,
       provider: params.provider,
       model: params.model,
@@ -603,6 +669,143 @@ export async function recordAiAuditLog(params: {
   }
 }
 
+export function buildAutoPilotMarginDetails(params: {
+  provider: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  totalTokens: number;
+  billedCredits: number;
+  turnId?: string | null;
+  tier?: AutoPilotTier;
+  routingSource?: string;
+  planTier?: PlanTier;
+  classifierUsage?: AutoPilotClassifierUsage;
+  isContinuation?: boolean;
+  turnCreditsCharged?: number;
+  extraErrorDetails?: string;
+  context?: unknown;
+}): string | null {
+  const clf = params.classifierUsage;
+  const combinedIn = params.inputTokens + (clf?.inputTokens ?? 0);
+  const combinedOut = params.outputTokens + (clf?.outputTokens ?? 0);
+  const combinedCache = params.cacheReadTokens + (clf?.cacheReadTokens ?? 0);
+  const combinedTotal = params.totalTokens + (clf?.totalTokens ?? 0);
+
+  if (params.tier === undefined && !clf && !params.isContinuation && !params.turnId) {
+    return params.extraErrorDetails ?? null;
+  }
+
+  const actualTokenCostCredits = calculateCreditsFromTokenUsage(
+    {
+      inputTokens: combinedIn,
+      outputTokens: combinedOut,
+      cacheReadTokens: combinedCache,
+      totalTokens: combinedTotal,
+    },
+    params.context,
+  );
+  const estimatedUsdCost = Number(
+    (
+      estimateProviderTokenCostUsd({
+        provider: params.provider,
+        model: params.model,
+        inputTokens: params.inputTokens,
+        outputTokens: params.outputTokens,
+        cacheReadTokens: params.cacheReadTokens,
+      }) +
+      (clf
+        ? estimateProviderTokenCostUsd({
+            provider: clf.provider,
+            model: clf.model,
+            inputTokens: clf.inputTokens,
+            outputTokens: clf.outputTokens,
+            cacheReadTokens: clf.cacheReadTokens,
+          })
+        : 0)
+    ).toFixed(6),
+  );
+
+  return JSON.stringify({
+    telemetryKind: 'autopilot_margin',
+    ...(params.turnId ? { turnId: params.turnId } : {}),
+    ...(params.isContinuation ? { isContinuation: true } : {}),
+    ...(params.tier !== undefined ? { tier: params.tier } : {}),
+    ...(params.routingSource ? { routingSource: params.routingSource } : {}),
+    ...(params.planTier ? { planTier: params.planTier } : {}),
+    billedCredits: roundCredits(params.billedCredits),
+    ...(params.turnCreditsCharged !== undefined ? { turnCreditsCharged: roundCredits(params.turnCreditsCharged) } : {}),
+    actualTokenCostCredits,
+    estimatedUsdCost,
+    generationTokens: {
+      inputTokens: params.inputTokens,
+      outputTokens: params.outputTokens,
+      cacheReadTokens: params.cacheReadTokens,
+      totalTokens: params.totalTokens,
+    },
+    ...(clf ? { classifierTokens: clf } : {}),
+    ...(params.extraErrorDetails ? { errorDetails: params.extraErrorDetails.slice(0, 400) } : {}),
+  });
+}
+
+export async function recordContinuationAuditLog(params: {
+  userId: string;
+  turnId: string;
+  tier: AutoPilotTier;
+  planTier?: PlanTier;
+  turnCreditsCharged?: number;
+  endpoint: GatewayEndpoint;
+  provider: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  totalTokens: number;
+  durationMs: number;
+  statusCode: number;
+  errorCode?: string | null;
+  extraErrorDetails?: string;
+  request?: Request;
+  context?: unknown;
+}): Promise<void> {
+  const details = buildAutoPilotMarginDetails({
+    provider: params.provider,
+    model: params.model,
+    inputTokens: params.inputTokens,
+    outputTokens: params.outputTokens,
+    cacheReadTokens: params.cacheReadTokens,
+    totalTokens: params.totalTokens,
+    billedCredits: 0,
+    turnId: params.turnId,
+    tier: params.tier,
+    routingSource: 'turn-continuation',
+    planTier: params.planTier,
+    isContinuation: true,
+    turnCreditsCharged: params.turnCreditsCharged,
+    extraErrorDetails: params.extraErrorDetails,
+    context: params.context,
+  });
+
+  await recordAiAuditLog({
+    userId: params.userId,
+    turnId: params.turnId,
+    endpoint: params.endpoint,
+    provider: params.provider,
+    model: params.model,
+    promptTokens: params.inputTokens,
+    completionTokens: params.outputTokens,
+    totalTokens: params.totalTokens,
+    creditsCharged: 0,
+    durationMs: params.durationMs,
+    statusCode: params.statusCode,
+    errorCode: params.errorCode,
+    internalErrorDetails: details,
+    request: params.request,
+    context: params.context,
+  });
+}
+
 export async function createCreditReservationSession(params: {
   userId: string;
   endpoint: GatewayEndpoint;
@@ -616,11 +819,13 @@ export async function createCreditReservationSession(params: {
   classifierUsage?: AutoPilotClassifierUsage;
   idempotencyKey: string;
   conversationId?: string | null;
+  turnId?: string | null;
   request?: Request;
   context?: unknown;
 }): Promise<CreditReservationSession> {
   const startedAt = Date.now();
   const enforced = shouldEnforceCredits(params.context);
+
   let activeProvider = params.provider || PUBLIC_GATEWAY_PROVIDER_LABEL;
   let activeModel = params.model || 'managed-auto';
 
@@ -632,10 +837,10 @@ export async function createCreditReservationSession(params: {
         : undefined;
 
   let reservation: CreditReservation | null = null;
+
   if (enforced) {
     const amount =
-      fixedTierCost ??
-      estimateReservationCredits(params.endpoint, params.estimatedPromptChars ?? 0, params.context);
+      fixedTierCost ?? estimateReservationCredits(params.endpoint, params.estimatedPromptChars ?? 0, params.context);
     reservation = await reserveCreditsForRequest({
       userId: params.userId,
       endpoint: params.endpoint,
@@ -647,6 +852,7 @@ export async function createCreditReservationSession(params: {
     });
   }
 
+  let activeTurnId: string | null = params.turnId ?? null;
   let inputTokens = 0;
   let outputTokens = 0;
   let cacheReadTokens = 0;
@@ -656,60 +862,26 @@ export async function createCreditReservationSession(params: {
   let finalizationPromise: Promise<CreditSettlementResult | null> | null = null;
 
   const buildMarginDetails = (billedCredits: number, extraErrorDetails?: string): string | null => {
-    const clf = params.classifierUsage;
-    const combinedIn = inputTokens + (clf?.inputTokens ?? 0);
-    const combinedOut = outputTokens + (clf?.outputTokens ?? 0);
-    const combinedCache = cacheReadTokens + (clf?.cacheReadTokens ?? 0);
-    const combinedTotal = totalTokens + (clf?.totalTokens ?? 0);
-
-    if (params.tier === undefined && fixedTierCost === undefined && !clf) {
+    if (params.tier === undefined && fixedTierCost === undefined && !params.classifierUsage && !activeTurnId) {
       return extraErrorDetails ?? null;
     }
 
-    const actualTokenCostCredits = calculateCreditsFromTokenUsage(
-      {
-        inputTokens: combinedIn,
-        outputTokens: combinedOut,
-        cacheReadTokens: combinedCache,
-        totalTokens: combinedTotal,
-      },
-      params.context,
-    );
-    const estimatedUsdCost = Number(
-      (
-        estimateProviderTokenCostUsd({
-          provider: activeProvider,
-          model: activeModel,
-          inputTokens,
-          outputTokens,
-          cacheReadTokens,
-        }) +
-        (clf
-          ? estimateProviderTokenCostUsd({
-              provider: clf.provider,
-              model: clf.model,
-              inputTokens: clf.inputTokens,
-              outputTokens: clf.outputTokens,
-              cacheReadTokens: clf.cacheReadTokens,
-            })
-          : 0)
-      ).toFixed(6),
-    );
-
-    const payload = {
-      telemetryKind: 'autopilot_margin',
-      ...(params.tier !== undefined ? { tier: params.tier } : {}),
-      ...(params.routingSource ? { routingSource: params.routingSource } : {}),
-      ...(params.planTier ? { planTier: params.planTier } : {}),
-      billedCredits: roundCredits(billedCredits),
-      actualTokenCostCredits,
-      estimatedUsdCost,
-      generationTokens: { inputTokens, outputTokens, cacheReadTokens, totalTokens },
-      ...(clf ? { classifierTokens: clf } : {}),
-      ...(extraErrorDetails ? { errorDetails: extraErrorDetails.slice(0, 400) } : {}),
-    };
-
-    return JSON.stringify(payload);
+    return buildAutoPilotMarginDetails({
+      provider: activeProvider,
+      model: activeModel,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      totalTokens,
+      billedCredits,
+      turnId: activeTurnId,
+      tier: params.tier,
+      routingSource: params.routingSource,
+      planTier: params.planTier,
+      classifierUsage: params.classifierUsage,
+      extraErrorDetails,
+      context: params.context,
+    });
   };
 
   const session: CreditReservationSession = {
@@ -725,15 +897,22 @@ export async function createCreditReservationSession(params: {
     get cancelled() {
       return cancelled;
     },
+    setTurnId(turnId) {
+      activeTurnId = turnId ?? null;
+    },
     addUsage(usage) {
       inputTokens += Math.max(0, Number(usage.inputTokens ?? 0) || 0);
       outputTokens += Math.max(0, Number(usage.outputTokens ?? 0) || 0);
       cacheReadTokens += Math.max(0, Number(usage.cacheReadTokens ?? 0) || 0);
+
       const addedTotal = Number(usage.totalTokens ?? 0) || 0;
-      totalTokens += addedTotal > 0 ? addedTotal : (Number(usage.inputTokens ?? 0) || 0) + (Number(usage.outputTokens ?? 0) || 0);
+      totalTokens +=
+        addedTotal > 0 ? addedTotal : (Number(usage.inputTokens ?? 0) || 0) + (Number(usage.outputTokens ?? 0) || 0);
+
       if (usage.provider) {
         activeProvider = usage.provider;
       }
+
       if (usage.model) {
         activeModel = usage.model;
       }
@@ -742,20 +921,20 @@ export async function createCreditReservationSession(params: {
       if (settled || cancelled) {
         return null;
       }
+
       if (finalizationPromise) {
         return finalizationPromise;
       }
 
       finalizationPromise = (async () => {
         settled = true;
+
         const actualChargeCredits =
           fixedTierCost ??
-          calculateCreditsFromTokenUsage(
-            { inputTokens, outputTokens, cacheReadTokens, totalTokens },
-            params.context,
-          );
+          calculateCreditsFromTokenUsage({ inputTokens, outputTokens, cacheReadTokens, totalTokens }, params.context);
 
         let settlement: CreditSettlementResult | null = null;
+
         if (reservation) {
           settlement = await settleCreditReservation({
             reservationId: reservation.reservationId,
@@ -772,6 +951,7 @@ export async function createCreditReservationSession(params: {
         await recordAiAuditLog({
           userId: params.userId,
           conversationId: params.conversationId,
+          turnId: activeTurnId,
           endpoint: params.endpoint,
           provider: activeProvider,
           model: activeModel,
@@ -795,6 +975,7 @@ export async function createCreditReservationSession(params: {
       if (settled || cancelled) {
         return;
       }
+
       if (finalizationPromise) {
         await finalizationPromise;
         return;
@@ -802,6 +983,7 @@ export async function createCreditReservationSession(params: {
 
       finalizationPromise = (async () => {
         cancelled = true;
+
         if (reservation) {
           try {
             await cancelCreditReservation({
@@ -811,7 +993,10 @@ export async function createCreditReservationSession(params: {
               context: params.context,
             });
           } catch (err) {
-            logger.error('Failed to cancel credit reservation cleanly', err instanceof Error ? err.message : String(err));
+            logger.error(
+              'Failed to cancel credit reservation cleanly',
+              err instanceof Error ? err.message : String(err),
+            );
           }
         }
 
@@ -820,6 +1005,7 @@ export async function createCreditReservationSession(params: {
         await recordAiAuditLog({
           userId: params.userId,
           conversationId: params.conversationId,
+          turnId: activeTurnId,
           endpoint: params.endpoint,
           provider: activeProvider,
           model: activeModel,
@@ -844,14 +1030,17 @@ export async function createCreditReservationSession(params: {
       if (settled || cancelled) {
         return null;
       }
+
       if (totalTokens > 0 || outputTokens > 0) {
         return session.settle(wasAborted ? 499 : 200);
       }
+
       await session.cancel(
         wasAborted ? 'Client aborted before token generation' : 'Stream ended with zero token usage',
         wasAborted ? 499 : 500,
         wasAborted ? 'aborted' : 'empty_stream',
       );
+
       return null;
     },
   };

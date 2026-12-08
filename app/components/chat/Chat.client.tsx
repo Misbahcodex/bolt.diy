@@ -311,6 +311,28 @@ export const ChatImpl = memo(
     const requestSettingsRef = useRef(requestSettings);
     requestSettingsRef.current = requestSettings;
 
+    const activeTurnIdRef = useRef<string | null>(null);
+    const nextSendIsAutoContinuationRef = useRef(false);
+    const budgetExceededTurnRef = useRef(false);
+
+    const resetTurnTracking = useCallback(() => {
+      activeTurnIdRef.current = null;
+      nextSendIsAutoContinuationRef.current = false;
+      budgetExceededTurnRef.current = false;
+    }, []);
+
+    const shouldContinueToolTurn = useCallback((options: { messages: UIMessage[] }) => {
+      if (budgetExceededTurnRef.current) {
+        nextSendIsAutoContinuationRef.current = false;
+        return false;
+      }
+
+      const shouldContinue = shouldContinueAfterToolResults(options);
+      nextSendIsAutoContinuationRef.current = shouldContinue && Boolean(activeTurnIdRef.current);
+
+      return shouldContinue;
+    }, []);
+
     const [transport] = useState(
       () =>
         new DefaultChatTransport({
@@ -319,9 +341,14 @@ export const ChatImpl = memo(
           // Read the latest project files on send without subscribing the chat UI to file updates.
           body: () => {
             const settings = requestSettingsRef.current;
+            const isAutoContinuation = nextSendIsAutoContinuationRef.current;
+            nextSendIsAutoContinuationRef.current = false;
+
+            const turnId = isAutoContinuation ? (activeTurnIdRef.current ?? undefined) : undefined;
 
             return {
               ...settings,
+              ...(turnId ? { turnId } : {}),
               files: getChatRequestFiles(
                 workbenchStore.files.get(),
                 settings.chatMode === 'build' && settings.agentMode,
@@ -347,6 +374,24 @@ export const ChatImpl = memo(
        * instead, and ProgressCompilation renders whatever this holds.
        */
       onData: (part) => {
+        if (part.type === 'data-turn') {
+          const turnData = part.data as { turnId?: string; status?: string } | undefined;
+
+          if (turnData?.status === 'budget_exceeded') {
+            budgetExceededTurnRef.current = true;
+            activeTurnIdRef.current = null;
+            nextSendIsAutoContinuationRef.current = false;
+          } else if (turnData?.status === 'completed' || turnData?.status === 'failed') {
+            activeTurnIdRef.current = null;
+            nextSendIsAutoContinuationRef.current = false;
+          } else if (typeof turnData?.turnId === 'string' && turnData.turnId) {
+            activeTurnIdRef.current = turnData.turnId;
+            budgetExceededTurnRef.current = false;
+          }
+
+          return;
+        }
+
         if (part.type === 'data-usage') {
           const usageData = part.data as { remainingBalance?: number; creditsCharged?: number } | undefined;
 
@@ -367,8 +412,9 @@ export const ChatImpl = memo(
         }
       },
 
-      sendAutomaticallyWhen: shouldContinueAfterToolResults,
+      sendAutomaticallyWhen: shouldContinueToolTurn,
       onError: (e) => {
+        resetTurnTracking();
         setFakeLoading(false);
         handleError(e, 'chat');
       },
@@ -688,6 +734,7 @@ export const ChatImpl = memo(
          * queued afterward and do not delay the first response.
          */
         try {
+          resetTurnTracking();
           parseMessages(messages, false, chatMode === 'build');
           await workbenchStore.waitForFileActions();
           await sendChatMessage(pendingMessage);
@@ -697,7 +744,7 @@ export const ChatImpl = memo(
           setFakeLoading(false);
         }
       })();
-    }, [messages, sendChatMessage, chatMode]);
+    }, [messages, sendChatMessage, chatMode, resetTurnTracking]);
 
     useEffect(() => {
       const prompt = searchParams.get('prompt');
@@ -706,6 +753,7 @@ export const ChatImpl = memo(
 
       if (prompt) {
         setSearchParams({});
+        resetTurnTracking();
         runAnimation();
         void sendChatMessage(
           createMessage({
@@ -714,7 +762,7 @@ export const ChatImpl = memo(
           }) as any,
         );
       }
-    }, [model, provider, searchParams]);
+    }, [model, provider, searchParams, resetTurnTracking]);
 
     const { enhancingPrompt, promptEnhanced, enhancePrompt, resetEnhancer } = usePromptEnhancer();
     const { parsedMessages, parseMessages, resetParsedMessages } = useMessageParser();
@@ -821,8 +869,9 @@ export const ChatImpl = memo(
     useEffect(() => {
       if (chatChanged) {
         clearTerminalContext();
+        resetTurnTracking();
       }
-    }, [chatChanged]);
+    }, [chatChanged, resetTurnTracking]);
 
     /*
      * Pre-fill the textarea with the follow-up prompt set by ImportZipButton before the
@@ -1067,6 +1116,8 @@ export const ChatImpl = memo(
         return;
       }
 
+      resetTurnTracking();
+
       let finalMessageContent = messageContent;
 
       if (selectedElement) {
@@ -1295,7 +1346,13 @@ export const ChatImpl = memo(
       setSecureCookie('selectedProvider', newProvider.name, { expires: 30 });
     };
 
-    const append = useCallback((message: UIMessage) => sendChatMessage(message), [sendChatMessage]);
+    const append = useCallback(
+      (message: UIMessage) => {
+        resetTurnTracking();
+        return sendChatMessage(message);
+      },
+      [resetTurnTracking, sendChatMessage],
+    );
 
     const displayMessages = useMemo(
       () =>

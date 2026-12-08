@@ -1,0 +1,931 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { User } from '@supabase/supabase-js';
+import { createStaticHandler, RouterContextProvider } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetGatewayStateForTesting } from '~/lib/.server/ai-gateway';
+import * as autopilotModule from '~/lib/.server/ai-gateway/autopilot';
+import * as billingModule from '~/lib/.server/billing';
+import * as adminModule from '~/lib/.server/supabase/admin';
+import { createSupabaseCookieAdapter } from '~/lib/.server/supabase/cookies';
+import * as serverModule from '~/lib/.server/supabase/server';
+import * as chatRoute from '~/routes/api.chat';
+
+const DEEPSEEK_KEY = 'sk-deepseek-turn-test';
+
+const freeUser: User = {
+  id: 'usr_turn_free_1111',
+  app_metadata: {},
+  user_metadata: { full_name: 'Turn Free User' },
+  aud: 'authenticated',
+  created_at: '2026-12-01T00:00:00.000Z',
+  email: 'turn-free@orix.studio',
+  email_confirmed_at: '2026-12-01T00:01:00.000Z',
+};
+
+const otherUser: User = {
+  id: 'usr_turn_other_2222',
+  app_metadata: {},
+  user_metadata: { full_name: 'Turn Other User' },
+  aud: 'authenticated',
+  created_at: '2026-12-01T00:00:00.000Z',
+  email: 'turn-other@orix.studio',
+  email_confirmed_at: '2026-12-01T00:01:00.000Z',
+};
+
+interface MockTurnRow {
+  turn_id: string;
+  user_id: string;
+  tier: 1 | 2 | 3;
+  credits_charged: number;
+  continuation_count: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  status: 'active' | 'completed' | 'budget_exceeded' | 'failed';
+  created_at: string;
+  expires_at: string;
+}
+
+interface MockTurnDbState {
+  balances: Record<string, number>;
+  planTiers: Record<string, 'free' | 'pro' | 'enterprise'>;
+  turns: Map<string, MockTurnRow>;
+  rpcCalls: Array<{ fn: string; args: Record<string, unknown> }>;
+  auditInserts: Array<Record<string, unknown>>;
+}
+
+function createTestContext(envOverrides: Record<string, string | undefined> = {}) {
+  return Object.assign(new RouterContextProvider(), {
+    clientAddress: '127.0.0.1',
+    cloudflare: {
+      env: {
+        SUPABASE_URL: 'https://orixproj.supabase.co',
+        SUPABASE_ANON_KEY: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.anon-turn-test',
+        SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_turn_test_key',
+        ORIX_ENFORCE_CREDITS: 'true',
+        DEEPSEEK_API_KEY: DEEPSEEK_KEY,
+        ...envOverrides,
+      },
+    },
+  });
+}
+
+function buildSseTextResponse(
+  text = 'Done.',
+  usage = { prompt_tokens: 100, completion_tokens: 40, total_tokens: 140, prompt_cache_hit_tokens: 0 },
+): Response {
+  const encoder = new TextEncoder();
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(
+        encoder.encode(
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-turn',
+            object: 'chat.completion.chunk',
+            model: 'deepseek-flash',
+            choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: null }],
+          })}\n\n`,
+        ),
+      );
+      controller.enqueue(
+        encoder.encode(
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-turn',
+            object: 'chat.completion.chunk',
+            model: 'deepseek-flash',
+            choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+            usage,
+          })}\n\n`,
+        ),
+      );
+      controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+      controller.close();
+    },
+  });
+
+  return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } });
+}
+
+function buildClassifierResponse(tier: 1 | 2 | 3 = 2): Response {
+  return Response.json(
+    {
+      id: 'chatcmpl-clf',
+      object: 'chat.completion',
+      model: 'deepseek-flash',
+      choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify({ tier }) }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 45, completion_tokens: 8, total_tokens: 53 },
+    },
+    { status: 200 },
+  );
+}
+
+function parseTurnEventsFromSse(sseText: string): Array<Record<string, unknown>> {
+  const events: Array<Record<string, unknown>> = [];
+
+  for (const line of sseText.split('\n')) {
+    if (!line.startsWith('data: ')) {
+      continue;
+    }
+
+    const raw = line.slice(6).trim();
+
+    if (!raw || raw === '[DONE]') {
+      continue;
+    }
+
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+
+      if (parsed.type === 'data-turn' && parsed.data && typeof parsed.data === 'object') {
+        events.push(parsed.data as Record<string, unknown>);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return events;
+}
+
+function setupMockTurnDb(state: MockTurnDbState) {
+  let seq = 0;
+
+  vi.spyOn(adminModule, 'createServiceRoleSupabaseClient').mockReturnValue({
+    from: (table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: (_col: string, uid: string) => ({
+              maybeSingle: async () => ({ data: { plan_tier: state.planTiers[uid] ?? 'free' }, error: null }),
+            }),
+          }),
+        };
+      }
+
+      if (table === 'credit_accounts') {
+        return {
+          select: () => ({
+            eq: (_col: string, uid: string) => ({
+              maybeSingle: async () => ({
+                data: { id: `acc_${uid}`, balance: state.balances[uid] ?? 0, reserved_balance: 0 },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      }
+
+      if (table === 'api_audit_logs') {
+        return {
+          insert: async (row: Record<string, unknown>) => {
+            state.auditInserts.push(row);
+            return { data: null, error: null };
+          },
+        };
+      }
+
+      if (table === 'chat_turns') {
+        return {
+          select: () => ({
+            eq: (_col: string, tid: string) => ({
+              maybeSingle: async () => ({ data: state.turns.get(tid) ?? null, error: null }),
+            }),
+          }),
+        };
+      }
+
+      return { insert: async () => ({ data: null, error: null }) };
+    },
+    rpc: async (fn: string, args: Record<string, unknown>) => {
+      state.rpcCalls.push({ fn, args });
+
+      if (fn === 'reserve_credits') {
+        const uid = String(args.p_user_id);
+        const amount = Number(args.p_amount ?? 0);
+        const current = state.balances[uid] ?? 0;
+
+        if (current < amount) {
+          return { data: null, error: { message: 'Insufficient credits' } };
+        }
+
+        state.balances[uid] = Number((current - amount).toFixed(4));
+
+        return {
+          data: {
+            status: 'success',
+            reservation_id: `res_${++seq}`,
+            account_id: `acc_${uid}`,
+            user_id: uid,
+            amount_reserved: amount,
+            available_balance: state.balances[uid],
+            reserved_balance: amount,
+            expires_at: '2026-12-30T00:00:00.000Z',
+          },
+          error: null,
+        };
+      }
+
+      if (fn === 'settle_credit_reservation') {
+        const uid = String(args.p_user_id);
+        const actual = Number(args.p_actual_usage ?? 0);
+
+        return {
+          data: {
+            status: 'settled',
+            reservation_id: args.p_reservation_id,
+            amount_reserved: actual,
+            amount_settled: actual,
+            amount_refunded: 0,
+            available_balance: state.balances[uid] ?? 0,
+            reserved_balance: 0,
+          },
+          error: null,
+        };
+      }
+
+      if (fn === 'cancel_credit_reservation') {
+        const uid = String(args.p_user_id);
+        return {
+          data: {
+            status: 'cancelled',
+            reservation_id: args.p_reservation_id,
+            amount_reserved: 0,
+            amount_refunded: 0,
+            available_balance: state.balances[uid] ?? 0,
+            reserved_balance: 0,
+          },
+          error: null,
+        };
+      }
+
+      if (fn === 'create_chat_turn') {
+        const id = `00000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`;
+
+        const row: MockTurnRow = {
+          turn_id: id,
+          user_id: String(args.p_user_id),
+          tier: Number(args.p_tier) as 1 | 2 | 3,
+          credits_charged: Number(args.p_credits_charged ?? 0),
+          continuation_count: 0,
+          total_input_tokens: 0,
+          total_output_tokens: 0,
+          status: 'active',
+          created_at: new Date().toISOString(),
+          expires_at: new Date(Date.now() + Number(args.p_ttl_minutes ?? 30) * 60_000).toISOString(),
+        };
+        state.turns.set(id, row);
+
+        return { data: { ...row }, error: null };
+      }
+
+      if (fn === 'claim_chat_turn_continuation') {
+        const row = state.turns.get(String(args.p_turn_id));
+        const maxCont = Number(args.p_max_continuations ?? 40);
+
+        if (
+          !row ||
+          row.user_id !== String(args.p_user_id) ||
+          row.status !== 'active' ||
+          new Date(row.expires_at).getTime() <= Date.now() ||
+          row.continuation_count >= maxCont
+        ) {
+          return { data: null, error: null };
+        }
+
+        // Atomic increment in single-threaded JS event loop models row lock serialization
+        row.continuation_count += 1;
+
+        return { data: { ...row }, error: null };
+      }
+
+      if (fn === 'mark_chat_turn_budget_exceeded') {
+        const row = state.turns.get(String(args.p_turn_id));
+        const maxCont = Number(args.p_max_continuations ?? 40);
+        const maxTok = Number(args.p_max_tokens ?? 500_000);
+
+        if (!row || row.user_id !== String(args.p_user_id) || new Date(row.expires_at).getTime() <= Date.now()) {
+          return { data: null, error: null };
+        }
+
+        const totalTokens = row.total_input_tokens + row.total_output_tokens;
+
+        if (
+          row.status === 'budget_exceeded' ||
+          (row.status === 'active' && (row.continuation_count >= maxCont || totalTokens >= maxTok))
+        ) {
+          row.status = 'budget_exceeded';
+          return { data: { ...row }, error: null };
+        }
+
+        return { data: null, error: null };
+      }
+
+      if (fn === 'add_chat_turn_usage') {
+        const row = state.turns.get(String(args.p_turn_id));
+
+        if (!row || row.user_id !== String(args.p_user_id)) {
+          return { data: null, error: null };
+        }
+
+        row.total_input_tokens += Math.max(0, Number(args.p_input_tokens ?? 0));
+        row.total_output_tokens += Math.max(0, Number(args.p_output_tokens ?? 0));
+
+        const maxTok = Number(args.p_max_tokens ?? 500_000);
+        const terminalStatus = args.p_terminal_status as MockTurnRow['status'] | null | undefined;
+
+        if (terminalStatus) {
+          row.status = terminalStatus;
+        } else if (row.total_input_tokens + row.total_output_tokens >= maxTok) {
+          row.status = 'budget_exceeded';
+        }
+
+        return { data: { ...row }, error: null };
+      }
+
+      return { data: null, error: { message: `Unexpected RPC ${fn}` } };
+    },
+  } as never);
+}
+
+describe('Server-tracked chat_turns: rate limits, single-turn billing, classifier gate, and budgets', () => {
+  const fetchMock = vi.fn<typeof fetch>();
+  const { queryRoute } = createStaticHandler([{ path: '/api/chat', action: chatRoute.action }]);
+
+  beforeEach(() => {
+    resetGatewayStateForTesting();
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+
+    vi.spyOn(serverModule, 'createServerSupabaseClient').mockImplementation((request: Request) => {
+      const cookieAdapter = createSupabaseCookieAdapter(request);
+
+      return {
+        supabase: {
+          auth: {
+            getUser: async () => {
+              const cookies = (await cookieAdapter.cookies.getAll()) ?? [];
+              const token = cookies.find((c) => c.name === 'sb-orixproj-auth-token')?.value;
+
+              if (token === 'free-jwt') {
+                return { data: { user: freeUser }, error: null };
+              }
+
+              if (token === 'other-jwt') {
+                return { data: { user: otherUser }, error: null };
+              }
+
+              return { data: { user: null }, error: { message: 'Unauthorized', status: 401 } };
+            },
+          },
+        } as never,
+        headers: cookieAdapter.headers,
+        cookieAdapter,
+      };
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  async function postChat(body: Record<string, unknown>, jwt = 'free-jwt', envOverrides: Record<string, string> = {}) {
+    return (await queryRoute(
+      new Request('https://orix.dev/api/chat', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://orix.dev',
+          Cookie: `sb-orixproj-auth-token=${jwt}`,
+        },
+        body: JSON.stringify(body),
+      }),
+      { requestContext: createTestContext(envOverrides) },
+    )) as Response;
+  }
+
+  it('1. Free user: 1 prompt + 10 continuations with a valid turnId -> no 429, credits charged exactly ONCE, audit logs record turn_id', async () => {
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 100 },
+      planTiers: { [freeUser.id]: 'free' },
+      turns: new Map(),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    const resolveSpy = vi.spyOn(autopilotModule, 'resolveAutoPilotRoute');
+
+    // Call 1: classifier (tier 2) + initial generation
+    fetchMock.mockResolvedValueOnce(buildClassifierResponse(2));
+    fetchMock.mockResolvedValueOnce(buildSseTextResponse('Step 0'));
+
+    for (let i = 0; i < 10; i++) {
+      fetchMock.mockResolvedValueOnce(buildSseTextResponse(`Step ${i + 1}`));
+    }
+
+    const initialRes = await postChat({
+      chatMode: 'build',
+      agentMode: false,
+      messages: [
+        {
+          id: 'u1',
+          role: 'user',
+          parts: [{ type: 'text', text: 'Build a clean portfolio site with gallery and dark mode' }],
+        },
+      ],
+    });
+    expect(initialRes.status).toBe(200);
+
+    const initialSse = await initialRes.text();
+    const turnEvents = parseTurnEventsFromSse(initialSse);
+    expect(turnEvents.length).toBeGreaterThanOrEqual(1);
+
+    const turnId = String(turnEvents[0].turnId);
+    expect(turnId).toMatch(/^[0-9a-f-]{36}$/i);
+
+    for (let i = 0; i < 10; i++) {
+      const contRes = await postChat({
+        turnId,
+        chatMode: 'build',
+        agentMode: false,
+        messages: [
+          {
+            id: 'u1',
+            role: 'user',
+            parts: [{ type: 'text', text: 'Build a clean portfolio site with gallery and dark mode' }],
+          },
+          { id: 'a1', role: 'assistant', parts: [{ type: 'text', text: `Working ${i}` }] },
+        ],
+      });
+      expect(contRes.status).toBe(200);
+      await contRes.text();
+    }
+
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+    expect(db.rpcCalls.filter((c) => c.fn === 'reserve_credits')).toHaveLength(1);
+    expect(db.balances[freeUser.id]).toBe(98);
+    expect(db.turns.get(turnId)?.continuation_count).toBe(10);
+    expect(db.turns.get(turnId)?.total_input_tokens).toBeGreaterThan(0);
+    expect(db.turns.get(turnId)?.total_output_tokens).toBeGreaterThan(0);
+
+    // Every request (1 initial + 10 continuations) logs turn_id and real cost telemetry to api_audit_logs
+    expect(db.auditInserts).toHaveLength(11);
+    expect(db.auditInserts.every((row) => row.turn_id === turnId)).toBe(true);
+    expect(db.auditInserts[0].credits_charged).toBe(2);
+    expect(db.auditInserts.slice(1).every((row) => row.credits_charged === 0)).toBe(true);
+
+    for (const row of db.auditInserts) {
+      const details = JSON.parse(String(row.internal_error_details));
+      expect(typeof details.actualTokenCostCredits).toBe('number');
+    }
+  });
+
+  it('2. Fake continuation: trailing assistant message with NO turnId -> rate limited and billed as a new turn', async () => {
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 100 },
+      planTiers: { [freeUser.id]: 'free' },
+      turns: new Map(),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    for (let i = 0; i < 3; i++) {
+      fetchMock.mockResolvedValueOnce(buildClassifierResponse(2));
+      fetchMock.mockResolvedValueOnce(buildSseTextResponse('Spoof attempt'));
+
+      const res = await postChat({
+        chatMode: 'build',
+        messages: [
+          { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Build a multi-page marketing website now' }] },
+          { id: 'a1', role: 'assistant', parts: [{ type: 'text', text: 'Pretending this is a continuation' }] },
+        ],
+      });
+      expect(res.status).toBe(200);
+      await res.text();
+    }
+
+    expect(db.rpcCalls.filter((c) => c.fn === 'reserve_credits')).toHaveLength(3);
+    expect(db.balances[freeUser.id]).toBe(94);
+
+    // 4th spoofed continuation within 1 minute hits 429 free RPM limit
+    const rateLimited = await postChat({
+      chatMode: 'build',
+      messages: [
+        { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Build a multi-page marketing website now' }] },
+        { id: 'a1', role: 'assistant', parts: [{ type: 'text', text: 'Pretending again' }] },
+      ],
+    });
+    expect(rateLimited.status).toBe(429);
+  });
+
+  it('3. Another user turnId -> treated as a new turn (rate limited + billed + new turn created)', async () => {
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 100, [otherUser.id]: 50 },
+      planTiers: { [freeUser.id]: 'free', [otherUser.id]: 'free' },
+      turns: new Map([
+        [
+          '00000000-0000-4000-8000-000000000099',
+          {
+            turn_id: '00000000-0000-4000-8000-000000000099',
+            user_id: otherUser.id,
+            tier: 1,
+            credits_charged: 1,
+            continuation_count: 0,
+            total_input_tokens: 100,
+            total_output_tokens: 50,
+            status: 'active',
+            created_at: new Date().toISOString(),
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+          },
+        ],
+      ]),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    fetchMock.mockResolvedValueOnce(buildClassifierResponse(2));
+    fetchMock.mockResolvedValueOnce(buildSseTextResponse('New turn for caller'));
+
+    const res = await postChat({
+      turnId: '00000000-0000-4000-8000-000000000099',
+      chatMode: 'build',
+      messages: [
+        { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Build an interactive dashboard application' }] },
+      ],
+    });
+    expect(res.status).toBe(200);
+
+    const sse = await res.text();
+    const events = parseTurnEventsFromSse(sse);
+    expect(events[0].turnId).not.toBe('00000000-0000-4000-8000-000000000099');
+    expect(db.rpcCalls.filter((c) => c.fn === 'reserve_credits')).toHaveLength(1);
+    expect(db.balances[freeUser.id]).toBe(98);
+    expect(db.turns.get('00000000-0000-4000-8000-000000000099')?.continuation_count).toBe(0);
+  });
+
+  it('4. Expired turnId -> treated as a new turn', async () => {
+    const expiredId = '00000000-0000-4000-8000-000000000088';
+
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 100 },
+      planTiers: { [freeUser.id]: 'free' },
+      turns: new Map([
+        [
+          expiredId,
+          {
+            turn_id: expiredId,
+            user_id: freeUser.id,
+            tier: 1,
+            credits_charged: 1,
+            continuation_count: 1,
+            total_input_tokens: 100,
+            total_output_tokens: 50,
+            status: 'active',
+            created_at: new Date(Date.now() - 3_600_000).toISOString(),
+            expires_at: new Date(Date.now() - 10_000).toISOString(),
+          },
+        ],
+      ]),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    fetchMock.mockResolvedValueOnce(buildClassifierResponse(2));
+    fetchMock.mockResolvedValueOnce(buildSseTextResponse('Started fresh turn'));
+
+    const res = await postChat({
+      turnId: expiredId,
+      chatMode: 'build',
+      messages: [
+        { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Build a real-time weather planner application' }] },
+        { id: 'a1', role: 'assistant', parts: [{ type: 'text', text: 'Previous response' }] },
+      ],
+    });
+    expect(res.status).toBe(200);
+
+    const sse = await res.text();
+    const events = parseTurnEventsFromSse(sse);
+    expect(events[0].turnId).not.toBe(expiredId);
+    expect(db.rpcCalls.filter((c) => c.fn === 'reserve_credits')).toHaveLength(1);
+    expect(db.balances[freeUser.id]).toBe(98);
+  });
+
+  it('5. Continuation #41 -> status budget_exceeded, turn stops without calling LLM or charging credits, user sees message', async () => {
+    const turnId = '00000000-0000-4000-8000-000000000041';
+
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 98 },
+      planTiers: { [freeUser.id]: 'free' },
+      turns: new Map([
+        [
+          turnId,
+          {
+            turn_id: turnId,
+            user_id: freeUser.id,
+            tier: 2,
+            credits_charged: 2,
+            continuation_count: 40,
+            total_input_tokens: 50_000,
+            total_output_tokens: 10_000,
+            status: 'active',
+            created_at: new Date().toISOString(),
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+          },
+        ],
+      ]),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    const res = await postChat({
+      turnId,
+      chatMode: 'build',
+      messages: [
+        { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Build site' }] },
+        { id: 'a1', role: 'assistant', parts: [{ type: 'text', text: 'Step 40' }] },
+      ],
+    });
+
+    expect(res.status).toBe(200);
+
+    const sse = await res.text();
+    expect(sse).toContain("This build reached its step limit. Send 'continue' to keep going.");
+    expect(db.turns.get(turnId)?.status).toBe('budget_exceeded');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(db.rpcCalls.filter((c) => c.fn === 'reserve_credits')).toHaveLength(0);
+    expect(db.balances[freeUser.id]).toBe(98);
+  });
+
+  it('6. Token budget exceeded -> status budget_exceeded, turn stops, user sees message', async () => {
+    const turnId = '00000000-0000-4000-8000-000000000066';
+
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 98 },
+      planTiers: { [freeUser.id]: 'free' },
+      turns: new Map([
+        [
+          turnId,
+          {
+            turn_id: turnId,
+            user_id: freeUser.id,
+            tier: 2,
+            credits_charged: 2,
+            continuation_count: 3,
+            total_input_tokens: 9_000,
+            total_output_tokens: 2_000,
+            status: 'active',
+            created_at: new Date().toISOString(),
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+          },
+        ],
+      ]),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    const res = await postChat(
+      {
+        turnId,
+        chatMode: 'build',
+        messages: [
+          { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Build site' }] },
+          { id: 'a1', role: 'assistant', parts: [{ type: 'text', text: 'Step 3' }] },
+        ],
+      },
+      'free-jwt',
+      { ORIX_MAX_TOKENS_PER_TURN: '10000' },
+    );
+
+    expect(res.status).toBe(200);
+
+    const sse = await res.text();
+    expect(sse).toContain("This build reached its step limit. Send 'continue' to keep going.");
+    expect(db.turns.get(turnId)?.status).toBe('budget_exceeded');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(db.rpcCalls.filter((c) => c.fn === 'reserve_credits')).toHaveLength(0);
+  });
+
+  it('7. Continuation never calls the classifier, even when the original prompt had Tier-3 keywords', async () => {
+    const turnId = '00000000-0000-4000-8000-000000000077';
+
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 98 },
+      planTiers: { [freeUser.id]: 'free' },
+      turns: new Map([
+        [
+          turnId,
+          {
+            turn_id: turnId,
+            user_id: freeUser.id,
+            tier: 2,
+            credits_charged: 2,
+            continuation_count: 1,
+            total_input_tokens: 100,
+            total_output_tokens: 40,
+            status: 'active',
+            created_at: new Date().toISOString(),
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+          },
+        ],
+      ]),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    const resolveSpy = vi.spyOn(autopilotModule, 'resolveAutoPilotRoute');
+    fetchMock.mockResolvedValueOnce(buildSseTextResponse('Continued without classifier'));
+
+    const res = await postChat({
+      turnId,
+      chatMode: 'build',
+      messages: [
+        {
+          id: 'u1',
+          role: 'user',
+          parts: [
+            { type: 'text', text: 'Build PostgreSQL RLS authentication with Stripe billing and OAuth architecture' },
+          ],
+        },
+        { id: 'a1', role: 'assistant', parts: [{ type: 'text', text: 'Step 1' }] },
+      ],
+    });
+    expect(res.status).toBe(200);
+    await res.text();
+    expect(resolveSpy).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('8. Continuation of a Tier 1 turn reuses Tier 1 (not forced to Tier 2)', async () => {
+    const turnId = '00000000-0000-4000-8000-000000000011';
+
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 99 },
+      planTiers: { [freeUser.id]: 'free' },
+      turns: new Map([
+        [
+          turnId,
+          {
+            turn_id: turnId,
+            user_id: freeUser.id,
+            tier: 1,
+            credits_charged: 1,
+            continuation_count: 0,
+            total_input_tokens: 80,
+            total_output_tokens: 20,
+            status: 'active',
+            created_at: new Date().toISOString(),
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+          },
+        ],
+      ]),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    fetchMock.mockResolvedValueOnce(buildSseTextResponse('Tier 1 continuation'));
+
+    const res = await postChat({
+      turnId,
+      chatMode: 'build',
+      messages: [
+        { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Build an interactive pricing page with toggle' }] },
+        { id: 'a1', role: 'assistant', parts: [{ type: 'text', text: 'Reading file...' }] },
+      ],
+    });
+    expect(res.status).toBe(200);
+
+    const sse = await res.text();
+    expect(sse).toContain('"tier":1');
+    expect(sse).not.toContain('"tier":2');
+  });
+
+  it('9. 0-credit user -> 402 immediately and classifier is called zero times', async () => {
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 0 },
+      planTiers: { [freeUser.id]: 'free' },
+      turns: new Map(),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    const resolveSpy = vi.spyOn(autopilotModule, 'resolveAutoPilotRoute');
+
+    const res = await postChat({
+      chatMode: 'build',
+      messages: [
+        {
+          id: 'u1',
+          role: 'user',
+          parts: [{ type: 'text', text: 'Build a full CRM application with PostgreSQL and Stripe billing' }],
+        },
+      ],
+    });
+    expect(res.status).toBe(402);
+    expect(resolveSpy).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('10. Two continuations sent concurrently with the same turnId increment continuation_count atomically without race', async () => {
+    const turnId = '00000000-0000-4000-8000-000000000055';
+
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 98 },
+      planTiers: { [freeUser.id]: 'free' },
+      turns: new Map([
+        [
+          turnId,
+          {
+            turn_id: turnId,
+            user_id: freeUser.id,
+            tier: 2,
+            credits_charged: 2,
+            continuation_count: 0,
+            total_input_tokens: 100,
+            total_output_tokens: 40,
+            status: 'active',
+            created_at: new Date().toISOString(),
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+          },
+        ],
+      ]),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    fetchMock
+      .mockResolvedValueOnce(buildSseTextResponse('Concurrent 1'))
+      .mockResolvedValueOnce(buildSseTextResponse('Concurrent 2'));
+
+    const payload = {
+      turnId,
+      chatMode: 'build',
+      messages: [
+        { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Build site' }] },
+        { id: 'a1', role: 'assistant', parts: [{ type: 'text', text: 'Working' }] },
+      ],
+    };
+
+    const [res1, res2] = await Promise.all([postChat(payload), postChat(payload)]);
+    expect(res1.status).toBe(200);
+    expect(res2.status).toBe(200);
+    await Promise.all([res1.text(), res2.text()]);
+
+    expect(db.turns.get(turnId)?.continuation_count).toBe(2);
+
+    // At count 39 with limit 40, two concurrent claims yield exactly one continuation and one budget_exceeded stop
+    const edgeTurnId = '00000000-0000-4000-8000-000000000040';
+    db.turns.set(edgeTurnId, {
+      turn_id: edgeTurnId,
+      user_id: freeUser.id,
+      tier: 2,
+      credits_charged: 2,
+      continuation_count: 39,
+      total_input_tokens: 100,
+      total_output_tokens: 40,
+      status: 'active',
+      created_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 600_000).toISOString(),
+    });
+    fetchMock.mockResolvedValueOnce(buildSseTextResponse('Slot 40 wins'));
+
+    const edgePayload = { ...payload, turnId: edgeTurnId };
+    const [e1, e2] = await Promise.all([postChat(edgePayload), postChat(edgePayload)]);
+    const [t1, t2] = await Promise.all([e1.text(), e2.text()]);
+    const combined = [t1, t2];
+
+    expect(combined.some((txt) => txt.includes('Slot 40 wins'))).toBe(true);
+    expect(
+      combined.some((txt) => txt.includes("This build reached its step limit. Send 'continue' to keep going.")),
+    ).toBe(true);
+    expect(db.turns.get(edgeTurnId)?.continuation_count).toBe(40);
+    expect(db.turns.get(edgeTurnId)?.status).toBe('budget_exceeded');
+  });
+
+  it('migration SQL defines chat_turns table, atomic service_role-only RPCs, RLS, and api_audit_logs.turn_id', () => {
+    const migrationPath = path.resolve(process.cwd(), 'supabase/migrations/20261208000002_chat_turns.sql');
+    expect(fs.existsSync(migrationPath)).toBe(true);
+
+    const sql = fs.readFileSync(migrationPath, 'utf8');
+
+    expect(sql).toContain('CREATE TABLE public.chat_turns');
+    expect(sql).toContain('ENABLE ROW LEVEL SECURITY');
+    expect(sql).toContain('CREATE POLICY "chat_turns_select_own"');
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.claim_chat_turn_continuation');
+    expect(sql).toContain("IF v_jwt_role IS DISTINCT FROM 'service_role' THEN");
+    expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.claim_chat_turn_continuation');
+    expect(sql).toContain('ADD COLUMN IF NOT EXISTS turn_id UUID');
+    expect(billingModule.DEFAULT_MAX_CONTINUATIONS_PER_TURN).toBe(40);
+  });
+});

@@ -160,6 +160,7 @@ export const chatRequestSchema = z
     supabase: supabaseSchema.optional(),
     maxLLMSteps: z.number().int().min(1).max(REQUEST_LIMITS.MAX_LLM_STEPS).optional(),
     webSearchEnabled: z.boolean().optional(),
+    turnId: z.string().max(128).optional(),
     requestedTier: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
     deepReasoning: z.boolean().optional(),
     connectorEnabled: z
@@ -187,7 +188,10 @@ export const chatRequestSchema = z
       .max(20)
       .optional(),
   })
-  .transform(({ apiKeys: _discarded, userId: _ignoredUserId, model: _ignoredModel, provider: _ignoredProvider, ...rest }) => rest);
+  .transform(
+    ({ apiKeys: _discarded, userId: _ignoredUserId, model: _ignoredModel, provider: _ignoredProvider, ...rest }) =>
+      rest,
+  );
 
 export type ChatRequest = z.infer<typeof chatRequestSchema>;
 

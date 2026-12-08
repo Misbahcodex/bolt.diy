@@ -1,5 +1,13 @@
 import { createUIMessageStreamResponse, generateId, isStepCount, toUIMessageStream, type UIMessage } from 'ai';
-import type { ActionFunctionArgs } from 'react-router';
+import {
+  consumePlanRateLimit,
+  isManagedAiMode,
+  PUBLIC_GATEWAY_PROVIDER_LABEL,
+  redactSensitiveText,
+  resolveAutoPilotRoute,
+  tierToPolicyId,
+  type AutoPilotRoutingDecision,
+} from '~/lib/.server/ai-gateway';
 import { createChatUIMessageStream } from '~/lib/.server/api/chat-stream';
 import { toApiErrorResponse, toMissingCredentialError, toSafeStreamErrorMessage } from '~/lib/.server/api/errors';
 import { readJsonBody } from '~/lib/.server/api/read-body';
@@ -11,6 +19,19 @@ import {
   chatRequestSchema,
   parseBody,
 } from '~/lib/.server/api/schemas';
+import { withAuthenticatedApi, type AuthenticatedRouteArgs } from '~/lib/.server/auth/guard';
+import {
+  addChatTurnUsage,
+  claimChatTurnContinuation,
+  createChatTurn,
+  createCreditReservationSession,
+  ensureMinimumCreditBalance,
+  getTierCreditCost,
+  getUserPlanTier,
+  recordContinuationAuditLog,
+  TURN_BUDGET_EXCEEDED_MESSAGE,
+  type ChatTurnRecord,
+} from '~/lib/.server/billing';
 import { createAgentLoopTools } from '~/lib/.server/llm/agent-loop';
 import { createAgentStreamRecovery } from '~/lib/.server/llm/agent-stream';
 import { MAX_RESPONSE_SEGMENTS, MAX_TOKENS, type FileMap } from '~/lib/.server/llm/constants';
@@ -28,16 +49,6 @@ import { getStarterBuildProgress } from '~/lib/common/starterBuild';
 import { createMessage, getMessageText } from '~/lib/persistence/messageMigration';
 import { getPluginToolDescriptions, getPluginTools } from '~/lib/plugins/adapters';
 import { getProjectToolNames, projectToolDefinitions } from '~/lib/runtime/projectMcp.shared';
-import { withAuthenticatedApi, type AuthenticatedRouteArgs } from '~/lib/.server/auth/guard';
-import {
-  consumePlanRateLimit,
-  isManagedAiMode,
-  PUBLIC_GATEWAY_PROVIDER_LABEL,
-  redactSensitiveText,
-  resolveAutoPilotRoute,
-  type AutoPilotRoutingDecision,
-} from '~/lib/.server/ai-gateway';
-import { createCreditReservationSession, getUserPlanTier } from '~/lib/.server/billing';
 import { MCPService } from '~/lib/services/mcpService';
 import type { ContextAnnotation, ProgressAnnotation, ToolCallAnnotation } from '~/types/context';
 import type { IProviderSetting } from '~/types/model';
@@ -54,6 +65,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
   const cloudflareEnv = (context as unknown as { cloudflare?: { env?: Env } })?.cloudflare?.env;
   const managedMode = isManagedAiMode(cloudflareEnv);
   const requestId = crypto.randomUUID();
+
   /*
    * Validation happens before any provider work, not inside the try block below.
    * `request.json<T>()` only asserts a TypeScript type — at runtime a crafted
@@ -91,7 +103,10 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
 
   const cookieHeader = request.headers.get('Cookie');
   const apiKeys = managedMode ? {} : getApiKeysFromCookie(cookieHeader);
-  const providerSettings: Record<string, IProviderSetting> = managedMode ? {} : getProviderSettingsFromCookie(cookieHeader);
+
+  const providerSettings: Record<string, IProviderSetting> = managedMode
+    ? {}
+    : getProviderSettingsFromCookie(cookieHeader);
 
   /*
    * SwitchableStream is no longer used: its .switches counter was the only
@@ -105,60 +120,159 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
     totalTokens: 0,
   };
 
+  const requestStartedAt = Date.now();
+
   let progressCounter: number = 1;
+
   const idempotencyKey = request.headers.get('X-Idempotency-Key')?.trim() || `chat:${auth.user.id}:${requestId}`;
   const totalMessageContent = messages.reduce((acc, message) => acc + getMessageText(message), '');
   const latestUserMessage = [...messages].reverse().find((m) => m.role === 'user');
   const latestUserPromptText = latestUserMessage ? getMessageText(latestUserMessage) : '';
-  const hasAssistantHistory = messages.some((m) => m.role === 'assistant');
-  const lastRoleIsAssistant = messages[messages.length - 1]?.role === 'assistant';
-  const isToolRoundTripContinuation = hasAssistantHistory && lastRoleIsAssistant;
 
   let creditSession: Awaited<ReturnType<typeof createCreditReservationSession>> | null = null;
   let autoPilotDecision: AutoPilotRoutingDecision | null = null;
+  let claimedTurn: ChatTurnRecord | null = null;
+  let activeTurn: ChatTurnRecord | null = null;
+  let isAuthenticatedTurnContinuation = false;
+  let finalizedTurnAccounting = false;
+
+  const continuationGatewayMeta = {
+    provider: PUBLIC_GATEWAY_PROVIDER_LABEL as string,
+    model: 'autopilot-tier-2' as string,
+    cacheReadTokens: 0,
+  };
 
   try {
     if (managedMode) {
       const planTier = await getUserPlanTier(auth.user.id, context);
-      await consumePlanRateLimit(auth.user.id, '/api/chat', cloudflareEnv, planTier);
 
-      autoPilotDecision = await resolveAutoPilotRoute({
-        promptText: latestUserPromptText,
-        fileCount: Object.keys(files ?? {}).length,
-        chatMode,
-        requestedTier: body.requestedTier,
-        deepReasoning: body.deepReasoning,
-        isContinuation: isToolRoundTripContinuation,
-        planTier,
-        userId: auth.user.id,
-        requestId,
-        serverEnv: cloudflareEnv,
-        abortSignal: request.signal,
-      });
+      if (body.turnId) {
+        const claim = await claimChatTurnContinuation({
+          turnId: body.turnId,
+          userId: auth.user.id,
+          context,
+        });
+
+        if (claim.outcome === 'budget_exceeded') {
+          const budgetTurnId = claim.turn.turnId;
+          const textPartId = generateId();
+
+          const budgetStream = createChatUIMessageStream(messages, {
+            execute({ writer }) {
+              writer.write({
+                type: 'data-turn',
+                data: { turnId: budgetTurnId, status: 'budget_exceeded' },
+                transient: true,
+              });
+              writer.write({ type: 'start-step' });
+              writer.write({ type: 'text-start', id: textPartId });
+              writer.write({ type: 'text-delta', id: textPartId, delta: TURN_BUDGET_EXCEEDED_MESSAGE });
+              writer.write({ type: 'text-end', id: textPartId });
+              writer.write({ type: 'finish-step' });
+              writer.write({ type: 'finish' });
+            },
+          });
+
+          return createUIMessageStreamResponse({ stream: budgetStream });
+        }
+
+        if (claim.outcome === 'claimed') {
+          claimedTurn = claim.turn;
+          activeTurn = claim.turn;
+          isAuthenticatedTurnContinuation = true;
+          continuationGatewayMeta.model = `autopilot-tier-${claim.turn.tier}`;
+          autoPilotDecision = {
+            tier: claim.turn.tier,
+            policyId: tierToPolicyId(claim.turn.tier),
+            tierCredits: 0,
+            planTier,
+            source: 'turn-continuation',
+            reason: 'server_tracked_turn_continuation',
+            wordCount: 0,
+            fileCount: Object.keys(files ?? {}).length,
+          };
+        }
+      }
+
+      if (!isAuthenticatedTurnContinuation) {
+        await consumePlanRateLimit(auth.user.id, '/api/chat', cloudflareEnv, planTier);
+        await ensureMinimumCreditBalance({
+          userId: auth.user.id,
+          minCredits: getTierCreditCost(1, context),
+          context,
+        });
+
+        autoPilotDecision = await resolveAutoPilotRoute({
+          promptText: latestUserPromptText,
+          fileCount: Object.keys(files ?? {}).length,
+          chatMode,
+          requestedTier: body.requestedTier,
+          deepReasoning: body.deepReasoning,
+          isContinuation: false,
+          planTier,
+          userId: auth.user.id,
+          requestId,
+          serverEnv: cloudflareEnv,
+          abortSignal: request.signal,
+        });
+      }
     }
 
-    creditSession = await createCreditReservationSession({
-      userId: auth.user.id,
-      endpoint: '/api/chat',
-      provider: PUBLIC_GATEWAY_PROVIDER_LABEL,
-      model: autoPilotDecision ? `autopilot-tier-${autoPilotDecision.tier}` : 'byok',
-      estimatedPromptChars: totalMessageContent.length,
-      ...(autoPilotDecision
-        ? {
-            tier: autoPilotDecision.tier,
-            fixedCreditCost: autoPilotDecision.tierCredits,
-            routingSource: autoPilotDecision.source,
-            planTier: autoPilotDecision.planTier,
-            classifierUsage: autoPilotDecision.classifierUsage,
-          }
-        : {}),
-      idempotencyKey,
-      request,
-      context,
-    });
+    if (!isAuthenticatedTurnContinuation) {
+      creditSession = await createCreditReservationSession({
+        userId: auth.user.id,
+        endpoint: '/api/chat',
+        provider: PUBLIC_GATEWAY_PROVIDER_LABEL,
+        model: autoPilotDecision ? `autopilot-tier-${autoPilotDecision.tier}` : 'byok',
+        estimatedPromptChars: totalMessageContent.length,
+        ...(autoPilotDecision
+          ? {
+              tier: autoPilotDecision.tier,
+              fixedCreditCost: autoPilotDecision.tierCredits,
+              routingSource: autoPilotDecision.source,
+              planTier: autoPilotDecision.planTier,
+              classifierUsage: autoPilotDecision.classifierUsage,
+            }
+          : {}),
+        idempotencyKey,
+        request,
+        context,
+      });
+
+      if (managedMode && autoPilotDecision) {
+        activeTurn = await createChatTurn({
+          userId: auth.user.id,
+          tier: autoPilotDecision.tier,
+          creditsCharged: creditSession.reservation?.amountReserved ?? autoPilotDecision.tierCredits,
+          context,
+        });
+
+        if (activeTurn) {
+          creditSession.setTurnId(activeTurn.turnId);
+        }
+      }
+    }
+
+    const activeTurnId = activeTurn?.turnId ?? null;
 
     const onClientAbort = () => {
-      void creditSession?.finalizeOnStreamEnd(true);
+      void (async () => {
+        if (!finalizedTurnAccounting && !isAuthenticatedTurnContinuation && creditSession) {
+          finalizedTurnAccounting = true;
+          await creditSession.finalizeOnStreamEnd(true);
+
+          if (creditSession.cancelled && activeTurnId) {
+            await addChatTurnUsage({
+              turnId: activeTurnId,
+              userId: auth.user.id,
+              inputTokens: 0,
+              outputTokens: 0,
+              terminalStatus: 'failed',
+              context,
+            });
+          }
+        }
+      })();
     };
     request.signal?.addEventListener('abort', onClientAbort, { once: true });
 
@@ -197,6 +311,14 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
 
     const uiStream = createChatUIMessageStream(messages, {
       async execute({ writer }) {
+        if (activeTurnId) {
+          writer.write({
+            type: 'data-turn',
+            data: { turnId: activeTurnId, status: activeTurn?.status ?? 'active' },
+            transient: true,
+          });
+        }
+
         const filePaths = getFilePaths(files || {});
 
         let filteredFiles: FileMap | undefined = undefined;
@@ -255,6 +377,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
             onFinish(resp) {
               if (resp.usage) {
                 logger.debug('createSummary token usage', JSON.stringify(resp.usage));
+
                 const outTok = (resp.usage as any)?.outputTokens || 0;
                 const inTok = (resp.usage as any)?.inputTokens || 0;
                 const totTok = resp.usage.totalTokens || 0;
@@ -310,6 +433,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
             onFinish(resp) {
               if (resp.usage) {
                 logger.debug('selectContext token usage', JSON.stringify(resp.usage));
+
                 const outTok = (resp.usage as any)?.outputTokens || 0;
                 const inTok = (resp.usage as any)?.inputTokens || 0;
                 const totTok = resp.usage.totalTokens || 0;
@@ -543,18 +667,86 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
             }
 
             if (finishReason === 'error') {
-              await creditSession?.finalizeOnStreamEnd(false);
+              if (!finalizedTurnAccounting) {
+                finalizedTurnAccounting = true;
+                await creditSession?.finalizeOnStreamEnd(false);
+
+                if (creditSession?.cancelled && activeTurnId) {
+                  await addChatTurnUsage({
+                    turnId: activeTurnId,
+                    userId: auth.user.id,
+                    inputTokens: 0,
+                    outputTokens: 0,
+                    terminalStatus: 'failed',
+                    context,
+                  });
+                }
+              }
+
               return;
             }
 
             if (finishReason !== 'length') {
+              finalizedTurnAccounting = true;
+
+              const classifierIn = autoPilotDecision?.classifierUsage?.inputTokens ?? 0;
+              const classifierOut = autoPilotDecision?.classifierUsage?.outputTokens ?? 0;
+              const turnInputDelta = cumulativeUsage.promptTokens + classifierIn;
+              const turnOutputDelta = cumulativeUsage.completionTokens + classifierOut;
+
+              const updatedTurn = activeTurnId
+                ? await addChatTurnUsage({
+                    turnId: activeTurnId,
+                    userId: auth.user.id,
+                    inputTokens: turnInputDelta,
+                    outputTokens: turnOutputDelta,
+                    context,
+                  })
+                : null;
+
               const settlement = await creditSession?.settle(200);
+
+              if (isAuthenticatedTurnContinuation && activeTurnId && claimedTurn) {
+                await recordContinuationAuditLog({
+                  userId: auth.user.id,
+                  turnId: activeTurnId,
+                  tier: claimedTurn.tier,
+                  planTier: autoPilotDecision?.planTier,
+                  turnCreditsCharged: claimedTurn.creditsCharged,
+                  endpoint: '/api/chat',
+                  provider: continuationGatewayMeta.provider,
+                  model: continuationGatewayMeta.model,
+                  inputTokens: cumulativeUsage.promptTokens,
+                  outputTokens: cumulativeUsage.completionTokens,
+                  cacheReadTokens: continuationGatewayMeta.cacheReadTokens,
+                  totalTokens: cumulativeUsage.totalTokens,
+                  durationMs: Date.now() - requestStartedAt,
+                  statusCode: 200,
+                  request,
+                  context,
+                });
+              }
+
+              if (updatedTurn?.status === 'budget_exceeded' && activeTurnId) {
+                writer.write({
+                  type: 'data-turn',
+                  data: { turnId: activeTurnId, status: 'budget_exceeded' },
+                  transient: true,
+                });
+
+                const budgetNoticeId = generateId();
+                writer.write({ type: 'text-start', id: budgetNoticeId });
+                writer.write({ type: 'text-delta', id: budgetNoticeId, delta: `\n\n${TURN_BUDGET_EXCEEDED_MESSAGE}` });
+                writer.write({ type: 'text-end', id: budgetNoticeId });
+              }
+
               writer.write({
                 type: 'data-usage',
                 data: {
                   completionTokens: cumulativeUsage.completionTokens,
                   promptTokens: cumulativeUsage.promptTokens,
                   totalTokens: cumulativeUsage.totalTokens,
+                  ...(activeTurnId ? { turnId: activeTurnId } : {}),
                   ...(autoPilotDecision
                     ? {
                         tier: autoPilotDecision.tier,
@@ -568,7 +760,11 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
                         creditsCharged: settlement.amountSettled,
                         remainingBalance: settlement.availableBalance,
                       }
-                    : {}),
+                    : isAuthenticatedTurnContinuation
+                      ? {
+                          creditsCharged: 0,
+                        }
+                      : {}),
                 },
               });
               writer.write({
@@ -635,6 +831,9 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
                   }
                 : {}),
               onGatewayUsage: (meta) => {
+                continuationGatewayMeta.provider = meta.provider;
+                continuationGatewayMeta.model = meta.model;
+                continuationGatewayMeta.cacheReadTokens += meta.cacheReadTokens ?? 0;
                 creditSession?.addUsage({
                   provider: meta.provider,
                   model: meta.model,
@@ -716,6 +915,9 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
               }
             : {}),
           onGatewayUsage: (meta) => {
+            continuationGatewayMeta.provider = meta.provider;
+            continuationGatewayMeta.model = meta.model;
+            continuationGatewayMeta.cacheReadTokens += meta.cacheReadTokens ?? 0;
             creditSession?.addUsage({
               provider: meta.provider,
               model: meta.model,
@@ -748,11 +950,47 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
        * that every merged stream has drained.
        */
       onEnd: () => {
-        void creditSession?.finalizeOnStreamEnd(request.signal?.aborted ?? false);
+        if (!finalizedTurnAccounting) {
+          finalizedTurnAccounting = true;
+
+          void (async () => {
+            await creditSession?.finalizeOnStreamEnd(request.signal?.aborted ?? false);
+
+            if (creditSession?.cancelled && activeTurnId) {
+              await addChatTurnUsage({
+                turnId: activeTurnId,
+                userId: auth.user.id,
+                inputTokens: 0,
+                outputTokens: 0,
+                terminalStatus: 'failed',
+                context,
+              });
+            }
+          })();
+        }
       },
       onError: (error: any) => {
         const msg = toSafeStreamErrorMessage(error);
-        void creditSession?.cancel('Stream failed before completion', 500, 'stream_error', msg);
+
+        if (!finalizedTurnAccounting) {
+          finalizedTurnAccounting = true;
+
+          void (async () => {
+            await creditSession?.cancel('Stream failed before completion', 500, 'stream_error', msg);
+
+            if (activeTurnId && !isAuthenticatedTurnContinuation) {
+              await addChatTurnUsage({
+                turnId: activeTurnId,
+                userId: auth.user.id,
+                inputTokens: 0,
+                outputTokens: 0,
+                terminalStatus: 'failed',
+                context,
+              });
+            }
+          })();
+        }
+
         return msg;
       },
     });
@@ -769,6 +1007,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
     });
   } catch (error: unknown) {
     logger.error('Chat route error');
+
     const message = error instanceof Error ? error.message : String(error);
     await creditSession?.cancel(
       'Chat request failed before streaming completed',
@@ -780,6 +1019,18 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
         : 'chat_error',
       message,
     );
+
+    if (activeTurn && !isAuthenticatedTurnContinuation) {
+      await addChatTurnUsage({
+        turnId: activeTurn.turnId,
+        userId: auth.user.id,
+        inputTokens: 0,
+        outputTokens: 0,
+        terminalStatus: 'failed',
+        context,
+      });
+    }
+
     const errorProvider = managedMode ? PUBLIC_GATEWAY_PROVIDER_LABEL : 'unknown';
 
     if (message.includes('API key')) {
