@@ -54,7 +54,10 @@ describe('BoltShell.stop', () => {
   });
 });
 
-async function initializedShell(onInput: (data: string, output: ReadableStreamDefaultController<string>) => void) {
+async function initializedShell(
+  onInput: (data: string, output: ReadableStreamDefaultController<string>) => void,
+  wc: WebContainer = {} as WebContainer,
+) {
   const shell = new BoltShell();
 
   let output!: ReadableStreamDefaultController<string>;
@@ -67,45 +70,146 @@ async function initializedShell(onInput: (data: string, output: ReadableStreamDe
   });
 
   const input = vi.fn((data: string) => onInput(data, output));
-  const terminal = { input } as unknown as ITerminal;
+  const terminal = { input, write: vi.fn() } as unknown as ITerminal;
   vi.spyOn(shell, 'newBoltShellProcess').mockResolvedValue({
     process: {} as WebContainerProcess,
     terminalStream: commandStream,
     commandStream,
     expoUrlStream: new ReadableStream<string>({ start: (controller) => controller.close() }),
   });
-  await shell.init({} as WebContainer, terminal);
+  await shell.init(wc, terminal);
 
   return { shell, input, output };
 }
 
-describe('BoltShell command handoff', () => {
-  it('stops a running dev server before installing dependencies when exit and prompt arrive together', async () => {
-    let serverRunning = false;
+function createSpawnableWebContainer() {
+  const spawned: Array<{
+    command: string;
+    kill: () => void;
+    resolveExit: (code: number) => void;
+    emitOutput: (chunk: string) => void;
+  }> = [];
 
-    const abortServer = vi.fn();
+  const spawn = vi.fn(async (_bin: string, args: string[]) => {
+    let controller!: ReadableStreamDefaultController<string>;
+    let resolveExit!: (code: number) => void;
 
-    const { shell, input } = await initializedShell((data, output) => {
-      if (data === '\x03') {
-        output.enqueue(serverRunning ? '^C\x1b]654;exit=0:130\x07\x1b]654;prompt\x07' : '\x1b]654;prompt\x07');
-        serverRunning = false;
-      } else if (data === 'npm run dev\n') {
-        serverRunning = true;
-      } else if (data === 'npm install\n') {
-        output.enqueue('installed\n\x1b]654;exit=1:0\x07\x1b]654;prompt\x07');
+    const exit = new Promise<number>((resolve) => {
+      resolveExit = resolve;
+    });
+    const kill = vi.fn(() => {
+      try {
+        controller.close();
+      } catch {
+        // already closed
       }
+
+      resolveExit(130);
+    });
+    const output = new ReadableStream<string>({
+      start(c) {
+        controller = c;
+      },
+    });
+    spawned.push({
+      command: args[1] ?? '',
+      kill,
+      resolveExit,
+      emitOutput: (chunk: string) => controller.enqueue(chunk),
     });
 
+    return { output, exit, kill };
+  });
+
+  return { webcontainer: { spawn } as unknown as WebContainer, spawn, spawned };
+}
+
+describe('BoltShell command handoff', () => {
+  it('stops a running dev server before a dependency-changing command runs', async () => {
+    const abortServer = vi.fn();
+    const { webcontainer, spawned } = createSpawnableWebContainer();
+
+    const { shell } = await initializedShell((data, output) => {
+      if (data === '\x03') {
+        output.enqueue('\x1b]654;prompt\x07');
+      } else if (data.startsWith('npm install') || data.startsWith('pnpm add')) {
+        output.enqueue('installed\n\x1b]654;exit=1:0\x07\x1b]654;prompt\x07');
+      }
+    }, webcontainer);
+
     const server = shell.executeCommand('server', 'npm run dev', abortServer);
-    await vi.waitFor(() => expect(shell.executionState.get()?.active).toBe(true));
+    await vi.waitFor(() => expect(spawned).toHaveLength(1));
 
     const install = shell.executeCommand('install', 'npm install');
-
     await expect(install).resolves.toEqual({ output: 'installed', exitCode: 0 });
     await expect(server).resolves.toMatchObject({ exitCode: 130 });
     expect(abortServer).toHaveBeenCalledOnce();
-    expect(input.mock.calls.filter(([command]) => command === 'npm run dev\n')).toHaveLength(1);
-    expect(input.mock.calls.filter(([command]) => command === 'npm install\n')).toHaveLength(1);
+    expect(spawned[0].kill).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the dev server alive when unrelated shell commands run in the regular session', async () => {
+    const abortServer = vi.fn();
+    const { webcontainer, spawned } = createSpawnableWebContainer();
+
+    const { shell, input } = await initializedShell((data, output) => {
+      if (data === '\x03') {
+        output.enqueue('\x1b]654;prompt\x07');
+      } else if (data === 'ls\n') {
+        output.enqueue('index.html\nsrc\n\x1b]654;exit=1:0\x07\x1b]654;prompt\x07');
+      } else if (data === 'git status\n') {
+        output.enqueue('On branch main\n\x1b]654;exit=1:0\x07\x1b]654;prompt\x07');
+      } else if (data === 'npm run build\n') {
+        output.enqueue('built dist\n\x1b]654;exit=1:0\x07\x1b]654;prompt\x07');
+      }
+    }, webcontainer);
+
+    const server = shell.executeCommand('server', 'npm run dev', abortServer);
+    await vi.waitFor(() => expect(spawned).toHaveLength(1));
+
+    await expect(shell.executeCommand('cmd1', 'ls')).resolves.toEqual({ output: 'index.html\nsrc', exitCode: 0 });
+    await expect(shell.executeCommand('cmd2', 'git status')).resolves.toEqual({
+      output: 'On branch main',
+      exitCode: 0,
+    });
+    await expect(shell.executeCommand('cmd3', 'npm run build')).resolves.toEqual({
+      output: 'built dist',
+      exitCode: 0,
+    });
+
+    expect(abortServer).not.toHaveBeenCalled();
+    expect(spawned[0].kill).not.toHaveBeenCalled();
+    expect(input).not.toHaveBeenCalledWith('npm run dev\n');
+
+    spawned[0].kill();
+    await expect(server).resolves.toMatchObject({ exitCode: 130 });
+  });
+
+  it('restarts the running dev server when the same dev command is re-run', async () => {
+    const abortFirst = vi.fn();
+    const abortSecond = vi.fn();
+    const { webcontainer, spawned } = createSpawnableWebContainer();
+
+    const { shell } = await initializedShell((data, output) => {
+      if (data === '\x03') {
+        output.enqueue('\x1b]654;prompt\x07');
+      }
+    }, webcontainer);
+
+    const first = shell.executeCommand('dev1', 'npm run dev', abortFirst);
+    await vi.waitFor(() => expect(spawned).toHaveLength(1));
+
+    const second = shell.executeCommand('dev2', 'npm run dev', abortSecond);
+    await vi.waitFor(() => expect(spawned).toHaveLength(2));
+
+    expect(abortFirst).toHaveBeenCalledOnce();
+    expect(spawned[0].kill).toHaveBeenCalledOnce();
+    await expect(first).resolves.toMatchObject({ exitCode: 130 });
+
+    expect(abortSecond).not.toHaveBeenCalled();
+    expect(spawned[1].kill).not.toHaveBeenCalled();
+
+    spawned[1].kill();
+    await expect(second).resolves.toMatchObject({ exitCode: 130 });
   });
 
   it('recognizes split OSC markers and preserves a following prompt for the next command', async () => {

@@ -1,5 +1,6 @@
 import type { WebContainer } from '@webcontainer/api';
 import { atom } from 'nanostores';
+import { webcontainer as defaultWebcontainer } from '~/lib/webcontainer';
 
 // Extend Window interface to include our custom property
 declare global {
@@ -12,6 +13,7 @@ export interface PreviewInfo {
   port: number;
   ready: boolean;
   baseUrl: string;
+  reloadVersion?: number;
 }
 
 // Create a broadcast channel for preview updates
@@ -28,9 +30,15 @@ export class PreviewsStore {
   #storageChannel?: BroadcastChannel;
 
   previews = atom<PreviewInfo[]>([]);
+  reloadCounter = atom<number>(0);
 
   constructor(webcontainerPromise: Promise<WebContainer>) {
     this.#webcontainer = webcontainerPromise;
+
+    if (!activePreviewsStore) {
+      activePreviewsStore = this;
+    }
+
     this.#broadcastChannel = this.#maybeCreateChannel(PREVIEW_CHANNEL);
     this.#storageChannel = this.#maybeCreateChannel('storage-sync-channel');
 
@@ -189,18 +197,25 @@ export class PreviewsStore {
         return;
       }
 
-      const previews = this.previews.get();
-
       if (!previewInfo) {
-        previewInfo = { port, ready: type === 'open', baseUrl: url };
+        previewInfo = { port, ready: type === 'open', baseUrl: url, reloadVersion: 0 };
         this.#availablePreviews.set(port, previewInfo);
-        previews.push(previewInfo);
+      } else {
+        previewInfo.ready = type === 'open';
+        previewInfo.baseUrl = url;
       }
 
-      previewInfo.ready = type === 'open';
-      previewInfo.baseUrl = url;
+      const existingPreviews = this.previews.get();
+      const withoutPort = existingPreviews.filter((preview) => preview.port !== port);
+      const existingIndex = existingPreviews.findIndex((preview) => preview.port === port);
 
-      this.previews.set([...previews]);
+      if (existingIndex >= 0) {
+        const updated = [...withoutPort];
+        updated.splice(existingIndex, 0, { ...previewInfo });
+        this.previews.set(updated);
+      } else {
+        this.previews.set([...withoutPort, { ...previewInfo }]);
+      }
 
       if (type === 'open') {
         this.broadcastUpdate(url);
@@ -208,10 +223,15 @@ export class PreviewsStore {
     });
   }
 
-  // Helper to extract preview ID from URL
+  // Helper to extract preview ID from URL (falls back to base URL when non-credentialless)
   getPreviewId(url: string): string | null {
     const match = url.match(/^https?:\/\/([^.]+)\.local-credentialless\.webcontainer-api\.io/);
-    return match ? match[1] : null;
+
+    if (match) {
+      return match[1];
+    }
+
+    return /^https?:\/\//i.test(url) ? url : null;
   }
 
   // Broadcast state change to all tabs
@@ -266,16 +286,24 @@ export class PreviewsStore {
     // Set a new timeout for this refresh
     const timeout = setTimeout(() => {
       const previews = this.previews.get();
-      const preview = previews.find((p) => this.getPreviewId(p.baseUrl) === previewId);
 
-      if (preview) {
-        preview.ready = false;
-        this.previews.set([...previews]);
+      const index = previews.findIndex(
+        (p) => this.getPreviewId(p.baseUrl) === previewId || p.baseUrl === previewId || String(p.port) === previewId,
+      );
 
-        requestAnimationFrame(() => {
-          preview.ready = true;
-          this.previews.set([...previews]);
-        });
+      if (index >= 0) {
+        const current = previews[index];
+        const nextVersion = (current.reloadVersion ?? 0) + 1;
+        const tracked = this.#availablePreviews.get(current.port);
+
+        if (tracked) {
+          tracked.reloadVersion = nextVersion;
+        }
+
+        const nextPreviews = [...previews];
+        nextPreviews[index] = { ...current, reloadVersion: nextVersion };
+        this.reloadCounter.set(this.reloadCounter.get() + 1);
+        this.previews.set(nextPreviews);
       }
 
       this.#refreshTimeouts.delete(previewId);
@@ -288,11 +316,9 @@ export class PreviewsStore {
     const previews = this.previews.get();
 
     for (const preview of previews) {
-      const previewId = this.getPreviewId(preview.baseUrl);
-
-      if (previewId) {
-        this.broadcastFileChange(previewId);
-      }
+      const previewId = this.getPreviewId(preview.baseUrl) ?? String(preview.port);
+      this.refreshPreview(previewId);
+      this.broadcastFileChange(previewId);
     }
   }
 
@@ -304,21 +330,18 @@ export class PreviewsStore {
     this.#refreshTimeouts.clear();
     this.#availablePreviews.clear();
     this.#lastUpdate.clear();
+    this.reloadCounter.set(0);
     this.previews.set([]);
   }
 }
 
-// Create a singleton instance
-let previewsStore: PreviewsStore | null = null;
+// Live PreviewsStore instance shared with WorkbenchStore
+let activePreviewsStore: PreviewsStore | null = null;
 
 export function usePreviewStore() {
-  if (!previewsStore) {
-    /*
-     * Initialize with a Promise that resolves to WebContainer
-     * This should match how you're initializing WebContainer elsewhere
-     */
-    previewsStore = new PreviewsStore(Promise.resolve({} as WebContainer));
+  if (!activePreviewsStore) {
+    activePreviewsStore = new PreviewsStore(defaultWebcontainer);
   }
 
-  return previewsStore;
+  return activePreviewsStore;
 }

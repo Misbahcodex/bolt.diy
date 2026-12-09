@@ -172,6 +172,10 @@ export class WorkbenchStore {
     return this.#previewsStore.previews;
   }
 
+  get previewsStore() {
+    return this.#previewsStore;
+  }
+
   get files() {
     return this.#filesStore.files;
   }
@@ -335,6 +339,10 @@ export class WorkbenchStore {
     }
 
     this.currentView.set(view);
+  }
+
+  clearUserSelectedView() {
+    this.userSelectedView.set(undefined);
   }
 
   setCurrentDocumentContent(newContent: string) {
@@ -854,7 +862,9 @@ export class WorkbenchStore {
         this.setSelectedFile(fullPath);
       }
 
-      if (this.currentView.value !== 'code' && this.userSelectedView.get() === undefined) {
+      const hasAnyPreview = this.#previewsStore.previews.get().length > 0;
+
+      if (this.currentView.value !== 'code' && this.userSelectedView.get() === undefined && !hasAnyPreview) {
         this.currentView.set('code');
       }
 

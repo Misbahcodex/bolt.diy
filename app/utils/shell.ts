@@ -1,8 +1,8 @@
 import type { WebContainer, WebContainerProcess } from '@webcontainer/api';
 import { atom } from 'nanostores';
 import { withResolvers } from './promises';
-import { expoUrlAtom } from '~/lib/stores/qrCodeStore';
 import { BRANDING } from '~/config/branding';
+import { expoUrlAtom } from '~/lib/stores/qrCodeStore';
 import { recordTerminalCommand } from '~/lib/stores/terminalContext';
 import type { ITerminal } from '~/types/terminal';
 
@@ -137,12 +137,49 @@ export async function newShellProcess(webcontainer: WebContainer, terminal: ITer
 
 export type ExecutionResult = { output: string; exitCode: number } | undefined;
 
+const DEPENDENCY_CMD_SEGMENT_RE =
+  /^\s*(?:cd\s+(?:"[^"]+"|'[^']+'|\S+)\s*&&\s*)*(?:npm|pnpm|yarn|bun)\s+(?:i|install|ci|add|remove|rm|uninstall|update|up)\b/i;
+
+const DEV_SERVER_CMD_RE =
+  /^(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|preview|serve)\b|^(?:vite|next\s+dev|astro\s+dev|nuxt\s+dev|serve)\b/i;
+
+function normalizeShellCommand(command: string): string {
+  return command
+    .trim()
+    .replace(/^(?:cd\s+(?:"[^"]+"|'[^']+'|\S+)\s*&&\s*)+/i, '')
+    .trim();
+}
+
+export function isDependencyChangingCommand(command: string): boolean {
+  const segments = command.split(/&&|\|\||;|\r?\n|\|/);
+
+  return segments.some((segment) => DEPENDENCY_CMD_SEGMENT_RE.test(segment));
+}
+
+export function isDevServerCommand(command: string): boolean {
+  if (isDependencyChangingCommand(command)) {
+    return false;
+  }
+
+  return DEV_SERVER_CMD_RE.test(normalizeShellCommand(command));
+}
+
+interface BackgroundDevServer {
+  sessionId: string;
+  normalizedCommand: string;
+  process: WebContainerProcess;
+  abort?: () => void;
+  active: boolean;
+  executionPromise: Promise<ExecutionResult>;
+}
+
 export class BoltShell {
   #initialized: (() => void) | undefined;
   #readyPromise: Promise<void>;
   #webcontainer: WebContainer | undefined;
   #terminal: ITerminal | undefined;
   #process: WebContainerProcess | undefined;
+  #devServer: BackgroundDevServer | undefined;
   executionState = atom<
     { sessionId: string; active: boolean; executionPrms?: Promise<any>; abort?: () => void } | undefined
   >();
@@ -267,21 +304,137 @@ export class BoltShell {
     return this.#process;
   }
 
-  async stop(expectedSessionId?: string) {
-    const state = this.executionState.get();
+  hasRunningDevServer() {
+    return Boolean(this.#devServer?.active);
+  }
 
-    if (!state?.active || (expectedSessionId !== undefined && state.sessionId !== expectedSessionId)) {
+  async #stopDevServer(expectedSessionId?: string) {
+    const dev = this.#devServer;
+
+    if (!dev?.active || (expectedSessionId !== undefined && dev.sessionId !== expectedSessionId)) {
       return;
     }
 
-    state.abort?.();
-    this.terminal?.input('\x03');
+    dev.abort?.();
+    dev.process.kill();
+    await dev.executionPromise;
+  }
 
-    /*
-     * The command reader owns the output stream. Wait for its exit signal
-     * before a chat reset removes files still watched by the dev server.
-     */
-    await state.executionPrms;
+  async stop(expectedSessionId?: string) {
+    const stopInteractive = async () => {
+      const state = this.executionState.get();
+
+      if (!state?.active || (expectedSessionId !== undefined && state.sessionId !== expectedSessionId)) {
+        return;
+      }
+
+      state.abort?.();
+      this.terminal?.input('\x03');
+
+      /*
+       * The command reader owns the output stream. Wait for its exit signal
+       * before a chat reset removes files still watched by the dev server.
+       */
+      await state.executionPrms;
+    };
+
+    await Promise.all([stopInteractive(), this.#stopDevServer(expectedSessionId)]);
+  }
+
+  async #runDevServerInBackground(
+    sessionId: string,
+    command: string,
+    abort?: () => void,
+    abortSignal?: AbortSignal,
+  ): Promise<ExecutionResult> {
+    if (!this.#webcontainer || typeof this.#webcontainer.spawn !== 'function') {
+      return undefined;
+    }
+
+    const normalizedCommand = normalizeShellCommand(command);
+
+    const launch = this.#commandPreparationQueue.then(async () => {
+      if (abortSignal?.aborted) {
+        return { executionPromise: Promise.resolve(undefined) };
+      }
+
+      await this.#stopDevServer();
+
+      if (abortSignal?.aborted) {
+        return { executionPromise: Promise.resolve(undefined) };
+      }
+
+      const devProcess = await this.#webcontainer!.spawn('/bin/jsh', ['-c', command]);
+      const chunks: string[] = [];
+      const terminal = this.#terminal;
+
+      const outputDone = (async () => {
+        const reader = devProcess.output.getReader();
+
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+
+            if (done) {
+              break;
+            }
+
+            if (value) {
+              chunks.push(value);
+              terminal?.write(value);
+            }
+          }
+        } catch {
+          // Process output stream terminated on kill/close.
+        } finally {
+          reader.releaseLock();
+        }
+      })();
+
+      const devEntry: BackgroundDevServer = {
+        sessionId,
+        normalizedCommand,
+        process: devProcess,
+        abort,
+        active: true,
+        executionPromise: Promise.resolve(undefined),
+      };
+
+      const executionPromise = (async (): Promise<ExecutionResult> => {
+        const exitCode = await devProcess.exit;
+        await outputDone;
+        devEntry.active = false;
+
+        if (this.#devServer === devEntry) {
+          this.#devServer = undefined;
+        }
+
+        const output = cleanTerminalOutput(chunks.join(''));
+
+        recordTerminalCommand({
+          terminalName: BRANDING.terminalName,
+          command,
+          output,
+          exitCode,
+        });
+
+        return { output, exitCode };
+      })();
+
+      devEntry.executionPromise = executionPromise;
+      this.#devServer = devEntry;
+
+      return { executionPromise };
+    });
+
+    this.#commandPreparationQueue = launch.then(
+      () => undefined,
+      () => undefined,
+    );
+
+    const { executionPromise } = await launch;
+
+    return executionPromise;
   }
 
   async executeCommand(
@@ -294,9 +447,17 @@ export class BoltShell {
       return undefined;
     }
 
+    if (isDevServerCommand(command) && typeof this.#webcontainer?.spawn === 'function') {
+      return this.#runDevServerInBackground(sessionId, command, abort, abortSignal);
+    }
+
     const prepared = this.#commandPreparationQueue.then(async () => {
       if (abortSignal?.aborted) {
         return { executionPromise: Promise.resolve(undefined) };
+      }
+
+      if (isDependencyChangingCommand(command)) {
+        await this.#stopDevServer();
       }
 
       const state = this.executionState.get();

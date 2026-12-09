@@ -64,9 +64,11 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
   const [isFullscreen, setIsFullscreen] = useState(false);
   const hasSelectedPreview = useRef(false);
   const previews = useStore(workbenchStore.previews);
+  const storeReloadCount = useStore(workbenchStore.previewsStore.reloadCounter);
   const activePreview = previews[activePreviewIndex];
   const [displayPath, setDisplayPath] = useState('/');
   const [iframeUrl, setIframeUrl] = useState<string | undefined>();
+  const [manualReloadCount, setManualReloadCount] = useState(0);
   const [isSelectionMode, setIsSelectionMode] = useState(false);
   const [isInspectorMode, setIsInspectorMode] = useState(false);
   const [selectedInspectorElement, setSelectedInspectorElement] = useState<ElementInfo | null>(null);
@@ -126,10 +128,12 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
   }, [previews, findMinPortIndex]);
 
   const reloadPreview = () => {
-    if (iframeRef.current) {
-      iframeRef.current.src = iframeRef.current.src;
-    }
+    setManualReloadCount((count) => count + 1);
   };
+
+  const iframeKey = activePreview
+    ? `${activePreview.port}:${activePreview.baseUrl}:${activePreview.reloadVersion ?? 0}:${storeReloadCount}:${manualReloadCount}`
+    : 'none';
 
   const toggleFullscreen = async () => {
     if (!isFullscreen && containerRef.current) {
@@ -1155,6 +1159,7 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
                     />
 
                     <iframe
+                      key={iframeKey}
                       ref={iframeRef}
                       title="preview"
                       style={{
@@ -1172,6 +1177,7 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
                 </div>
               ) : (
                 <iframe
+                  key={iframeKey}
                   ref={iframeRef}
                   title="preview"
                   className="border-none w-full h-full bg-bolt-elements-background-depth-1"

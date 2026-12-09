@@ -18,8 +18,11 @@ const {
   mockArtifactsAtom,
   mockShowWorkbenchAtom,
   mockCurrentViewAtom,
+  mockUserSelectedViewAtom,
   mockProjectGenerationAtom,
   mockBoltTerminalExecutionAtom,
+  mockBoltHasRunningDevServer,
+  mockRefreshAllPreviews,
   mockAutoSelectTemplate,
 } = vi.hoisted(() => {
   const createTestAtom = <T,>(initial: T) => {
@@ -53,10 +56,18 @@ const {
 
   return {
     mockCallProjectTool: vi.fn(),
-    mockGetProjectProcessSnapshot: vi.fn(() => ({
+    mockGetProjectProcessSnapshot: vi.fn<
+      () => {
+        hasRunningInstall: boolean;
+        hasRunningDevServer: boolean;
+        hasRunningStaticServer?: boolean;
+        lastInstalledPackageJson?: string;
+      }
+    >(() => ({
       hasRunningInstall: false,
       hasRunningDevServer: false,
-      lastInstalledPackageJson: undefined as string | undefined,
+      hasRunningStaticServer: false,
+      lastInstalledPackageJson: undefined,
     })),
     mockReaddir: vi.fn<() => Promise<string[]>>(),
     mockPreviewsAtom: createTestAtom<Array<{ port: number; ready: boolean; baseUrl: string }>>([]),
@@ -67,8 +78,11 @@ const {
     mockArtifactsAtom: createTestAtom<Record<string, unknown>>({}),
     mockShowWorkbenchAtom: createTestAtom<boolean>(true),
     mockCurrentViewAtom: createTestAtom<string>('code'),
+    mockUserSelectedViewAtom: createTestAtom<string | undefined>(undefined),
     mockProjectGenerationAtom: createTestAtom<number>(1),
     mockBoltTerminalExecutionAtom: createTestAtom<{ sessionId: string; active: boolean } | undefined>(undefined),
+    mockBoltHasRunningDevServer: vi.fn(() => false),
+    mockRefreshAllPreviews: vi.fn(),
     mockAutoSelectTemplate: { value: false },
   };
 });
@@ -112,8 +126,18 @@ vi.mock('~/lib/stores/workbench', () => ({
     artifacts: mockArtifactsAtom,
     showWorkbench: mockShowWorkbenchAtom,
     currentView: mockCurrentViewAtom,
+    userSelectedView: mockUserSelectedViewAtom,
+    selectWorkbenchView: vi.fn((view: string, opts?: { userInitiated?: boolean }) => {
+      if (opts?.userInitiated) {
+        mockUserSelectedViewAtom.set(view);
+      }
+
+      mockCurrentViewAtom.set(view);
+    }),
+    clearUserSelectedView: vi.fn(() => mockUserSelectedViewAtom.set(undefined)),
     boltTerminal: {
       executionState: mockBoltTerminalExecutionAtom,
+      hasRunningDevServer: mockBoltHasRunningDevServer,
       stop: vi.fn(),
     },
     waitForExecutionQueue: async () => undefined,
@@ -141,6 +165,12 @@ vi.mock('~/lib/runtime/projectMcp', async (importOriginal) => {
     getProjectProcessSnapshot: mockGetProjectProcessSnapshot,
   };
 });
+
+vi.mock('~/lib/stores/previews', () => ({
+  usePreviewStore: () => ({
+    refreshAllPreviews: mockRefreshAllPreviews,
+  }),
+}));
 
 vi.mock('~/components/workbench/Workbench.client', () => ({
   Workbench: () => null,
@@ -219,7 +249,12 @@ describe('Post-turn project bootstrap in Chat.client.tsx', () => {
     mockPreviewsAtom.set([]);
     mockAlertAtom.set(undefined);
     mockArtifactsAtom.set({});
+    mockCurrentViewAtom.set('code');
+    mockUserSelectedViewAtom.set(undefined);
     mockBoltTerminalExecutionAtom.set(undefined);
+    mockBoltHasRunningDevServer.mockReset();
+    mockBoltHasRunningDevServer.mockReturnValue(false);
+    mockRefreshAllPreviews.mockReset();
     mockReaddir.mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
     mockGetProjectProcessSnapshot.mockReturnValue({
       hasRunningInstall: false,
@@ -959,5 +994,247 @@ describe('Post-turn project bootstrap in Chat.client.tsx', () => {
 
     const chatPosts = fetchMock.mock.calls.filter(([input]) => String(input).includes('/api/chat'));
     expect(chatPosts).toHaveLength(0);
+  });
+
+  it('resets userSelectedView on a new user prompt but preserves it across automatic continuations', async () => {
+    mockFilesAtom.set({
+      '/home/project/package.json': { type: 'file', content: PACKAGE_JSON, isBinary: false },
+    });
+    mockReaddir.mockResolvedValue(['vite']);
+    mockPreviewsAtom.set([{ port: 5173, ready: true, baseUrl: 'https://preview.local' }]);
+
+    let chatPostCount = 0;
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.includes('/api/chat') && init?.method?.toUpperCase() === 'POST') {
+        chatPostCount += 1;
+
+        if (chatPostCount === 1) {
+          // User clicks Code during turn 1 before tool continuation fires
+          mockUserSelectedViewAtom.set('code');
+          return sseResponse([
+            { type: 'start', messageId: 'msg-v1' },
+            { type: 'start-step' },
+            {
+              type: 'tool-input-start',
+              toolCallId: 'call-w1',
+              toolName: 'project_write_file',
+            },
+            {
+              type: 'tool-input-available',
+              toolCallId: 'call-w1',
+              toolName: 'project_write_file',
+              input: { path: 'src/App.tsx', content: 'export default function App() { return null; }\n' },
+            },
+            { type: 'finish-step' },
+            { type: 'finish' },
+          ]);
+        }
+
+        if (chatPostCount === 2) {
+          // Automatic continuation runs: userSelectedView must STILL be 'code'!
+          expect(mockUserSelectedViewAtom.get()).toBe('code');
+          return sseResponse([
+            { type: 'start', messageId: 'msg-v1' },
+            { type: 'start-step' },
+            { type: 'text-start', id: 'txt-v2' },
+            { type: 'text-delta', id: 'txt-v2', delta: 'Updated component.' },
+            { type: 'text-end', id: 'txt-v2' },
+            { type: 'finish-step' },
+            { type: 'finish' },
+          ]);
+        }
+
+        // Turn 2 (new user prompt): userSelectedView must have been cleared!
+        expect(mockUserSelectedViewAtom.get()).toBeUndefined();
+
+        return sseResponse([
+          { type: 'start', messageId: 'msg-v3' },
+          { type: 'start-step' },
+          { type: 'text-start', id: 'txt-v3' },
+          { type: 'text-delta', id: 'txt-v3', delta: 'Second prompt done.' },
+          { type: 'text-end', id: 'txt-v3' },
+          { type: 'finish-step' },
+          { type: 'finish' },
+        ]);
+      }
+
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    renderChat();
+    submitPrompt('First turn');
+    await waitFor(() => expect(chatPostCount).toBe(2), { timeout: 5000 });
+    await screen.findByText('Updated component.');
+    expect(mockUserSelectedViewAtom.get()).toBe('code');
+
+    const composer = await screen.findByPlaceholderText('What would you like to build with ORIX?');
+    fireEvent.change(composer, { target: { value: 'Second user prompt' } });
+    fireEvent.keyDown(composer, { key: 'Enter', shiftKey: false });
+    await waitFor(() => expect(chatPostCount).toBe(3), { timeout: 5000 });
+    await screen.findByText('Second prompt done.');
+    expect(mockUserSelectedViewAtom.get()).toBeUndefined();
+  });
+
+  it('runs dev-only bootstrap after a dependency-changing command stopped the dev server when node_modules exists', async () => {
+    mockFilesAtom.set({
+      '/home/project/package.json': { type: 'file', content: PACKAGE_JSON, isBinary: false },
+    });
+    mockReaddir.mockResolvedValue(['vite']);
+    mockBoltHasRunningDevServer.mockReturnValue(false);
+
+    let chatPostCount = 0;
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.includes('/api/chat') && init?.method?.toUpperCase() === 'POST') {
+        chatPostCount += 1;
+        return sseResponse([
+          { type: 'start', messageId: 'msg-dev-restart' },
+          { type: 'start-step' },
+          { type: 'text-start', id: 'txt-r' },
+          { type: 'text-delta', id: 'txt-r', delta: 'Installed package.' },
+          { type: 'text-end', id: 'txt-r' },
+          { type: 'finish-step' },
+          { type: 'finish' },
+        ]);
+      }
+
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    renderChat();
+    submitPrompt('Finish after install');
+    await waitFor(() => expect(chatPostCount).toBe(1), { timeout: 5000 });
+
+    await waitFor(() => {
+      const runCalls = mockCallProjectTool.mock.calls.filter(([name]) => name === 'project_run_command');
+      expect(runCalls).toHaveLength(1);
+      expect(runCalls[0][1]).toMatchObject({ command: 'npm run dev', purpose: 'run' });
+    });
+  });
+
+  it('reloads static preview once after an 800ms debounce on a batch of file writes, and does not reload Vite previews', async () => {
+    // 1) Static server project: no package.json, active static server process + ready preview on port 3000
+    mockFilesAtom.set({
+      '/home/project/index.html': { type: 'file', content: '<h1>Old</h1>', isBinary: false },
+    });
+    mockPreviewsAtom.set([{ port: 3000, ready: true, baseUrl: 'http://localhost:3000' }]);
+    mockGetProjectProcessSnapshot.mockReturnValue({
+      hasRunningInstall: false,
+      hasRunningDevServer: false,
+      hasRunningStaticServer: true,
+    });
+
+    let chatPostCount = 0;
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.includes('/api/chat') && init?.method?.toUpperCase() === 'POST') {
+        chatPostCount += 1;
+
+        if (chatPostCount === 1) {
+          return sseResponse([
+            { type: 'start', messageId: 'msg-static-batch' },
+            { type: 'start-step' },
+            { type: 'tool-input-start', toolCallId: 'w1', toolName: 'project_write_file' },
+            {
+              type: 'tool-input-available',
+              toolCallId: 'w1',
+              toolName: 'project_write_file',
+              input: { path: 'index.html', content: '<h1>1</h1>' },
+            },
+            { type: 'tool-input-start', toolCallId: 'w2', toolName: 'project_write_file' },
+            {
+              type: 'tool-input-available',
+              toolCallId: 'w2',
+              toolName: 'project_write_file',
+              input: { path: 'style.css', content: 'body { color: red; }' },
+            },
+            { type: 'tool-input-start', toolCallId: 'w3', toolName: 'project_write_file' },
+            {
+              type: 'tool-input-available',
+              toolCallId: 'w3',
+              toolName: 'project_write_file',
+              input: { path: 'app.js', content: 'console.log(1);' },
+            },
+            { type: 'finish-step' },
+            { type: 'finish' },
+          ]);
+        }
+
+        if (chatPostCount === 2) {
+          return sseResponse([
+            { type: 'start', messageId: 'msg-static-batch' },
+            { type: 'start-step' },
+            { type: 'text-start', id: 'txt-s' },
+            { type: 'text-delta', id: 'txt-s', delta: 'Updated static site.' },
+            { type: 'text-end', id: 'txt-s' },
+            { type: 'finish-step' },
+            { type: 'finish' },
+          ]);
+        }
+
+        if (chatPostCount === 3) {
+          return sseResponse([
+            { type: 'start', messageId: 'msg-vite' },
+            { type: 'start-step' },
+            { type: 'tool-input-start', toolCallId: 'vw1', toolName: 'project_write_file' },
+            {
+              type: 'tool-input-available',
+              toolCallId: 'vw1',
+              toolName: 'project_write_file',
+              input: { path: 'src/App.tsx', content: 'export default function App() { return <div>Vite</div>; }\n' },
+            },
+            { type: 'finish-step' },
+            { type: 'finish' },
+          ]);
+        }
+
+        return sseResponse([
+          { type: 'start', messageId: 'msg-vite' },
+          { type: 'start-step' },
+          { type: 'text-start', id: 'txt-v' },
+          { type: 'text-delta', id: 'txt-v', delta: 'Updated Vite app.' },
+          { type: 'text-end', id: 'txt-v' },
+          { type: 'finish-step' },
+          { type: 'finish' },
+        ]);
+      }
+
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    renderChat();
+    submitPrompt('Edit static files');
+    await waitFor(() => expect(chatPostCount).toBe(2), { timeout: 5000 });
+    await screen.findByText('Updated static site.');
+
+    await waitFor(() => expect(mockRefreshAllPreviews).toHaveBeenCalledTimes(1), { timeout: 2000 });
+
+    // 2) Switch to Vite project (package.json + running dev server): edits must NOT call refreshAllPreviews
+    mockRefreshAllPreviews.mockClear();
+    mockFilesAtom.set({
+      '/home/project/package.json': { type: 'file', content: PACKAGE_JSON, isBinary: false },
+    });
+    mockPreviewsAtom.set([{ port: 5173, ready: true, baseUrl: 'http://localhost:5173' }]);
+    mockGetProjectProcessSnapshot.mockReturnValue({
+      hasRunningInstall: false,
+      hasRunningDevServer: true,
+      hasRunningStaticServer: false,
+    });
+
+    const composer = await screen.findByPlaceholderText('What would you like to build with ORIX?');
+    fireEvent.change(composer, { target: { value: 'Edit Vite files' } });
+    fireEvent.keyDown(composer, { key: 'Enter', shiftKey: false });
+    await waitFor(() => expect(chatPostCount).toBe(4), { timeout: 5000 });
+    await screen.findByText('Updated Vite app.');
+
+    await new Promise((resolve) => setTimeout(resolve, 950));
+    expect(mockRefreshAllPreviews).not.toHaveBeenCalled();
   });
 });

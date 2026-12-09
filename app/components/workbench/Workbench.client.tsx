@@ -307,7 +307,10 @@ export const Workbench = memo(
 
     // const modifiedFiles = Array.from(useStore(workbenchStore.unsavedFiles).keys());
 
-    const hasPreview = useStore(computed(workbenchStore.previews, (previews) => previews.length > 0));
+    const hasReadyPreview = useStore(
+      computed(workbenchStore.previews, (previews) => previews.some((preview) => preview.ready)),
+    );
+
     const showWorkbench = useStore(workbenchStore.showWorkbench);
     const selectedFile = useStore(workbenchStore.selectedFile);
     const currentDocument = useStore(workbenchStore.currentDocument);
@@ -323,21 +326,21 @@ export const Workbench = memo(
     const streaming = useStore(streamingState);
     const [isSyncing, setIsSyncing] = useState(false);
     const [loadedViews, setLoadedViews] = useState<Set<WorkbenchViewType>>(() => new Set(['code']));
-    const previousHasPreviewRef = useRef(hasPreview);
+    const previousHasReadyPreviewRef = useRef(hasReadyPreview);
 
-    const setSelectedView = (view: WorkbenchViewType) => {
+    const setSelectedView = useCallback((view: WorkbenchViewType) => {
       workbenchStore.selectWorkbenchView(view, { userInitiated: true });
-    };
+    }, []);
 
-    // Only auto-switch to preview when it first becomes available AND user hasn't explicitly chosen a view
+    // Auto-switch to preview when it first becomes ready AND user hasn't explicitly chosen a view this turn
     useEffect(() => {
-      const previewJustBecameAvailable = hasPreview && !previousHasPreviewRef.current;
-      previousHasPreviewRef.current = hasPreview;
+      const previewJustBecameReady = hasReadyPreview && !previousHasReadyPreviewRef.current;
+      previousHasReadyPreviewRef.current = hasReadyPreview;
 
-      if (previewJustBecameAvailable && !userSelectedView) {
-        workbenchStore.currentView.set('preview');
+      if (previewJustBecameReady && !userSelectedView) {
+        workbenchStore.selectWorkbenchView('preview');
       }
-    }, [hasPreview, userSelectedView]);
+    }, [hasReadyPreview, userSelectedView]);
 
     /*
      * If the user explicitly chose a non-preview view but the system switched to preview,
@@ -398,10 +401,13 @@ export const Workbench = memo(
       workbenchStore.resetCurrentDocument();
     }, []);
 
-    const handleSelectFile = useCallback((filePath: string) => {
-      workbenchStore.setSelectedFile(filePath);
-      workbenchStore.currentView.set('diff');
-    }, []);
+    const handleSelectFile = useCallback(
+      (filePath: string) => {
+        workbenchStore.setSelectedFile(filePath);
+        setSelectedView('diff');
+      },
+      [setSelectedView],
+    );
 
     const handleSyncFiles = useCallback(async () => {
       setIsSyncing(true);

@@ -191,4 +191,36 @@ describe('WorkbenchStore chat lifecycle', () => {
     expect(runAction).toHaveBeenCalled();
     expect(abortAllActions).not.toHaveBeenCalled();
   });
+
+  it('does not yank the view back to code on file writes when a preview already exists even without userSelectedView', async () => {
+    const store = new WorkbenchStore();
+    const action = { type: 'file' as const, filePath: 'src/App.tsx', content: 'export default function App() {}' };
+    const runAction = vi.fn(async () => undefined);
+    store.artifacts.setKey('incoming', {
+      runner: { actions: map({ file: action }), runAction, abortAllActions: vi.fn() },
+    } as unknown as ArtifactState);
+
+    // Programmatic switch to preview (userSelectedView stays undefined)
+    store.previews.set([{ port: 3000, ready: true, baseUrl: 'http://localhost:3000' }]);
+    store.selectWorkbenchView('preview');
+    expect(store.userSelectedView.get()).toBeUndefined();
+
+    await store._runAction({ artifactId: 'incoming', messageId: 'message', actionId: 'file', action }, true);
+    expect(store.currentView.get()).toBe('preview');
+
+    // No preview exists and user has not chosen a view -> file write can open code view
+    store.previews.set([]);
+    store.selectWorkbenchView('diff');
+    await store._runAction({ artifactId: 'incoming', messageId: 'message', actionId: 'file', action }, true);
+    expect(store.currentView.get()).toBe('code');
+  });
+
+  it('clears userSelectedView on clearUserSelectedView', () => {
+    const store = new WorkbenchStore();
+    store.selectWorkbenchView('code', { userInitiated: true });
+    expect(store.userSelectedView.get()).toBe('code');
+
+    (store as unknown as { clearUserSelectedView: () => void }).clearUserSelectedView();
+    expect(store.userSelectedView.get()).toBeUndefined();
+  });
 });

@@ -31,6 +31,23 @@ const INCOMPLETE_TOOL_STATES = new Set([
   'approval-responded',
 ]);
 
+export const STATIC_PREVIEW_RELOAD_DEBOUNCE_MS = 800;
+
+export function shouldAutoReloadStaticPreview(options: {
+  previews: Array<{ port: number; ready: boolean }>;
+  hasRunningStaticServer: boolean;
+  hasRunningDevServer: boolean;
+  packageJsonContent?: string | null;
+}): boolean {
+  const hasReadyPreview = options.previews.some((preview) => preview.ready);
+
+  if (!hasReadyPreview || options.hasRunningDevServer) {
+    return false;
+  }
+
+  return options.hasRunningStaticServer || options.packageJsonContent == null;
+}
+
 /**
  * Decide whether the project needs dependency installation and/or a dev server
  * once a chat turn has fully settled.

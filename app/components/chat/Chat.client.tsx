@@ -56,6 +56,7 @@ import { applyLiveUsageUpdate, fetchCreditsSummary, openUpgradeModal } from '~/l
 import { logStore } from '~/lib/stores/logs';
 import { useMCPStore } from '~/lib/stores/mcp';
 import { usePluginStore } from '~/lib/stores/plugins';
+import { usePreviewStore } from '~/lib/stores/previews';
 import { streamingState } from '~/lib/stores/streaming';
 import { supabaseConnection } from '~/lib/stores/supabase';
 import { clearTerminalContext, terminalContextAttachments } from '~/lib/stores/terminalContext';
@@ -85,7 +86,9 @@ import {
   hasIncompleteClientToolCalls,
   hasProjectNodeModules,
   hasRootIndexHtml,
+  shouldAutoReloadStaticPreview,
   shouldBootstrapProject,
+  STATIC_PREVIEW_RELOAD_DEBOUNCE_MS,
 } from '~/utils/projectBootstrap';
 import { resolveProjectCallContext } from '~/utils/projectCallContext';
 import { detectProjectCommands, type ProjectCommands } from '~/utils/projectCommands';
@@ -344,6 +347,48 @@ export const ChatImpl = memo(
     const lastInstalledPackageJsonRef = useRef<string | undefined>(undefined);
     const baselinePackageJsonPromiseRef = useRef<Promise<void> | null>(null);
     const activeStaticServerProcessIdRef = useRef<string | undefined>(undefined);
+    const staticRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const scheduleStaticPreviewRefresh = useCallback(() => {
+      const canReloadStatic = () => {
+        const snapshot = getProjectProcessSnapshot();
+        const filesMap = workbenchStore.files.get();
+
+        return shouldAutoReloadStaticPreview({
+          previews: workbenchStore.previews.get(),
+          hasRunningStaticServer:
+            Boolean(snapshot.hasRunningStaticServer) || Boolean(activeStaticServerProcessIdRef.current),
+          hasRunningDevServer:
+            snapshot.hasRunningDevServer || (workbenchStore.boltTerminal.hasRunningDevServer?.() ?? false),
+          packageJsonContent: findRootPackageJson(filesMap)?.content,
+        });
+      };
+
+      if (!canReloadStatic()) {
+        return;
+      }
+
+      if (staticRefreshTimerRef.current) {
+        clearTimeout(staticRefreshTimerRef.current);
+      }
+
+      staticRefreshTimerRef.current = setTimeout(() => {
+        staticRefreshTimerRef.current = null;
+
+        if (canReloadStatic()) {
+          usePreviewStore().refreshAllPreviews();
+        }
+      }, STATIC_PREVIEW_RELOAD_DEBOUNCE_MS);
+    }, []);
+
+    useEffect(() => {
+      return () => {
+        if (staticRefreshTimerRef.current) {
+          clearTimeout(staticRefreshTimerRef.current);
+          staticRefreshTimerRef.current = null;
+        }
+      };
+    }, []);
 
     const resetTurnTracking = useCallback(() => {
       activeTurnIdRef.current = null;
@@ -714,6 +759,16 @@ export const ChatImpl = memo(
                 }
               : (mcpResult.structuredContent ?? { content: mcpResult.content ?? [] });
             addToolOutput({ tool, toolCallId, output: toolOutput });
+
+            if (
+              !mcpResult.isError &&
+              (tool === 'project_write_file' ||
+                tool === 'project_patch_file' ||
+                tool === 'project_replace_lines' ||
+                tool === 'project_delete_path')
+            ) {
+              scheduleStaticPreviewRefresh();
+            }
           })
           .catch((error) => {
             if (abortController.signal.aborted) {
@@ -773,6 +828,7 @@ export const ChatImpl = memo(
       if (prompt) {
         setSearchParams({});
         resetTurnTracking();
+        workbenchStore.clearUserSelectedView?.();
         runAnimation();
         void sendChatMessage(
           createMessage({
@@ -992,7 +1048,9 @@ export const ChatImpl = memo(
             Object.values(artifact?.runner?.actions?.get?.() ?? {}),
           );
 
-          const boltShellActive = workbenchStore.boltTerminal.executionState.get()?.active === true;
+          const boltShellActive =
+            workbenchStore.boltTerminal.hasRunningDevServer?.() ??
+            workbenchStore.boltTerminal.executionState.get()?.active === true;
 
           const hasRunningArtifactInstall = artifactActions.some(
             (action) => action.type === 'shell' && (action.status === 'pending' || action.status === 'running'),
@@ -1547,6 +1605,7 @@ export const ChatImpl = memo(
       }
 
       resetTurnTracking();
+      workbenchStore.clearUserSelectedView?.();
 
       let finalMessageContent = messageContent;
 
@@ -1784,6 +1843,8 @@ export const ChatImpl = memo(
     const append = useCallback(
       (message: UIMessage) => {
         resetTurnTracking();
+        workbenchStore.clearUserSelectedView?.();
+
         return sendChatMessage(message);
       },
       [resetTurnTracking, sendChatMessage],
