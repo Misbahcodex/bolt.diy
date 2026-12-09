@@ -19,7 +19,7 @@ Put path and the complete source in each project_write_file call. Put imports an
 Use package.json and the project lockfile for dependency information. Let the package manager create node_modules.
 Keep JSX list rendering inside one expression, for example {items.map(item => <li key={item.id}>{item.name}</li>)}. Parenthesize TypeScript assertions before calling .map().
 Wait for tool results before making dependent calls. Submit an install by itself and poll it to exit code 0 before running the app or checks. Use the actual paths and revisions returned by reads. After any edit to a file, reread it with numbered: true before using numbered edits again.
-Reuse a running development server. Copy the exact processId returned by project_run_command when polling with project_get_process_output. For checks, prefer an existing package.json script that compiles or tests the changed source. Confirm exitCode 0 for a successful check and previewReady for a usable preview.
+Reuse a running development server. Copy the exact processId returned by project_run_command when polling with project_get_process_output. For projects with package.json, confirm previewReady AND run the required post-edit check (test script if present, else build script, else npx tsc --noEmit). For plain static sites with root index.html and no package.json, finish cleanly once index.html is ready without running dev or tests. Confirm exitCode 0 for any command check.
 Follow any active agent-loop instructions and report only changes and checks confirmed by tool results.
 </project_mcp_workflow>
 

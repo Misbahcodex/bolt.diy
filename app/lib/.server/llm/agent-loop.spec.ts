@@ -67,7 +67,7 @@ describe('agent plan and completion tools', () => {
       true,
       ['project_read_file', 'project_run_command'],
     );
-    expect(loop.prepareStep({ steps: [] }).activeTools).toEqual(['project_read_file', 'agent_plan', 'agent_complete']);
+    expect(loop.prepareStep({ steps: [] }).activeTools).toEqual(['project_read_file', 'agent_complete']);
   });
 
   it('keeps commands available after exit 127 and later unrelated edit errors', () => {
@@ -232,5 +232,71 @@ describe('agent plan and completion tools', () => {
     expect(model.doGenerateCalls[1].prompt[0]).toMatchObject({
       content: expect.stringContaining('Base project instructions.'),
     });
+  });
+
+  it('removes agent_plan from activeTools once a plan exists unless allowReplan is explicitly enabled', () => {
+    const plannedMessages: AnyMessage[] = [user, { role: 'assistant', parts: [part('agent_plan', { plan })] }];
+
+    const defaultLoop = createAgentLoopTools(plannedMessages, true, true, ['project_read_file', 'project_run_command']);
+    expect(defaultLoop.prepareStep({ steps: [] }).activeTools).not.toContain('agent_plan');
+    expect(defaultLoop.prepareStep({ steps: [] }).activeTools).toEqual(['project_read_file', 'agent_complete']);
+
+    const replanLoop = createAgentLoopTools(plannedMessages, true, true, ['project_read_file', 'project_run_command'], {
+      allowReplan: true,
+    });
+    expect(replanLoop.prepareStep({ steps: [] }).activeTools).toContain('agent_plan');
+  });
+
+  it('allows agent_complete on package.json build+preview without a test script, and on static index.html without previewReady', async () => {
+    const buildAppMessages: AnyMessage[] = [
+      user,
+      {
+        role: 'assistant',
+        parts: [
+          part('agent_plan', { plan }),
+          part('project_write_file', { path: 'src/App.tsx', written: true, changed: true }, 'edit'),
+          part('project_run_command', { command: 'npm run build', status: 'exited', exitCode: 0 }, 'build'),
+          part(
+            'project_run_command',
+            { processId: 'dev', purpose: 'run', status: 'running', previewReady: true },
+            'run',
+          ),
+        ],
+      },
+    ];
+
+    const buildLoop = createAgentLoopTools(buildAppMessages, true, true, ['project_read_file', 'project_run_command'], {
+      projectInfo: {
+        hasPackageJson: true,
+        scripts: { dev: 'vite', build: 'vite build' },
+        hasTypeScript: true,
+        hasRootIndexHtml: true,
+      },
+    });
+
+    const buildCompleted = await buildLoop.tools.agent_complete.execute!(completion, executeOptions);
+    expect(buildCompleted).toMatchObject({ completed: true });
+
+    const staticMessages: AnyMessage[] = [
+      user,
+      {
+        role: 'assistant',
+        parts: [
+          part('agent_plan', { plan }), // requiresPreview: true must not block static HTML completion
+          part('project_write_file', { path: 'index.html', written: true, changed: true }, 'edit-html'),
+        ],
+      },
+    ];
+    const staticLoop = createAgentLoopTools(staticMessages, true, true, ['project_read_file', 'project_write_file'], {
+      projectInfo: {
+        hasPackageJson: false,
+        scripts: {},
+        hasTypeScript: false,
+        hasRootIndexHtml: true,
+      },
+    });
+
+    const staticCompleted = await staticLoop.tools.agent_complete.execute!(completion, executeOptions);
+    expect(staticCompleted).toMatchObject({ completed: true });
   });
 });

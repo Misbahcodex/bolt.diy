@@ -7,13 +7,20 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { toast } from 'react-toastify';
 import { BaseChat } from './BaseChat';
-import { pruneFailedTrailingMessage, shouldContinueAfterToolResults } from './toolActivity';
+import { decideTurnContinuation, pruneFailedTrailingMessage, shouldContinueAfterToolResults } from './toolActivity';
 import type { ElementInfo } from '~/components/workbench/Inspector';
 import { BRANDING } from '~/config/branding';
 import { isManagedAiUiEnabled, ORIX_MANAGED_PROVIDER_LABEL } from '~/lib/ai/managed-mode';
 import { API_KEYS_UPDATED_EVENT, type ApiKeysUpdatedDetail } from '~/lib/api/apiKeys';
 import { removeSecureCookie, setSecureCookie } from '~/lib/api/secure-cookies';
-import { isServerAgentTool } from '~/lib/common/agentLoop';
+import {
+  evaluateCompletion,
+  extractProjectInfo,
+  formatUnmetCompletionNotice,
+  getAgentLoopProgress,
+  isServerAgentTool,
+  PER_REQUEST_AGENT_STEPS,
+} from '~/lib/common/agentLoop';
 import { AGENT_MODE_COOKIE_KEY, resolveInitialAgentMode, resolveModeState } from '~/lib/common/agentMode';
 import { getChatRequestFiles } from '~/lib/common/chatRequestFiles';
 import { STARTER_BUILD_FLAG } from '~/lib/common/starterBuild';
@@ -29,6 +36,7 @@ import {
   getToolInput,
   getToolName,
   isToolCallPart,
+  type AnyMessage,
   type AnyPart,
 } from '~/lib/persistence/messageMigration';
 import { chatId } from '~/lib/persistence/useChatHistory';
@@ -313,7 +321,9 @@ export const ChatImpl = memo(
           anonKey: mcpSettings.connectorEnabled.supabase ? supabaseConn?.credentials?.anonKey : undefined,
         },
       },
-      maxLLMSteps: mcpSettings.maxLLMSteps,
+      maxLLMSteps: modeState.agentMode
+        ? Math.max(mcpSettings.maxLLMSteps, PER_REQUEST_AGENT_STEPS)
+        : mcpSettings.maxLLMSteps,
       webSearchEnabled: mcpSettings.webSearchEnabled,
       connectorEnabled: mcpSettings.connectorEnabled,
       toolEnabled: mcpSettings.toolEnabled,
@@ -323,8 +333,10 @@ export const ChatImpl = memo(
     const requestSettingsRef = useRef(requestSettings);
     requestSettingsRef.current = requestSettings;
 
+    const [completionNotice, setCompletionNotice] = useState<string | null>(null);
     const activeTurnIdRef = useRef<string | null>(null);
     const nextSendIsAutoContinuationRef = useRef(false);
+    const nudgeCountRef = useRef(0);
     const budgetExceededTurnRef = useRef(false);
     const turnEndedWithErrorRef = useRef(false);
     const turnPendingBootstrapRef = useRef(false);
@@ -335,20 +347,45 @@ export const ChatImpl = memo(
     const resetTurnTracking = useCallback(() => {
       activeTurnIdRef.current = null;
       nextSendIsAutoContinuationRef.current = false;
+      nudgeCountRef.current = 0;
       budgetExceededTurnRef.current = false;
       turnEndedWithErrorRef.current = false;
+      chatStore.setKey('aborted', false);
+      setCompletionNotice(null);
     }, []);
 
     const shouldContinueToolTurn = useCallback((options: { messages: UIMessage[] }) => {
-      if (budgetExceededTurnRef.current) {
-        nextSendIsAutoContinuationRef.current = false;
-        return false;
+      const settings = requestSettingsRef.current;
+      const previewReady = workbenchStore.previews.get().some((preview) => preview.ready);
+      const projectInfo = extractProjectInfo(workbenchStore.files.get(), options.messages as AnyMessage[]);
+
+      const decision = decideTurnContinuation({
+        messages: options.messages,
+        chatMode: settings.chatMode,
+        agentMode: settings.agentMode,
+        projectInfo,
+        previewReady,
+        nudgeCount: nudgeCountRef.current,
+        aborted: chatStore.get().aborted === true,
+        endedWithError: turnEndedWithErrorRef.current,
+        endedWithBudgetExceeded: budgetExceededTurnRef.current,
+      });
+
+      if (decision.action === 'tool-results') {
+        nextSendIsAutoContinuationRef.current = Boolean(activeTurnIdRef.current);
+        return true;
       }
 
-      const shouldContinue = shouldContinueAfterToolResults(options);
-      nextSendIsAutoContinuationRef.current = shouldContinue && Boolean(activeTurnIdRef.current);
+      if (decision.action === 'nudge') {
+        nudgeCountRef.current += 1;
+        nextSendIsAutoContinuationRef.current = Boolean(activeTurnIdRef.current);
 
-      return shouldContinue;
+        return true;
+      }
+
+      nextSendIsAutoContinuationRef.current = false;
+
+      return false;
     }, []);
 
     const [transport] = useState(
@@ -858,7 +895,24 @@ export const ChatImpl = memo(
     }, [chatChanged, resetTurnTracking]);
 
     useEffect(() => {
+      const settings = requestSettingsRef.current;
+      const previewReady = workbenchStore.previews.get().some((preview) => preview.ready);
+      const currentProjectInfo = extractProjectInfo(workbenchStore.files.get(), messages as AnyMessage[]);
+
+      const continuationDecision = decideTurnContinuation({
+        messages,
+        chatMode: settings.chatMode,
+        agentMode: settings.agentMode,
+        projectInfo: currentProjectInfo,
+        previewReady,
+        nudgeCount: nudgeCountRef.current,
+        aborted: chatStore.get().aborted === true,
+        endedWithError: turnEndedWithErrorRef.current || error != null,
+        endedWithBudgetExceeded: budgetExceededTurnRef.current,
+      });
+
       const hasPendingContinuation =
+        continuationDecision.action !== 'stop' ||
         shouldContinueAfterToolResults({ messages }) ||
         nextSendIsAutoContinuationRef.current ||
         pendingTemplateContinuationRef.current !== null ||
@@ -1209,6 +1263,37 @@ export const ChatImpl = memo(
         } catch (bootstrapError) {
           logger.error('Post-turn project bootstrap failed', bootstrapError);
           setProgressAnnotations([]);
+        } finally {
+          if (isCurrentTurnStillIdle() && modeState.agentMode && !endedWithBudgetExceeded) {
+            const latestFiles = workbenchStore.files.get();
+            const latestMessages = messagesRef.current as AnyMessage[];
+            const latestProjectInfo = extractProjectInfo(latestFiles, latestMessages);
+            const latestProgress = getAgentLoopProgress(latestMessages, true, { projectInfo: latestProjectInfo });
+
+            if (
+              latestProgress.status !== 'inactive' &&
+              (Boolean(latestProgress.plan) || latestProgress.status === 'limited' || endedWithError)
+            ) {
+              const latestPreviewReady =
+                latestProgress.previewReady || workbenchStore.previews.get().some((preview) => preview.ready);
+              const evaluation = evaluateCompletion(
+                latestPreviewReady ? { ...latestProgress, previewReady: true } : latestProgress,
+                latestProjectInfo,
+              );
+
+              if (!evaluation.complete) {
+                setCompletionNotice(
+                  formatUnmetCompletionNotice(evaluation.missing, {
+                    limited: latestProgress.status === 'limited',
+                    aborted: chatStore.get().aborted === true,
+                    endedWithError,
+                  }),
+                );
+              } else {
+                setCompletionNotice(null);
+              }
+            }
+          }
         }
       })();
     }, [messages, status, fakeLoading, chatMode, error]);
@@ -1763,6 +1848,7 @@ export const ChatImpl = memo(
         _clearDeployAlert={() => workbenchStore.clearDeployAlert()}
         llmErrorAlert={llmErrorAlert}
         clearLlmErrorAlert={clearApiErrorAlert}
+        completionNotice={completionNotice}
         progressAnnotations={progressAnnotations}
         chatMode={modeState.chatMode}
         setChatMode={(nextMode) => updateAgentMode(nextMode === 'build')}

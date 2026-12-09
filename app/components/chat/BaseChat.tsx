@@ -4,27 +4,21 @@ import type { UIMessage } from 'ai';
 import React, { lazy, Suspense, type RefCallback, useEffect, useState } from 'react';
 import { ClientOnly } from 'remix-utils/client-only';
 import { getApiKeysFromCookies } from './APIKeyManager';
-import { isManagedAiUiEnabled } from '~/lib/ai/managed-mode';
 import styles from './BaseChat.module.scss';
 import ChatAlert from './ChatAlert';
 import { ChatBox } from './ChatBox';
-import GitCloneButton from './GitCloneButton';
 import LlmErrorAlert from './LLMApiAlert';
 import { Messages, type DisplayMessage } from './Messages.client';
 import ProgressCompilation from './ProgressCompilation';
-import StarterTemplates from './StarterTemplates';
 import { ToolApprovalTray } from './ToolApprovalTray';
 import { UpgradeModal } from './UpgradeModal';
-import { ExamplePrompts } from '~/components/chat/ExamplePrompts';
-import { ImportFolderButton } from '~/components/chat/ImportFolderButton';
-import { ImportZipButton } from '~/components/chat/ImportZipButton';
-import DeployChatAlert from '~/components/deploy/DeployAlert';
-import { Menu } from '~/components/sidebar/Menu.client';
-import { OrixSidebar, type OrixNavSection } from '~/components/sidebar/OrixSidebar';
-import { OrixHeader } from '~/components/header/OrixHeader';
 import { OrixEmptyState } from '~/components/chat/OrixEmptyState';
+import DeployChatAlert from '~/components/deploy/DeployAlert';
+import { OrixHeader } from '~/components/header/OrixHeader';
+import { OrixSidebar, type OrixNavSection } from '~/components/sidebar/OrixSidebar';
 import type { ElementInfo } from '~/components/workbench/Inspector';
 import { WorkbenchReopenButton } from '~/components/workbench/WorkbenchReopenButton';
+import { isManagedAiUiEnabled } from '~/lib/ai/managed-mode';
 import { API_KEYS_UPDATED_EVENT, type ApiKeysUpdatedDetail } from '~/lib/api/apiKeys';
 import { removeSecureCookie, setSecureCookie } from '~/lib/api/secure-cookies';
 
@@ -79,6 +73,7 @@ interface BaseChatProps {
   _clearDeployAlert?: () => void;
   llmErrorAlert?: LlmErrorAlertType;
   clearLlmErrorAlert?: () => void;
+  completionNotice?: string | null;
   progressAnnotations?: ProgressAnnotation[];
   chatMode?: 'discuss' | 'build';
   setChatMode?: (mode: 'discuss' | 'build') => void;
@@ -127,6 +122,7 @@ export const BaseChat = React.forwardRef<HTMLDivElement, BaseChatProps>(
       _clearDeployAlert,
       llmErrorAlert,
       clearLlmErrorAlert,
+      completionNotice,
       progressAnnotations: incomingProgressAnnotations,
       chatMode,
       setChatMode,
@@ -403,9 +399,11 @@ export const BaseChat = React.forwardRef<HTMLDivElement, BaseChatProps>(
         ref={ref}
         className="relative flex h-full w-full overflow-hidden bg-[var(--orix-bg-canvas)]"
         data-chat-visible={showChat}
-        style={{
-          '--orix-sidebar-width': sidebarCollapsed ? '58px' : '230px',
-        } as React.CSSProperties}
+        style={
+          {
+            '--orix-sidebar-width': sidebarCollapsed ? '58px' : '230px',
+          } as React.CSSProperties
+        }
       >
         {/* Persistent ORIX Left Sidebar */}
         <ClientOnly>
@@ -533,7 +531,18 @@ export const BaseChat = React.forwardRef<HTMLDivElement, BaseChatProps>(
                             }}
                           />
                         )}
-                        {llmErrorAlert && <LlmErrorAlert alert={llmErrorAlert} clearAlert={() => clearLlmErrorAlert?.()} />}
+                        {llmErrorAlert && (
+                          <LlmErrorAlert alert={llmErrorAlert} clearAlert={() => clearLlmErrorAlert?.()} />
+                        )}
+                        {completionNotice && (
+                          <div
+                            data-testid="completion-notice"
+                            role="status"
+                            className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-bolt-elements-textPrimary whitespace-pre-line"
+                          >
+                            {completionNotice}
+                          </div>
+                        )}
                       </div>
                       {chatMode === 'build' && <ToolApprovalTray messages={messages} addToolOutput={addToolOutput} />}
                       {incomingProgressAnnotations && <ProgressCompilation data={incomingProgressAnnotations} />}

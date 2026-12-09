@@ -1,6 +1,76 @@
 import { isToolUIPart, lastAssistantMessageIsCompleteWithToolCalls, type UIMessage } from 'ai';
-import { getMessageParts, getToolName, getToolOutput, getToolState } from '~/lib/persistence/messageMigration';
+import {
+  didLastStepEndOnProse,
+  evaluateCompletion,
+  getAgentLoopProgress,
+  MAX_NUDGES_PER_TURN,
+  type ProjectInfo,
+} from '~/lib/common/agentLoop';
+import {
+  getMessageParts,
+  getToolName,
+  getToolOutput,
+  getToolState,
+  type AnyMessage,
+} from '~/lib/persistence/messageMigration';
 import { TOOL_EXECUTION_DENIED, TOOL_EXECUTION_ERROR, TOOL_NO_EXECUTE_FUNCTION } from '~/utils/constants';
+
+export { MAX_NUDGES_PER_TURN } from '~/lib/common/agentLoop';
+
+export type TurnContinuationDecision =
+  { action: 'tool-results' } | { action: 'nudge'; missing: string[] } | { action: 'stop' };
+
+export function decideTurnContinuation(params: {
+  messages: UIMessage[];
+  chatMode: 'build' | 'discuss';
+  agentMode: boolean;
+  projectInfo: ProjectInfo;
+  previewReady?: boolean;
+  nudgeCount: number;
+  aborted: boolean;
+  endedWithError: boolean;
+  endedWithBudgetExceeded: boolean;
+  maxSteps?: number;
+}): TurnContinuationDecision {
+  if (params.aborted || params.endedWithError || params.endedWithBudgetExceeded) {
+    return { action: 'stop' };
+  }
+
+  if (shouldContinueAfterToolResults({ messages: params.messages })) {
+    return { action: 'tool-results' };
+  }
+
+  if (params.chatMode !== 'build' || !params.agentMode) {
+    return { action: 'stop' };
+  }
+
+  if (!didLastStepEndOnProse(params.messages as unknown as AnyMessage[])) {
+    return { action: 'stop' };
+  }
+
+  if (params.nudgeCount >= MAX_NUDGES_PER_TURN) {
+    return { action: 'stop' };
+  }
+
+  const rawProgress = getAgentLoopProgress(params.messages as unknown as AnyMessage[], true, {
+    maxSteps: params.maxSteps,
+    projectInfo: params.projectInfo,
+  });
+
+  const progress = params.previewReady ? { ...rawProgress, previewReady: true } : rawProgress;
+
+  if (progress.status !== 'pending' || !progress.plan) {
+    return { action: 'stop' };
+  }
+
+  const evaluation = evaluateCompletion(progress, params.projectInfo);
+
+  if (evaluation.complete) {
+    return { action: 'stop' };
+  }
+
+  return { action: 'nudge', missing: evaluation.missing };
+}
 
 /**
  * Drops only an empty failed trailing assistant stub when retrying/continuing after
@@ -14,6 +84,7 @@ export function pruneFailedTrailingMessage(messages: UIMessage[]): UIMessage[] {
   }
 
   const parts = getMessageParts(last) ?? [];
+
   const hasPreservableWork = parts.some((part) => {
     if (part.type === 'text' && typeof (part as { text?: unknown }).text === 'string') {
       return ((part as { text: string }).text ?? '').trim().length > 0;

@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  evaluateCompletion,
+  extractProjectInfo,
+  formatUnmetCompletionNotice,
   getAgentCompletionProblems,
   getAgentLoopInstructions,
   getAgentLoopProgress,
   isServerAgentTool,
   MAX_AGENT_STEPS,
+  PER_REQUEST_AGENT_STEPS,
+  resolveAgentStepBudgets,
   type AgentPlan,
 } from './agentLoop';
 import type { AnyMessage } from '~/lib/persistence/messageMigration';
@@ -250,14 +255,14 @@ describe('agent build loop', () => {
     expect(progress).toMatchObject({ edited: false, status: 'ready' });
   });
 
-  it('no-op patches preserve verification while plan revisions invalidate completion', () => {
+  it('no-op patches preserve verification while plan revisions preserve ready status', () => {
     expect(
       getAgentLoopProgress(
         [...verifiedMessages, response(result('project_patch_file', { patched: true, changed: false }), complete)],
         true,
       ).status,
     ).toBe('ready');
-    expect(getAgentLoopProgress([...verifiedMessages, response(complete, planned)], true).status).toBe('pending');
+    expect(getAgentLoopProgress([...verifiedMessages, response(complete, planned)], true).status).toBe('ready');
   });
 
   it('excludes failed and unfinished command evidence', () => {
@@ -316,5 +321,200 @@ describe('agent build loop', () => {
     );
     expect(progress.status).toBe('pending');
     expect(getAgentCompletionProblems(progress)).toContain('Wait for pending project tool results before completing.');
+  });
+
+  it('completes a package.json project with no test script when build passes after last edit and preview is ready', () => {
+    const messages: AnyMessage[] = [
+      user,
+      response(
+        planned,
+        edited,
+        {
+          type: 'tool-project_run_command',
+          toolCallId: 'build_cmd',
+          state: 'output-available',
+          input: { command: 'npm run build', purpose: 'run' },
+          output: { processId: 'build-1', command: 'npm run build', status: 'exited', exitCode: 0 },
+        },
+        run,
+      ),
+    ];
+
+    const progress = getAgentLoopProgress(messages, true);
+
+    const projectInfo = {
+      hasPackageJson: true,
+      scripts: { dev: 'vite', build: 'vite build' },
+      hasTypeScript: true,
+      hasRootIndexHtml: true,
+    };
+
+    expect(evaluateCompletion(progress, projectInfo)).toEqual({
+      complete: true,
+      missing: [],
+    });
+  });
+
+  it('requires re-running the build when an edit occurs after the last passing build', () => {
+    const messages: AnyMessage[] = [
+      user,
+      response(
+        planned,
+        edited,
+        {
+          type: 'tool-project_run_command',
+          toolCallId: 'build_cmd',
+          state: 'output-available',
+          input: { command: 'pnpm run build' },
+          output: { processId: 'build-1', status: 'exited', exitCode: 0 },
+        },
+        run,
+        result('project_write_file', { path: 'src/App.tsx', written: true, changed: true }, 'edit-2'),
+      ),
+    ];
+
+    const progress = getAgentLoopProgress(messages, true);
+
+    const evaluation = evaluateCompletion(progress, {
+      hasPackageJson: true,
+      scripts: { dev: 'vite', build: 'vite build' },
+      hasTypeScript: true,
+      hasRootIndexHtml: true,
+    });
+
+    expect(evaluation.complete).toBe(false);
+    expect(evaluation.missing.join(' ').toLowerCase()).toContain('build');
+  });
+
+  it('marks a plain static site with root index.html complete even with no running preview and requiresPreview=true', () => {
+    /*
+     * Plain static HTML sites start their static preview server in post-turn bootstrap after the turn finishes;
+     * requiring previewReady during the agent turn would deadlock because no dev server exists yet.
+     */
+    const staticMessages: AnyMessage[] = [
+      user,
+      response(
+        planned, // requiresPreview: true
+        result('project_write_file', { path: 'index.html', written: true, changed: true }, 'write-index'),
+      ),
+    ];
+
+    const progress = getAgentLoopProgress(staticMessages, true);
+
+    const evaluation = evaluateCompletion(progress, {
+      hasPackageJson: false,
+      scripts: {},
+      hasTypeScript: false,
+      hasRootIndexHtml: true,
+    });
+
+    expect(evaluation).toEqual({ complete: true, missing: [] });
+  });
+
+  it('marks a plain static site incomplete when root index.html is missing', () => {
+    const staticMessages: AnyMessage[] = [
+      user,
+      response(
+        planned,
+        result('project_write_file', { path: 'styles.css', written: true, changed: true }, 'write-css'),
+      ),
+    ];
+
+    const progress = getAgentLoopProgress(staticMessages, true);
+
+    const evaluation = evaluateCompletion(progress, {
+      hasPackageJson: false,
+      scripts: {},
+      hasTypeScript: false,
+      hasRootIndexHtml: false,
+    });
+
+    expect(evaluation.complete).toBe(false);
+    expect(evaluation.missing.join(' ').toLowerCase()).toContain('index.html');
+  });
+
+  it('extracts projectInfo from initial files plus mid-turn tool writes', () => {
+    const projectInfo = extractProjectInfo(
+      {
+        '/home/project/styles.css': { type: 'file', content: 'body {}' },
+      },
+      [
+        user,
+        response(
+          result(
+            'project_write_file',
+            { path: 'index.html', content: '<h1>Static</h1>', written: true, changed: true },
+            'w1',
+          ),
+        ),
+      ],
+    );
+
+    expect(projectInfo.hasPackageJson).toBe(false);
+    expect(projectInfo.hasRootIndexHtml).toBe(true);
+  });
+
+  it('does not wipe completed progress or revert ready status when agent_plan is re-called', () => {
+    const rePlanned = result('agent_plan', {
+      plan: { ...plan, goal: 'Updated plan description' },
+    });
+
+    const progress = getAgentLoopProgress([...verifiedMessages, response(complete, rePlanned)], true);
+    expect(progress.status).toBe('ready');
+    expect(progress.edited).toBe(true);
+    expect(progress.ran).toBe(true);
+    expect(progress.tested).toBe(true);
+    expect(progress.previewReady).toBe(true);
+  });
+
+  it('sets per-request cap to 16, raises MAX_AGENT_STEPS to 40, and clamps global cap by turn continuation and token budgets', () => {
+    expect(PER_REQUEST_AGENT_STEPS).toBe(16);
+    expect(MAX_AGENT_STEPS).toBe(40);
+
+    const boundedByContinuations = resolveAgentStepBudgets({
+      agentLoopEnabled: true,
+      requestedMaxSteps: 30,
+      stepsUsed: 0,
+      maxContinuationsPerTurn: 10,
+      continuationCount: 0,
+      maxTokensPerTurn: 500_000,
+      totalTurnTokens: 0,
+    });
+    expect(boundedByContinuations.perRequestSteps).toBe(10);
+    expect(boundedByContinuations.effectiveMaxAgentSteps).toBe(10);
+
+    const exhaustedTokens = resolveAgentStepBudgets({
+      agentLoopEnabled: true,
+      requestedMaxSteps: 16,
+      stepsUsed: 4,
+      maxContinuationsPerTurn: 40,
+      continuationCount: 2,
+      maxTokensPerTurn: 500_000,
+      totalTurnTokens: 500_000,
+    });
+    expect(exhaustedTokens.perRequestSteps).toBe(0);
+    expect(exhaustedTokens.remainingGlobalSteps).toBe(0);
+
+    const normal = resolveAgentStepBudgets({
+      agentLoopEnabled: true,
+      requestedMaxSteps: 32,
+      stepsUsed: 0,
+      maxContinuationsPerTurn: 40,
+      continuationCount: 0,
+      maxTokensPerTurn: 500_000,
+      totalTurnTokens: 10_000,
+    });
+    expect(normal.perRequestSteps).toBe(16);
+    expect(normal.effectiveMaxAgentSteps).toBe(40);
+  });
+
+  it('formats plain-language unmet completion notices including failed build lines', () => {
+    const notice = formatUnmetCompletionNotice([
+      'The preview never started.',
+      'The build failed: TypeError: Cannot read property foo of undefined',
+    ]);
+
+    expect(notice).toContain('The preview never started.');
+    expect(notice).toContain('The build failed: TypeError: Cannot read property foo of undefined');
   });
 });

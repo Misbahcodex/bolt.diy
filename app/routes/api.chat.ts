@@ -32,6 +32,7 @@ import {
   TURN_BUDGET_EXCEEDED_MESSAGE,
   type ChatTurnRecord,
 } from '~/lib/.server/billing';
+import { getTurnLimits } from '~/lib/.server/billing/turns';
 import { createAgentLoopTools } from '~/lib/.server/llm/agent-loop';
 import { createAgentStreamRecovery } from '~/lib/.server/llm/agent-stream';
 import { MAX_RESPONSE_SEGMENTS, MAX_TOKENS, type FileMap } from '~/lib/.server/llm/constants';
@@ -43,7 +44,17 @@ import { getFilePaths, selectContext } from '~/lib/.server/llm/select-context';
 import { streamText, type StreamingOptions } from '~/lib/.server/llm/stream-text';
 import { extractPropertiesFromMessage } from '~/lib/.server/llm/utils';
 import { getApiKeysFromCookie, getProviderSettingsFromCookie } from '~/lib/api/cookies';
-import { getAgentLoopInstructions, getAgentLoopProgress } from '~/lib/common/agentLoop';
+import {
+  buildCompletionNudgePrompt,
+  countProseStepsInCurrentTurn,
+  didLastStepEndOnProse,
+  evaluateCompletion,
+  extractProjectInfo,
+  getAgentLoopInstructions,
+  getAgentLoopProgress,
+  MAX_NUDGES_PER_TURN,
+  resolveAgentStepBudgets,
+} from '~/lib/common/agentLoop';
 import { CONTINUE_PROMPT } from '~/lib/common/prompts/prompts';
 import { getStarterBuildProgress } from '~/lib/common/starterBuild';
 import { createMessage, getMessageText } from '~/lib/persistence/messageMigration';
@@ -97,8 +108,13 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
   const messages = asMessages(body.messages);
   const starterBuild = chatMode === 'build' ? getStarterBuildProgress(messages) : getStarterBuildProgress([]);
   const agentLoopEnabled = chatMode === 'build' && (agentMode || starterBuild.status !== 'inactive');
-  const agentProgress = getAgentLoopProgress(messages, agentLoopEnabled);
   const files = asFileMap(body.files);
+  const initialProjectInfo = extractProjectInfo(files, messages);
+
+  const initialAgentProgress = getAgentLoopProgress(messages, agentLoopEnabled, {
+    projectInfo: initialProjectInfo,
+  });
+
   const designScheme = asDesignScheme(body.designScheme);
 
   const cookieHeader = request.headers.get('Cookie');
@@ -254,6 +270,22 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
     }
 
     const activeTurnId = activeTurn?.turnId ?? null;
+    const turnLimits = getTurnLimits(context);
+    const totalTurnTokens = claimedTurn ? claimedTurn.totalInputTokens + claimedTurn.totalOutputTokens : 0;
+
+    const stepBudgets = resolveAgentStepBudgets({
+      agentLoopEnabled,
+      requestedMaxSteps: maxLLMSteps,
+      stepsUsed: initialAgentProgress.steps,
+      maxContinuationsPerTurn: turnLimits.maxContinuationsPerTurn,
+      continuationCount: claimedTurn?.continuationCount ?? 0,
+      maxTokensPerTurn: turnLimits.maxTokensPerTurn,
+      totalTurnTokens,
+    });
+    const agentProgress = getAgentLoopProgress(messages, agentLoopEnabled, {
+      maxSteps: stepBudgets.effectiveMaxAgentSteps,
+      projectInfo: initialProjectInfo,
+    });
 
     const onClientAbort = () => {
       void (async () => {
@@ -513,7 +545,26 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
           agentLoopEnabled,
           starterBuild.status !== 'inactive',
           [...Object.keys(mcpTools), ...Object.keys(projectTools), ...Object.keys(pluginTools)],
+          {
+            files,
+            maxSteps: stepBudgets.effectiveMaxAgentSteps,
+          },
         );
+
+        const proseStepsInTurn = agentLoopEnabled
+          ? countProseStepsInCurrentTurn(processedMessages, agentLoopEnabled)
+          : 0;
+
+        const lastEndedWithProse =
+          agentLoopEnabled && didLastStepEndOnProse(processedMessages) && !agentProgress.pendingProjectCalls;
+
+        const serverCompletion = evaluateCompletion(agentProgress, extractProjectInfo(files, processedMessages));
+        const nudgeExceeded = lastEndedWithProse && proseStepsInTurn > MAX_NUDGES_PER_TURN;
+
+        const activeNudgePrompt =
+          lastEndedWithProse && !nudgeExceeded && agentProgress.status === 'pending' && !serverCompletion.complete
+            ? buildCompletionNudgePrompt(serverCompletion.missing)
+            : '';
 
         const agentTools = agentProgress.status !== 'inactive' ? agentLoop.tools : {};
 
@@ -534,7 +585,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
         const tools = { ...mcpTools, ...projectTools, ...pluginTools, ...agentTools };
         const pluginToolDescriptions = getPluginToolDescriptions(enabledPlugins);
         const hasTools = Object.keys(tools).length > 0;
-        const recoveringAgent = agentProgress.status === 'pending';
+        const recoveringAgent = agentProgress.status === 'pending' && !nudgeExceeded;
 
         const notifyRetry = (reason: 'tool-call' | 'provider') => {
           writer.write({
@@ -557,6 +608,13 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
         const mapStreamError = (error: unknown) =>
           toSafeStreamErrorMessage(recoveringAgent ? recovery.getError(error) : error);
 
+        const prepareStep =
+          agentProgress.status !== 'inactive'
+            ? nudgeExceeded || stepBudgets.perRequestSteps <= 0
+              ? () => ({ toolChoice: 'none' as const })
+              : agentLoop.prepareStep
+            : undefined;
+
         const options: Omit<StreamingOptions, 'messages'> = {
           supabaseConnection: supabase,
           system: [
@@ -566,14 +624,13 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
                 (toolName) => toolName === 'web_search' || toolName === 'web_fetch',
               ),
             }),
-            getAgentLoopInstructions(agentProgress),
+            getAgentLoopInstructions(agentProgress, extractProjectInfo(files, processedMessages)),
+            activeNudgePrompt,
           ]
             .filter(Boolean)
             .join('\n\n'),
 
-          ...(hasTools
-            ? { tools, ...(agentProgress.status !== 'inactive' ? { prepareStep: agentLoop.prepareStep } : {}) }
-            : {}),
+          ...(hasTools ? { tools, ...(prepareStep ? { prepareStep } : {}) } : {}),
           ...(chatMode === 'build' ? { repairToolCall: repairProjectPatchCall } : {}),
 
           /*
@@ -581,10 +638,10 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
            * v7's own default of isStepCount(1), so the step cap would be dead.
            */
           /*
-           * Agent mode can take several inspect/edit/check cycles, but keeps a
-           * hard per-request ceiling even if the user's general step setting is higher.
+           * Agent mode caps each HTTP call at PER_REQUEST_AGENT_STEPS (16), bounded
+           * further by remaining global step, turn continuation, and token budgets.
            */
-          stopWhen: isStepCount(agentLoopEnabled ? Math.min(maxLLMSteps ?? 12, 12) : (maxLLMSteps ?? 1)),
+          stopWhen: isStepCount(Math.max(1, stepBudgets.perRequestSteps)),
           timeout: recoveringAgent ? { stepMs: 660_000, totalMs: 900_000 } : { chunkMs: 45_000 },
           ...(recoveringAgent
             ? {

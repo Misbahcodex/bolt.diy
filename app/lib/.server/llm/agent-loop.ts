@@ -1,6 +1,12 @@
 import { tool, type Instructions } from 'ai';
 import { z } from 'zod';
-import { getAgentCompletionProblems, getAgentLoopInstructions, getAgentLoopProgress } from '~/lib/common/agentLoop';
+import {
+  extractProjectInfo,
+  getAgentCompletionProblems,
+  getAgentLoopInstructions,
+  getAgentLoopProgress,
+  type ProjectInfo,
+} from '~/lib/common/agentLoop';
 import type { AnyMessage } from '~/lib/persistence/messageMigration';
 
 const planSchema = z
@@ -18,21 +24,42 @@ const planSchema = z
     'Criterion IDs must be unique.',
   );
 
+export interface CreateAgentLoopOptions {
+  allowReplan?: boolean;
+  projectInfo?: ProjectInfo;
+  maxSteps?: number;
+  files?: Record<string, { type?: string; content?: string } | undefined>;
+}
+
 /** Plan and completion tools execute on the server; project effects remain in the browser. */
 export function createAgentLoopTools<TaskToolName extends string = never>(
   messages: AnyMessage[],
   enabled: boolean,
   requiresPreview: boolean,
   taskToolNames?: TaskToolName[],
+  options?: CreateAgentLoopOptions,
 ) {
   let currentMessages = messages;
+
+  const getLiveProjectInfo = () =>
+    options?.projectInfo ?? (options?.files ? extractProjectInfo(options.files, currentMessages) : undefined);
 
   const tools = {
     agent_plan: tool({
       description:
         'Record a concise task plan and observable completion criteria before editing. Use stable criterion IDs. Require a preview for a web app, and preserve the existing project on follow-up requests.',
       inputSchema: planSchema,
-      execute: async (plan) => ({ plan: { ...plan, requiresPreview: requiresPreview || plan.requiresPreview } }),
+      execute: async (plan) => {
+        const liveProjectInfo = getLiveProjectInfo();
+        const isStaticSite = Boolean(liveProjectInfo && !liveProjectInfo.hasPackageJson);
+
+        return {
+          plan: {
+            ...plan,
+            requiresPreview: isStaticSite ? false : requiresPreview || plan.requiresPreview,
+          },
+        };
+      },
     }),
     agent_complete: tool({
       description:
@@ -54,8 +81,14 @@ export function createAgentLoopTools<TaskToolName extends string = never>(
           return { completed: false, blocked: true, reason: input.summary };
         }
 
-        const progress = getAgentLoopProgress(currentMessages, enabled);
-        const problems = getAgentCompletionProblems(progress);
+        const liveProjectInfo = getLiveProjectInfo();
+
+        const progress = getAgentLoopProgress(currentMessages, enabled, {
+          maxSteps: options?.maxSteps,
+          projectInfo: liveProjectInfo,
+        });
+
+        const problems = getAgentCompletionProblems(progress, liveProjectInfo);
         const plannedCriteria = progress.plan?.criteria ?? [];
         const plannedIds = new Set(plannedCriteria.map((criterion) => criterion.id));
         const reportedIds = new Set(input.criteria.map((criterion) => criterion.id));
@@ -136,10 +169,15 @@ export function createAgentLoopTools<TaskToolName extends string = never>(
         })),
       ];
 
-      const progress = getAgentLoopProgress(currentMessages, enabled);
+      const liveProjectInfo = getLiveProjectInfo();
+
+      const progress = getAgentLoopProgress(currentMessages, enabled, {
+        maxSteps: options?.maxSteps,
+        projectInfo: liveProjectInfo,
+      });
 
       const guidance = [
-        getAgentLoopInstructions(progress),
+        getAgentLoopInstructions(progress, liveProjectInfo),
         progress.status === 'pending'
           ? 'Use the supplied tools interface to make actual tool calls. Never print tool-call JSON or a promise to act in place of calling a tool. Follow each tool input schema exactly.'
           : '',
@@ -201,7 +239,11 @@ export function createAgentLoopTools<TaskToolName extends string = never>(
         toolChoice: 'required' as const,
         ...(taskToolNames
           ? {
-              activeTools: [...activeProjectTools!, 'agent_plan' as const, 'agent_complete' as const],
+              activeTools: [
+                ...activeProjectTools!,
+                ...(options?.allowReplan ? ['agent_plan' as const] : []),
+                'agent_complete' as const,
+              ],
             }
           : {}),
       };
