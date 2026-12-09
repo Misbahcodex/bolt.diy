@@ -1,5 +1,5 @@
 import type { User } from '@supabase/supabase-js';
-import JSZip from 'jszip';
+import { zipSync, strToU8 } from 'fflate';
 import { RouterContextProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getTemplates } from './selectStarterTemplate';
@@ -28,7 +28,6 @@ vi.mock('./constants', () => ({
 }));
 
 const repo = 'fixture/template';
-const apiUrl = `https://api.github.com/repos/${repo}`;
 
 const projectFiles = [
   { name: 'package.json', path: 'package.json', content: '{"name":"test-starter"}' },
@@ -48,8 +47,10 @@ beforeEach(() => {
   vi.stubEnv('NODE_ENV', 'test');
   vi.stubEnv('GITHUB_TOKEN', '');
   vi.stubEnv('VITE_GITHUB_ACCESS_TOKEN', '');
+  vi.stubGlobal('caches', undefined);
   vi.spyOn(serverModule, 'createServerSupabaseClient').mockImplementation((request: Request) => {
     const cookieAdapter = createSupabaseCookieAdapter(request);
+
     return {
       supabase: {
         auth: {
@@ -60,12 +61,6 @@ beforeEach(() => {
       cookieAdapter,
     };
   });
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (url: string) => {
-      throw new Error(`Unexpected fetch: ${url}`);
-    }),
-  );
 });
 
 afterEach(() => {
@@ -74,99 +69,83 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe.each(['ZIP', 'Branch archive', 'Cloudflare Pages', 'Cloudflare Workers'] as const)(
-  'GitHub template loader (%s)',
-  (method) => {
-    beforeEach(async () => {
-      if (method === 'ZIP' || method === 'Branch archive') {
-        const zip = new JSZip();
+describe.each(['Node dev', 'Cloudflare Workers'] as const)('GitHub template loader (%s)', (runtime) => {
+  beforeEach(() => {
+    const entries: Record<string, Uint8Array> = {};
 
-        for (const file of fixtureFiles) {
-          zip.file(`fixture-template-v1/${file.path}`, file.content, { createFolders: false });
-        }
-
-        const archive = await zip.generateAsync({ type: 'arraybuffer' });
-        const zipballUrl = `${apiUrl}/zipball/v1`;
-
-        vi.stubGlobal(
-          'fetch',
-          vi.fn(async (url: string) => {
-            if (url === `${apiUrl}/releases/latest`) {
-              return method === 'Branch archive'
-                ? new Response(null, { status: 404 })
-                : new Response(JSON.stringify({ zipball_url: zipballUrl }));
-            }
-
-            if (url === zipballUrl || url === `https://codeload.github.com/${repo}/zip/refs/heads/main`) {
-              return new Response(archive);
-            }
-
-            throw new Error(`Unexpected fetch: ${url}`);
-          }),
-        );
-      } else {
-        vi.stubEnv('NODE_ENV', 'production');
-        vi.stubGlobal(
-          'fetch',
-          vi.fn(async (url: string) => {
-            if (url === apiUrl) {
-              return new Response(JSON.stringify({ default_branch: 'main' }));
-            }
-
-            if (url === `${apiUrl}/git/trees/main?recursive=1`) {
-              return new Response(
-                JSON.stringify({
-                  tree: fixtureFiles.map((file) => ({ path: file.path, type: 'blob', size: file.content.length })),
-                }),
-              );
-            }
-
-            const file = fixtureFiles.find((entry) => url === `${apiUrl}/contents/${entry.path}`);
-
-            if (file) {
-              return new Response(JSON.stringify({ content: btoa(file.content) }));
-            }
-
-            throw new Error(`Unexpected fetch: ${url}`);
-          }),
-        );
-      }
-    });
-
-    async function loadFiles() {
-      const request = new Request(`http://localhost/api/github-template?repo=${repo}`);
-      const response = await loader({
-        request,
-        url: new URL(request.url),
-        pattern: '/api/github-template',
-        context: Object.assign(
-          new RouterContextProvider(),
-          method === 'Cloudflare Pages'
-            ? { cloudflare: { env: { CF_PAGES: '1' } } }
-            : method === 'Cloudflare Workers'
-              ? { cloudflare: { ctx: { waitUntil: vi.fn() } } }
-              : {},
-        ),
-        params: {},
-      } as Parameters<typeof loader>[0]);
-
-      expect(response.status).toBe(200);
-
-      return (await response.json()) as typeof fixtureFiles;
+    for (const file of fixtureFiles) {
+      entries[`fixture-template-v1/${file.path}`] = strToU8(file.content);
     }
 
-    it('keeps project files whose names start with .git', async () => {
-      expect(await loadFiles()).toEqual(expect.arrayContaining(projectFiles));
-    });
+    const archive = zipSync(entries);
 
-    it('excludes the .git file and files inside the .git directory', async () => {
-      const paths = (await loadFiles()).map((file) => file.path);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url === `https://codeload.github.com/${repo}/zip/HEAD`) {
+          return new Response(Buffer.from(archive), { status: 200 });
+        }
 
-      expect(paths).not.toContain('.git');
-      expect(paths).not.toContain('.git/config');
-    });
-  },
-);
+        throw new Error(`Unexpected fetch: ${url}`);
+      }),
+    );
+  });
+
+  async function loadFiles() {
+    const request = new Request(`http://localhost/api/github-template?repo=${repo}`);
+
+    const response = await loader({
+      request,
+      url: new URL(request.url),
+      pattern: '/api/github-template',
+      context: Object.assign(
+        new RouterContextProvider(),
+        runtime === 'Cloudflare Workers' ? { cloudflare: { ctx: { waitUntil: vi.fn() } } } : {},
+      ),
+      params: {},
+    } as Parameters<typeof loader>[0]);
+
+    expect(response.status).toBe(200);
+
+    return (await response.json()) as typeof fixtureFiles;
+  }
+
+  it('keeps project files whose names start with .git', async () => {
+    expect(await loadFiles()).toEqual(expect.arrayContaining(projectFiles));
+  });
+
+  it('excludes the .git file and files inside the .git directory', async () => {
+    const paths = (await loadFiles()).map((file) => file.path);
+
+    expect(paths).not.toContain('.git');
+    expect(paths).not.toContain('.git/config');
+  });
+
+  it('returns HTTP 502 with a readable error on GitHub rate limit', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('API rate limit exceeded', { status: 403 })),
+    );
+
+    const request = new Request(`http://localhost/api/github-template?repo=${repo}`);
+
+    const response = await loader({
+      request,
+      url: new URL(request.url),
+      pattern: '/api/github-template',
+      context: Object.assign(
+        new RouterContextProvider(),
+        runtime === 'Cloudflare Workers' ? { cloudflare: { ctx: { waitUntil: vi.fn() } } } : {},
+      ),
+      params: {},
+    } as Parameters<typeof loader>[0]);
+
+    expect(response.status).toBe(502);
+
+    const body = (await response.json()) as { error?: string; details?: string };
+    expect(`${body.error} ${body.details}`).toMatch(/403|rate limit/i);
+  });
+});
 
 describe('getTemplates', () => {
   beforeEach(() => {

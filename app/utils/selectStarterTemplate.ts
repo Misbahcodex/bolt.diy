@@ -1,7 +1,7 @@
 import ignore from 'ignore';
-import { BRANDING } from '~/config/branding';
 import { STARTER_TEMPLATES } from './constants';
 import { createCommandActionsString, detectProjectCommands } from './projectCommands';
+import { BRANDING } from '~/config/branding';
 import type { ProviderInfo } from '~/types/model';
 
 export const selectStarterTemplate = async (options: { message: string; model?: string; provider?: ProviderInfo }) => {
@@ -20,7 +20,7 @@ export const selectStarterTemplate = async (options: { message: string; model?: 
   }
 
   const requestedFrameworks: [RegExp, string][] = [
-    [/\bnext\.?js\b/i, /\bshadcn\b/i.test(message) ? 'NextJS Shadcn' : 'blank'],
+    [/\bnext\.?js\b/i, 'NextJS Shadcn'],
     [/\bshadcn\b/i, 'Vite Shadcn'],
     [/\bastro\b/i, 'Basic Astro'],
     [/\bexpo\b/i, 'Expo App'],
@@ -56,7 +56,12 @@ const getGitHubRepoContent = async (
     const response = await fetch(`/api/github-template?repo=${encodeURIComponent(repoName)}`, { signal });
 
     if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status}`);
+      const errorPayload = (await response.json().catch(() => null)) as { error?: string; details?: string } | null;
+
+      const readableMessage =
+        errorPayload?.error || errorPayload?.details || `Failed to fetch starter template (HTTP ${response.status}).`;
+
+      throw new Error(readableMessage);
     }
 
     // Our API will return the files in the format we need
@@ -125,8 +130,10 @@ export async function getTemplates(templateName: string, title?: string, signal?
     filesToImport.ignoreFile = ignoredFiles;
   }
 
+  const templateNote = template.name === 'NextJS Shadcn' ? ' (includes preconfigured shadcn/ui components)' : '';
+
   const assistantMessage = `
-${BRANDING.shortName} is initializing your project with the required files using the ${template.name} template.
+${BRANDING.shortName} is initializing your project with the required files using the ${template.name} template${templateNote}.
 <boltArtifact id="imported-files" title="${title || 'Create initial files'}" type="bundled">
 ${filesToImport.files
   .map(

@@ -29,6 +29,41 @@ describe('getTemplates', () => {
     expect(result?.setupMessage).toContain('<boltAction type="shell">npm install --no-audit --no-fund</boltAction>');
     expect(result?.setupMessage).toContain('<boltAction type="start">npm run dev</boltAction>');
   });
+
+  it('includes shadcn/ui context in assistantMessage for NextJS Shadcn', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(
+          new Response(
+            JSON.stringify([{ name: 'package.json', path: 'package.json', content: '{"scripts":{"dev":"next dev"}}' }]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        ),
+    );
+
+    const result = await getTemplates('NextJS Shadcn', 'Next app');
+
+    expect(result?.assistantMessage).toContain('shadcn/ui');
+  });
+
+  it('surfaces the server error message when /api/github-template returns 502', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            error: 'GitHub rate limit exceeded (HTTP 403) while downloading template.',
+            details: 'Set GITHUB_TOKEN to raise the limit.',
+          }),
+          { status: 502, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    );
+
+    await expect(getTemplates('Vite React', 'My app')).rejects.toThrow(/GitHub rate limit exceeded/);
+  });
 });
 
 describe('selectStarterTemplate', () => {
@@ -50,6 +85,9 @@ describe('selectStarterTemplate', () => {
   it.each([
     ['Make a React kanban board', 'Vite React'],
     ['Make a hello world blog using Astro', 'Basic Astro'],
+    ['Build a Next.js blog', 'NextJS Shadcn'],
+    ['Create a next.js without shadcn app', 'NextJS Shadcn'],
+    ['Build a nextjs with shadcn dashboard', 'NextJS Shadcn'],
   ])('selects the explicitly requested framework for %s without a model call', async (message, template) => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);

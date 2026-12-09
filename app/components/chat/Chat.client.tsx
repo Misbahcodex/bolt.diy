@@ -1499,55 +1499,60 @@ export const ChatImpl = memo(
           });
 
           if (template !== 'blank') {
-            const temResp = await getTemplates(template, title).catch((e) => {
-              if (e.message.includes('rate limit')) {
-                toast.warning('Rate limit exceeded. Skipping starter template\n Continuing with blank template');
-              } else {
-                toast.warning('Failed to import starter template\n Continuing with blank template');
-              }
+            try {
+              const temResp = await getTemplates(template, title);
 
-              return null;
-            });
+              if (temResp) {
+                const { assistantMessage, userMessage } = temResp;
 
-            if (temResp) {
-              const { assistantMessage, userMessage } = temResp;
+                const userMessageText = managedUi
+                  ? finalMessageContent
+                  : `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${finalMessageContent}`;
 
-              const userMessageText = managedUi
-                ? finalMessageContent
-                : `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${finalMessageContent}`;
-
-              pendingTemplateContinuationRef.current = createMessage({
-                role: 'user',
-                text: managedUi
-                  ? `${userMessage}\n\nOriginal request:\n${finalMessageContent}`
-                  : `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${userMessage}\n\nOriginal request:\n${finalMessageContent}`,
-                flags: ['hidden', STARTER_BUILD_FLAG],
-              }) as unknown as UIMessage;
-
-              setMessages([
-                {
-                  id: `1-${new Date().getTime()}`,
+                pendingTemplateContinuationRef.current = createMessage({
                   role: 'user',
-                  content: userMessageText,
-                  parts: createMessageParts(userMessageText, imageDataList),
-                },
-                {
-                  id: `2-${new Date().getTime()}`,
-                  role: 'assistant',
-                  content: assistantMessage,
-                  parts: [{ type: 'text', text: assistantMessage }],
-                },
-              ] as any);
-              setInput('');
-              removeSecureCookie(PROMPT_COOKIE_KEY);
+                  text: managedUi
+                    ? `${userMessage}\n\nOriginal request:\n${finalMessageContent}`
+                    : `[Model: ${model}]\n\n[Provider: ${provider.name}]\n\n${userMessage}\n\nOriginal request:\n${finalMessageContent}`,
+                  flags: ['hidden', STARTER_BUILD_FLAG],
+                }) as unknown as UIMessage;
 
-              setUploadedFiles([]);
-              setImageDataList([]);
-              clearTerminalContext();
+                setMessages([
+                  {
+                    id: `1-${new Date().getTime()}`,
+                    role: 'user',
+                    content: userMessageText,
+                    parts: createMessageParts(userMessageText, imageDataList),
+                  },
+                  {
+                    id: `2-${new Date().getTime()}`,
+                    role: 'assistant',
+                    content: assistantMessage,
+                    parts: [{ type: 'text', text: assistantMessage }],
+                  },
+                ] as any);
+                setInput('');
+                removeSecureCookie(PROMPT_COOKIE_KEY);
 
-              resetEnhancer();
+                setUploadedFiles([]);
+                setImageDataList([]);
+                clearTerminalContext();
 
-              textareaRef.current?.blur();
+                resetEnhancer();
+
+                textareaRef.current?.blur();
+
+                return;
+              }
+            } catch (templateError) {
+              const message =
+                templateError instanceof Error && templateError.message
+                  ? templateError.message
+                  : 'Failed to import starter template.';
+
+              handleError(new Error(message), 'template');
+              toast.error(message);
+              setFakeLoading(false);
 
               return;
             }

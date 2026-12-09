@@ -1,5 +1,63 @@
-import JSZip from 'jszip';
+import { unzipSync } from 'fflate';
 import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
+
+export const MAX_ARCHIVE_BYTES = 15 * 1024 * 1024;
+export const MAX_UNCOMPRESSED_BYTES = 40 * 1024 * 1024;
+export const MAX_FILE_BYTES = 5 * 1024 * 1024;
+export const MAX_FILE_COUNT = 3000;
+export const TEMPLATE_CACHE_TTL_SECONDS = 3600;
+
+const MAX_REDIRECTS = 5;
+const ALLOWED_AUTH_HOSTS = new Set(['codeload.github.com', 'github.com']);
+const OWNER_REPO_REGEX = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+const KNOWN_BINARY_EXTENSIONS = new Set([
+  '.avif',
+  '.bin',
+  '.bmp',
+  '.dll',
+  '.dylib',
+  '.eot',
+  '.exe',
+  '.fig',
+  '.gif',
+  '.gz',
+  '.icns',
+  '.ico',
+  '.jpeg',
+  '.jpg',
+  '.mp3',
+  '.mp4',
+  '.ogg',
+  '.otf',
+  '.pdf',
+  '.png',
+  '.psd',
+  '.sketch',
+  '.so',
+  '.tar',
+  '.ttf',
+  '.wasm',
+  '.wav',
+  '.webm',
+  '.webp',
+  '.woff',
+  '.woff2',
+  '.zip',
+]);
+
+export interface TemplateFile {
+  name: string;
+  path: string;
+  content: string;
+}
+
+class TemplateDownloadError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TemplateDownloadError';
+  }
+}
 
 function decodeTextFile(bytes: Uint8Array): string | null {
   /*
@@ -17,327 +75,360 @@ function decodeTextFile(bytes: Uint8Array): string | null {
   }
 }
 
-async function fetchGitHub(url: string, githubToken: string | undefined, headers: HeadersInit = {}) {
-  const requestHeaders = new Headers(headers);
-  requestHeaders.set('User-Agent', 'bolt.diy-app');
+function isLikelyBinaryPath(filePath: string): boolean {
+  const baseName = filePath.split('/').pop() || '';
+  const dotIndex = baseName.lastIndexOf('.');
 
-  if (githubToken) {
-    requestHeaders.set('Authorization', `Bearer ${githubToken}`);
+  if (dotIndex < 0) {
+    return false;
   }
 
-  const response = await fetch(url, { headers: requestHeaders });
-
-  // A stale or invalid optional token should not prevent access to public templates.
-  if (response.status === 401 && githubToken) {
-    requestHeaders.delete('Authorization');
-
-    return fetch(url, { headers: requestHeaders });
-  }
-
-  return response;
+  return KNOWN_BINARY_EXTENSIONS.has(baseName.slice(dotIndex).toLowerCase());
 }
 
-// Function to detect if we're running in Cloudflare
-function isCloudflareEnvironment(context: any): boolean {
-  /*
-   * The reliable signal is an ExecutionContext at `context.cloudflare.ctx`, which
-   * both the Workers and Pages runtimes provide.
-   *
-   * This used to require `process.env.NODE_ENV === 'production'` plus one of the
-   * `CF_PAGES*` variables. Cloudflare injects those on Pages only — they do not
-   * exist on Workers — so after the Pages -> Workers move this returned false
-   * everywhere and every template request fell through to the release-zipball
-   * path. That path needs the repo to have a published GitHub Release and fails
-   * with a 403 otherwise, which broke starter templates.
-   */
-  const cloudflare = context?.cloudflare;
-
-  if (cloudflare?.ctx && typeof cloudflare.ctx.waitUntil === 'function') {
-    return true;
+function isValidRepoSlug(repo: string): boolean {
+  if (!OWNER_REPO_REGEX.test(repo)) {
+    return false;
   }
 
-  // Legacy Cloudflare Pages detection, kept for older deployments.
-  return !!(cloudflare?.env?.CF_PAGES || cloudflare?.env?.CF_PAGES_URL || cloudflare?.env?.CF_PAGES_COMMIT_SHA);
+  const [owner, name] = repo.split('/');
+
+  return owner !== '.' && owner !== '..' && name !== '.' && name !== '..';
 }
 
-// Cloudflare-compatible method using GitHub Contents API
-async function fetchRepoContentsCloudflare(repo: string, githubToken?: string) {
-  const baseUrl = 'https://api.github.com';
+async function fetchArchiveWithScopedAuth(initialUrl: string, githubToken?: string): Promise<Response> {
+  let currentUrl = initialUrl;
 
-  // Get repository info to find default branch
-  const repoResponse = await fetchGitHub(`${baseUrl}/repos/${repo}`, githubToken, {
-    Accept: 'application/vnd.github.v3+json',
-  });
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const parsed = new URL(currentUrl);
+    const sendAuth = Boolean(githubToken) && ALLOWED_AUTH_HOSTS.has(parsed.hostname);
 
-  if (!repoResponse.ok) {
-    /*
-     * Include the status: an unauthenticated caller gets 403 from GitHub's 60
-     * requests/hour limit, and reporting that as "Repository not found" sends the
-     * user looking for a template bug that does not exist.
-     */
-    throw new Error(
-      repoResponse.status === 403 || repoResponse.status === 429
-        ? `GitHub API rate limit exceeded while fetching ${repo}. Set GITHUB_TOKEN to raise the limit.`
-        : `Repository not found (HTTP ${repoResponse.status}): ${repo}`,
-    );
-  }
+    const buildHeaders = (withAuth: boolean) => {
+      const headers = new Headers();
+      headers.set('User-Agent', 'orix-studio');
 
-  const repoData = (await repoResponse.json()) as any;
-  const defaultBranch = repoData.default_branch;
-
-  // Get the tree recursively
-  const treeResponse = await fetchGitHub(
-    `${baseUrl}/repos/${repo}/git/trees/${defaultBranch}?recursive=1`,
-    githubToken,
-    { Accept: 'application/vnd.github.v3+json' },
-  );
-
-  if (!treeResponse.ok) {
-    throw new Error(`Failed to fetch repository tree: ${treeResponse.status}`);
-  }
-
-  const treeData = (await treeResponse.json()) as any;
-
-  // Filter for files only (not directories) and limit size
-  const files = treeData.tree.filter((item: any) => {
-    if (item.type !== 'blob') {
-      return false;
-    }
-
-    if (item.path.startsWith('.git/')) {
-      return false;
-    }
-
-    // Allow lock files even if they're large
-    const isLockFile =
-      item.path.endsWith('package-lock.json') ||
-      item.path.endsWith('yarn.lock') ||
-      item.path.endsWith('pnpm-lock.yaml');
-
-    // For non-lock files, limit size to 100KB
-    if (!isLockFile && item.size >= 100000) {
-      return false;
-    }
-
-    return true;
-  });
-
-  // Fetch file contents in batches to avoid overwhelming the API
-  const batchSize = 10;
-  const fileContents = [];
-
-  for (let i = 0; i < files.length; i += batchSize) {
-    const batch = files.slice(i, i + batchSize);
-
-    const batchPromises = batch.map(async (file: any) => {
-      try {
-        const contentResponse = await fetchGitHub(`${baseUrl}/repos/${repo}/contents/${file.path}`, githubToken, {
-          Accept: 'application/vnd.github.v3+json',
-        });
-
-        if (!contentResponse.ok) {
-          console.warn(`Failed to fetch ${file.path}: ${contentResponse.status}`);
-          return null;
-        }
-
-        const contentData = (await contentResponse.json()) as any;
-        const binaryContent = atob(contentData.content.replace(/\s/g, ''));
-        const contentBytes = Uint8Array.from(binaryContent, (character) => character.charCodeAt(0));
-        const content = decodeTextFile(contentBytes);
-
-        if (content === null) {
-          return null;
-        }
-
-        return {
-          name: file.path.split('/').pop() || '',
-          path: file.path,
-          content,
-        };
-      } catch (error) {
-        console.warn(`Error fetching ${file.path}:`, error);
-        return null;
+      if (withAuth && githubToken) {
+        headers.set('Authorization', `Bearer ${githubToken}`);
       }
-    });
 
-    const batchResults = await Promise.all(batchPromises);
-    fileContents.push(...batchResults.filter(Boolean));
-
-    // Add a small delay between batches to be respectful to the API
-    if (i + batchSize < files.length) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-  }
-
-  return fileContents;
-}
-
-// Your existing method for non-Cloudflare environments
-async function fetchRepoContentsZip(repo: string, githubToken?: string) {
-  const baseUrl = 'https://api.github.com';
-
-  // Get the latest release
-  const releaseResponse = await fetchGitHub(`${baseUrl}/repos/${repo}/releases/latest`, githubToken, {
-    Accept: 'application/vnd.github.v3+json',
-  });
-
-  if (!releaseResponse.ok) {
-    if (releaseResponse.status === 403 || releaseResponse.status === 404) {
-      return fetchRepoContentsBranchArchive(repo);
-    }
-
-    throw new Error(`GitHub API error: ${releaseResponse.status} - ${releaseResponse.statusText}`);
-  }
-
-  const releaseData = (await releaseResponse.json()) as any;
-  const zipballUrl = releaseData.zipball_url;
-
-  // Fetch the zipball
-  const zipResponse = await fetchGitHub(zipballUrl, githubToken);
-
-  if (!zipResponse.ok) {
-    throw new Error(`Failed to fetch release zipball: ${zipResponse.status}`);
-  }
-
-  // Get the zip content as ArrayBuffer
-  const zipArrayBuffer = await zipResponse.arrayBuffer();
-
-  // Use JSZip to extract the contents
-  const zip = await JSZip.loadAsync(zipArrayBuffer);
-
-  // Find the root folder name
-  let rootFolderName = '';
-  zip.forEach((relativePath) => {
-    if (!rootFolderName && relativePath.includes('/')) {
-      rootFolderName = relativePath.split('/')[0];
-    }
-  });
-
-  // Extract all files
-  const promises = Object.keys(zip.files).map(async (filename) => {
-    const zipEntry = zip.files[filename];
-
-    // Skip directories
-    if (zipEntry.dir) {
-      return null;
-    }
-
-    // Skip the root folder itself
-    if (filename === rootFolderName) {
-      return null;
-    }
-
-    // Remove the root folder from the path
-    let normalizedPath = filename;
-
-    if (rootFolderName && filename.startsWith(rootFolderName + '/')) {
-      normalizedPath = filename.substring(rootFolderName.length + 1);
-    }
-
-    // Get the file content
-    const content = decodeTextFile(await zipEntry.async('uint8array'));
-
-    if (content === null) {
-      return null;
-    }
-
-    return {
-      name: normalizedPath.split('/').pop() || '',
-      path: normalizedPath,
-      content,
+      return headers;
     };
-  });
 
-  const results = await Promise.all(promises);
+    let response = await fetch(currentUrl, { headers: buildHeaders(sendAuth), redirect: 'manual' });
 
-  return results.filter(Boolean);
-}
+    // A stale or invalid optional token should not block public template downloads.
+    if (response.status === 401 && sendAuth) {
+      response = await fetch(currentUrl, { headers: buildHeaders(false), redirect: 'manual' });
+    }
 
-async function fetchRepoContentsBranchArchive(repo: string) {
-  for (const branch of ['main', 'master']) {
-    const response = await fetch(`https://codeload.github.com/${repo}/zip/refs/heads/${branch}`);
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
 
-    if (response.status === 404) {
+      if (!location) {
+        throw new TemplateDownloadError(`GitHub archive redirect (${response.status}) had no Location header.`);
+      }
+
+      currentUrl = new URL(location, currentUrl).toString();
       continue;
     }
 
-    if (!response.ok) {
-      throw new Error(`Failed to fetch ${branch} branch archive: ${response.status}`);
-    }
-
-    const zip = await JSZip.loadAsync(await response.arrayBuffer());
-
-    const rootFolder = Object.keys(zip.files)
-      .find((path) => path.includes('/'))
-      ?.split('/')[0];
-
-    if (!rootFolder) {
-      throw new Error(`The ${branch} branch archive for ${repo} is empty`);
-    }
-
-    const files = await Promise.all(
-      Object.entries(zip.files).map(async ([filename, entry]) => {
-        if (entry.dir || !filename.startsWith(`${rootFolder}/`)) {
-          return null;
-        }
-
-        const path = filename.slice(rootFolder.length + 1);
-        const content = decodeTextFile(await entry.async('uint8array'));
-
-        return content === null ? null : { name: path.split('/').pop() || '', path, content };
-      }),
-    );
-
-    return files.filter((file) => file !== null);
+    return response;
   }
 
-  throw new Error(`No main or master branch archive found for ${repo}`);
+  throw new TemplateDownloadError(`Exceeded maximum redirects (${MAX_REDIRECTS}) downloading template archive.`);
+}
+
+async function readBoundedResponseBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
+  const rawLength = response.headers.get('content-length');
+
+  if (rawLength !== null) {
+    const declaredLength = Number(rawLength);
+
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      await response.body?.cancel?.().catch(() => undefined);
+      throw new TemplateDownloadError(
+        `Template archive exceeds maximum compressed size limit (${maxBytes / (1024 * 1024)} MB).`,
+      );
+    }
+  }
+
+  if (!response.body) {
+    const buffer = new Uint8Array(await response.arrayBuffer());
+
+    if (buffer.byteLength > maxBytes) {
+      throw new TemplateDownloadError(
+        `Template archive exceeds maximum compressed size limit (${maxBytes / (1024 * 1024)} MB).`,
+      );
+    }
+
+    return buffer;
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+
+  let totalBytes = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+
+    if (done) {
+      break;
+    }
+
+    if (!value) {
+      continue;
+    }
+
+    totalBytes += value.byteLength;
+
+    if (totalBytes > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new TemplateDownloadError(
+        `Template archive exceeds maximum compressed size limit (${maxBytes / (1024 * 1024)} MB).`,
+      );
+    }
+
+    chunks.push(value);
+  }
+
+  const combined = new Uint8Array(totalBytes);
+
+  let offset = 0;
+
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  return combined;
+}
+
+function stripSharedTopLevelFolder(entries: Record<string, Uint8Array>): Array<[string, Uint8Array]> {
+  const names = Object.keys(entries);
+
+  if (names.length === 0) {
+    return [];
+  }
+
+  const firstSlash = names[0].indexOf('/');
+  const sharedPrefix = firstSlash > 0 ? names[0].slice(0, firstSlash + 1) : '';
+  const allSharePrefix = Boolean(sharedPrefix) && names.every((name) => name.startsWith(sharedPrefix));
+
+  return names.map((name) => [allSharePrefix ? name.slice(sharedPrefix.length) : name, entries[name]]);
+}
+
+function extractArchiveFiles(zipBytes: Uint8Array): TemplateFile[] {
+  let fileCount = 0;
+  let declaredUncompressedBytes = 0;
+
+  let rawEntries: Record<string, Uint8Array>;
+
+  try {
+    rawEntries = unzipSync(zipBytes, {
+      filter(file) {
+        if (file.name.includes('\0') || file.name.includes('\\') || file.name.startsWith('/')) {
+          throw new TemplateDownloadError(`Unsafe archive entry path rejected: ${file.name}`);
+        }
+
+        const segments = file.name.split('/').filter(Boolean);
+
+        if (segments.includes('..')) {
+          throw new TemplateDownloadError(`Unsafe archive entry path rejected: ${file.name}`);
+        }
+
+        if (file.name.endsWith('/')) {
+          return false;
+        }
+
+        if (segments.includes('.git') || segments.includes('node_modules')) {
+          return false;
+        }
+
+        if (file.originalSize > MAX_UNCOMPRESSED_BYTES) {
+          throw new TemplateDownloadError(
+            `Template archive entry "${file.name}" exceeds total uncompressed size limit (${MAX_UNCOMPRESSED_BYTES / (1024 * 1024)} MB).`,
+          );
+        }
+
+        if (file.originalSize > MAX_FILE_BYTES) {
+          if (isLikelyBinaryPath(file.name)) {
+            console.warn(
+              `[github-template] Skipping large binary file "${file.name}" (${file.originalSize} bytes exceeds ${MAX_FILE_BYTES / (1024 * 1024)} MB limit).`,
+            );
+
+            return false;
+          }
+
+          throw new TemplateDownloadError(
+            `Template file "${file.name}" exceeds single-file size limit (${MAX_FILE_BYTES / (1024 * 1024)} MB).`,
+          );
+        }
+
+        fileCount += 1;
+
+        if (fileCount > MAX_FILE_COUNT) {
+          throw new TemplateDownloadError(`Template archive exceeds maximum file count limit (${MAX_FILE_COUNT}).`);
+        }
+
+        declaredUncompressedBytes += file.originalSize;
+
+        if (declaredUncompressedBytes > MAX_UNCOMPRESSED_BYTES) {
+          throw new TemplateDownloadError(
+            `Template archive exceeds total uncompressed size limit (${MAX_UNCOMPRESSED_BYTES / (1024 * 1024)} MB).`,
+          );
+        }
+
+        return true;
+      },
+    });
+  } catch (error) {
+    if (error instanceof TemplateDownloadError) {
+      throw error;
+    }
+
+    throw new TemplateDownloadError(
+      `Failed to extract starter template archive: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
+  let actualUncompressedBytes = 0;
+
+  const extractedFiles: TemplateFile[] = [];
+
+  for (const [relativePath, bytes] of stripSharedTopLevelFolder(rawEntries)) {
+    if (!relativePath) {
+      continue;
+    }
+
+    const segments = relativePath.split('/').filter(Boolean);
+
+    if (segments.includes('.git') || segments.includes('node_modules')) {
+      continue;
+    }
+
+    actualUncompressedBytes += bytes.byteLength;
+
+    if (actualUncompressedBytes > MAX_UNCOMPRESSED_BYTES) {
+      throw new TemplateDownloadError(
+        `Template archive exceeds total uncompressed size limit (${MAX_UNCOMPRESSED_BYTES / (1024 * 1024)} MB).`,
+      );
+    }
+
+    const content = decodeTextFile(bytes);
+
+    if (bytes.byteLength > MAX_FILE_BYTES) {
+      if (content === null) {
+        console.warn(
+          `[github-template] Skipping large binary file "${relativePath}" (${bytes.byteLength} bytes exceeds ${MAX_FILE_BYTES / (1024 * 1024)} MB limit).`,
+        );
+        continue;
+      }
+
+      throw new TemplateDownloadError(
+        `Template file "${relativePath}" exceeds single-file size limit (${MAX_FILE_BYTES / (1024 * 1024)} MB).`,
+      );
+    }
+
+    if (content === null) {
+      continue;
+    }
+
+    extractedFiles.push({
+      name: relativePath.split('/').pop() || '',
+      path: relativePath,
+      content,
+    });
+  }
+
+  if (extractedFiles.length === 0) {
+    throw new TemplateDownloadError('Starter template archive did not contain any usable files.');
+  }
+
+  return extractedFiles;
+}
+
+function getTemplateEdgeCache(): Cache | undefined {
+  if (typeof caches === 'undefined') {
+    return undefined;
+  }
+
+  return (caches as CacheStorage & { default?: Cache }).default;
 }
 
 async function githubTemplateLoader({ request, context }: { request: Request; context: any }) {
   const url = new URL(request.url);
-  const repo = url.searchParams.get('repo');
+  const repo = url.searchParams.get('repo')?.trim();
 
-  if (!repo) {
-    return Response.json({ error: 'Repository name is required' }, { status: 400 });
+  if (!repo || !isValidRepoSlug(repo)) {
+    return Response.json({ error: 'A valid repository name (owner/repo) is required.' }, { status: 400 });
+  }
+
+  const edgeCache = getTemplateEdgeCache();
+  const cacheKey = new Request(`https://github-template-cache.internal/v1?repo=${encodeURIComponent(repo)}&ref=HEAD`);
+
+  if (edgeCache) {
+    try {
+      const cached = await edgeCache.match(cacheKey);
+
+      if (cached && cached.ok) {
+        return new Response(cached.body, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'Cache-Control': `public, max-age=${TEMPLATE_CACHE_TTL_SECONDS}`,
+          },
+        });
+      }
+    } catch (cacheReadError) {
+      console.warn('[github-template] Cache lookup skipped:', cacheReadError);
+    }
   }
 
   try {
-    // Access environment variables from Cloudflare context or process.env
     const githubToken =
       context?.cloudflare?.env?.GITHUB_TOKEN || process.env.GITHUB_TOKEN || process.env.VITE_GITHUB_ACCESS_TOKEN;
 
-    let fileList;
+    const archiveUrl = `https://codeload.github.com/${repo}/zip/HEAD`;
+    const archiveResponse = await fetchArchiveWithScopedAuth(archiveUrl, githubToken);
 
-    if (isCloudflareEnvironment(context)) {
-      try {
-        fileList = await fetchRepoContentsCloudflare(repo, githubToken);
-      } catch (error) {
-        if (!(error instanceof Error) || !error.message.includes('GitHub API rate limit exceeded')) {
-          throw error;
-        }
+    if (!archiveResponse.ok) {
+      const statusDetail =
+        archiveResponse.status === 403 || archiveResponse.status === 429
+          ? `GitHub rate limit exceeded (HTTP ${archiveResponse.status}) while downloading ${repo}. Set GITHUB_TOKEN to raise the limit.`
+          : `Failed to download starter template ${repo} (HTTP ${archiveResponse.status}).`;
 
-        fileList = await fetchRepoContentsBranchArchive(repo);
-      }
-    } else {
-      fileList = await fetchRepoContentsZip(repo, githubToken);
+      throw new TemplateDownloadError(statusDetail);
     }
 
-    // Filter out Git metadata for both methods
-    const filteredFiles = fileList.filter((file: any) => file.path !== '.git' && !file.path.startsWith('.git/'));
+    const zipBytes = await readBoundedResponseBytes(archiveResponse, MAX_ARCHIVE_BYTES);
+    const extractedFiles = extractArchiveFiles(zipBytes);
+    const serialized = JSON.stringify(extractedFiles);
 
-    return Response.json(filteredFiles);
+    const responseHeaders = {
+      'Content-Type': 'application/json',
+      'Cache-Control': `public, max-age=${TEMPLATE_CACHE_TTL_SECONDS}`,
+    };
+
+    if (edgeCache) {
+      try {
+        await edgeCache.put(cacheKey, new Response(serialized, { status: 200, headers: responseHeaders }));
+      } catch (cacheWriteError) {
+        console.warn('[github-template] Cache write skipped:', cacheWriteError);
+      }
+    }
+
+    return new Response(serialized, { status: 200, headers: responseHeaders });
   } catch (error) {
-    console.error('Error processing GitHub template:', error);
-    console.error('Repository:', repo);
-    console.error('Error details:', error instanceof Error ? error.message : String(error));
+    const message = error instanceof Error ? error.message : String(error);
+    console.error('Error processing GitHub template:', { repo, message });
 
     return Response.json(
       {
-        error: 'Failed to fetch template files',
-        details: error instanceof Error ? error.message : String(error),
+        error: message || 'Failed to fetch starter template archive.',
+        details: message,
       },
-      { status: 500 },
+      { status: 502 },
     );
   }
 }

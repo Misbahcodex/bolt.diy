@@ -927,4 +927,37 @@ describe('Post-turn project bootstrap in Chat.client.tsx', () => {
       expect(alertText).toBeInTheDocument();
     });
   });
+
+  it('shows the server error visibly and stops without falling back to /api/chat when starter template loading fails', async () => {
+    mockAutoSelectTemplate.value = true;
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.includes('/api/github-template')) {
+        return new Response(
+          JSON.stringify({
+            error: 'GitHub template download failed (HTTP 502): rate limit exceeded.',
+          }),
+          { status: 502, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    globalThis.fetch = fetchMock;
+
+    renderChat();
+    submitPrompt('Build a React dashboard');
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/GitHub template download failed \(HTTP 502\): rate limit exceeded\./),
+      ).toBeInTheDocument();
+    });
+
+    const chatPosts = fetchMock.mock.calls.filter(([input]) => String(input).includes('/api/chat'));
+    expect(chatPosts).toHaveLength(0);
+  });
 });
