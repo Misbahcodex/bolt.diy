@@ -50,7 +50,6 @@ import {
   didLastStepEndOnProse,
   evaluateCompletion,
   extractProjectInfo,
-  getAgentLoopInstructions,
   getAgentLoopProgress,
   MAX_NUDGES_PER_TURN,
   resolveAgentStepBudgets,
@@ -639,17 +638,6 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
               )
             : {};
 
-        const agentLoop = createAgentLoopTools(
-          processedMessages,
-          agentLoopEnabled,
-          starterBuild.status !== 'inactive',
-          [...Object.keys(mcpTools), ...Object.keys(projectTools), ...Object.keys(pluginTools)],
-          {
-            files,
-            maxSteps: stepBudgets.effectiveMaxAgentSteps,
-          },
-        );
-
         const proseStepsInTurn = agentLoopEnabled
           ? countProseStepsInCurrentTurn(processedMessages, agentLoopEnabled)
           : 0;
@@ -659,11 +647,25 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
 
         const serverCompletion = evaluateCompletion(agentProgress, extractProjectInfo(files, processedMessages));
         const nudgeExceeded = lastEndedWithProse && proseStepsInTurn > MAX_NUDGES_PER_TURN;
+        const forceStop = nudgeExceeded || stepBudgets.perRequestSteps <= 0;
 
         const activeNudgePrompt =
           lastEndedWithProse && !nudgeExceeded && agentProgress.status === 'pending' && !serverCompletion.complete
             ? buildCompletionNudgePrompt(serverCompletion.missing)
             : '';
+
+        const agentLoop = createAgentLoopTools(
+          processedMessages,
+          agentLoopEnabled,
+          starterBuild.status !== 'inactive',
+          [...Object.keys(mcpTools), ...Object.keys(projectTools), ...Object.keys(pluginTools)],
+          {
+            files,
+            maxSteps: stepBudgets.effectiveMaxAgentSteps,
+            forceStop,
+            tailPrompt: activeNudgePrompt || undefined,
+          },
+        );
 
         const agentTools = agentProgress.status !== 'inactive' ? agentLoop.tools : {};
 
@@ -681,7 +683,14 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
           throw new Error(`Built-in MCP tool name conflict: ${collisions.join(', ')}`);
         }
 
-        const tools = { ...mcpTools, ...projectTools, ...pluginTools, ...agentTools };
+        const rawTools = { ...mcpTools, ...projectTools, ...pluginTools, ...agentTools };
+
+        const tools = Object.fromEntries(
+          Object.keys(rawTools)
+            .sort((a, b) => a.localeCompare(b))
+            .map((name) => [name, rawTools[name as keyof typeof rawTools]]),
+        );
+
         const pluginToolDescriptions = getPluginToolDescriptions(enabledPlugins);
         const hasTools = Object.keys(tools).length > 0;
         const recoveringAgent = agentProgress.status === 'pending' && !nudgeExceeded;
@@ -707,27 +716,16 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
         const mapStreamError = (error: unknown) =>
           toSafeStreamErrorMessage(recoveringAgent ? recovery.getError(error) : error);
 
-        const prepareStep =
-          agentProgress.status !== 'inactive'
-            ? nudgeExceeded || stepBudgets.perRequestSteps <= 0
-              ? () => ({ toolChoice: 'none' as const })
-              : agentLoop.prepareStep
-            : undefined;
+        const prepareStep = agentProgress.status !== 'inactive' ? agentLoop.prepareStep : undefined;
 
         const options: Omit<StreamingOptions, 'messages'> = {
           supabaseConnection: supabase,
-          system: [
-            getWebResearchInstructions({
-              browserUseToolNames,
-              webToolNames: Object.keys(projectTools).filter(
-                (toolName) => toolName === 'web_search' || toolName === 'web_fetch',
-              ),
-            }),
-            getAgentLoopInstructions(agentProgress, extractProjectInfo(files, processedMessages)),
-            activeNudgePrompt,
-          ]
-            .filter(Boolean)
-            .join('\n\n'),
+          system: getWebResearchInstructions({
+            browserUseToolNames,
+            webToolNames: Object.keys(projectTools).filter(
+              (toolName) => toolName === 'web_search' || toolName === 'web_fetch',
+            ),
+          }),
 
           ...(hasTools ? { tools, ...(prepareStep ? { prepareStep } : {}) } : {}),
           ...(chatMode === 'build' ? { repairToolCall: repairProjectPatchCall } : {}),

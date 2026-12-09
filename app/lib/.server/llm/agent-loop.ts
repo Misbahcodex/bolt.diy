@@ -1,4 +1,4 @@
-import { tool, type Instructions } from 'ai';
+import { tool, type ModelMessage } from 'ai';
 import { z } from 'zod';
 import {
   extractProjectInfo,
@@ -29,6 +29,8 @@ export interface CreateAgentLoopOptions {
   projectInfo?: ProjectInfo;
   maxSteps?: number;
   files?: Record<string, { type?: string; content?: string } | undefined>;
+  tailPrompt?: string;
+  forceStop?: boolean;
 }
 
 /** Plan and completion tools execute on the server; project effects remain in the browser. */
@@ -36,7 +38,7 @@ export function createAgentLoopTools<TaskToolName extends string = never>(
   messages: AnyMessage[],
   enabled: boolean,
   requiresPreview: boolean,
-  taskToolNames?: TaskToolName[],
+  _taskToolNames?: TaskToolName[],
   options?: CreateAgentLoopOptions,
 ) {
   let currentMessages = messages;
@@ -51,6 +53,19 @@ export function createAgentLoopTools<TaskToolName extends string = never>(
       inputSchema: planSchema,
       execute: async (plan) => {
         const liveProjectInfo = getLiveProjectInfo();
+
+        const currentProgress = getAgentLoopProgress(currentMessages, enabled, {
+          maxSteps: options?.maxSteps,
+          projectInfo: liveProjectInfo,
+        });
+
+        if (currentProgress.plan && !options?.allowReplan) {
+          return {
+            ok: false,
+            message: 'Plan already recorded; continue with project tools.',
+          };
+        }
+
         const isStaticSite = Boolean(liveProjectInfo && !liveProjectInfo.hasPackageJson);
 
         return {
@@ -137,17 +152,21 @@ export function createAgentLoopTools<TaskToolName extends string = never>(
     tools,
     prepareStep: ({
       steps,
-      initialInstructions,
+      initialMessages,
+      responseMessages,
+      messages: stepInputMessages,
     }: {
       steps: Array<{
         toolCalls: Array<{ toolName: string; toolCallId: string; input: unknown; invalid?: boolean }>;
         toolResults: Array<{ toolCallId: string; output: unknown }>;
       }>;
-      initialInstructions?: Instructions;
+      initialMessages?: ModelMessage[];
+      responseMessages?: ModelMessage[];
+      messages?: ModelMessage[];
+      initialInstructions?: unknown;
     }): {
-      instructions?: Instructions;
+      messages?: ModelMessage[];
       toolChoice: 'none' | 'auto' | 'required' | { type: 'tool'; toolName: 'agent_plan' };
-      activeTools?: Array<TaskToolName | 'agent_plan' | 'agent_complete'>;
     } => {
       currentMessages = [
         ...messages,
@@ -178,74 +197,55 @@ export function createAgentLoopTools<TaskToolName extends string = never>(
 
       const guidance = [
         getAgentLoopInstructions(progress, liveProjectInfo),
-        progress.status === 'pending'
+        progress.status === 'pending' && !options?.forceStop
           ? 'Use the supplied tools interface to make actual tool calls. Never print tool-call JSON or a promise to act in place of calling a tool. Follow each tool input schema exactly.'
           : '',
+        options?.tailPrompt ?? '',
       ]
         .filter(Boolean)
-        .join('\n');
+        .join('\n\n');
 
-      const instructions =
-        initialInstructions === undefined
-          ? {}
-          : {
-              instructions:
-                typeof initialInstructions === 'string'
-                  ? `${initialInstructions}\n\nCurrent agent loop state:\n${guidance}`
-                  : [
-                      ...(Array.isArray(initialInstructions) ? initialInstructions : [initialInstructions]),
-                      { role: 'system' as const, content: guidance },
-                    ],
-            };
+      /*
+       * Always reconstruct from clean AI SDK initialMessages + responseMessages so per-step
+       * dynamic tails never alter system/tools prefixes and never accumulate in history.
+       */
+      const baseHistory: ModelMessage[] =
+        initialMessages !== undefined
+          ? [...initialMessages, ...(responseMessages ?? [])]
+          : stepInputMessages !== undefined
+            ? [...stepInputMessages]
+            : [];
 
-      if (['blocked', 'limited', 'ready'].includes(progress.status)) {
-        return { ...instructions, toolChoice: 'none' as const };
+      const tailPatch = guidance
+        ? {
+            messages: [
+              ...baseHistory,
+              {
+                role: 'user' as const,
+                content: [{ type: 'text' as const, text: guidance }],
+              },
+            ],
+          }
+        : {};
+
+      if (options?.forceStop || ['blocked', 'limited', 'ready'].includes(progress.status)) {
+        return { ...tailPatch, toolChoice: 'none' as const };
       }
 
       if (progress.status === 'inactive') {
-        return { ...instructions, toolChoice: 'auto' as const };
+        return { ...tailPatch, toolChoice: 'auto' as const };
       }
 
       if (!progress.plan) {
         return {
-          ...instructions,
+          ...tailPatch,
           toolChoice: { type: 'tool' as const, toolName: 'agent_plan' as const },
-          activeTools: ['agent_plan' as const],
         };
       }
 
-      const editingTools = new Set([
-        'project_read_file',
-        'project_write_file',
-        'project_replace_lines',
-        'project_patch_file',
-        'project_delete_path',
-        'project_create_directory',
-        'project_list_paths',
-        'project_search_content',
-        'project_find_related_files',
-        'project_get_process_output',
-        'project_stop_process',
-        'web_search',
-        'web_fetch',
-      ]);
-
-      const activeProjectTools = taskToolNames?.filter((toolName) => {
-        return progress.edited || progress.needsCommandRepair || editingTools.has(toolName);
-      });
-
       return {
-        ...instructions,
+        ...tailPatch,
         toolChoice: 'required' as const,
-        ...(taskToolNames
-          ? {
-              activeTools: [
-                ...activeProjectTools!,
-                ...(options?.allowReplan ? ['agent_plan' as const] : []),
-                'agent_complete' as const,
-              ],
-            }
-          : {}),
       };
     },
   };

@@ -47,7 +47,10 @@ describe('starter response stream', () => {
       chunks.push(chunk);
     }
     expect(model.doStreamCalls[0].toolChoice).toEqual({ type: 'tool', toolName: 'agent_plan' });
-    expect(model.doStreamCalls[0].tools?.map((tool) => ('name' in tool ? tool.name : ''))).toEqual(['agent_plan']);
+    expect(model.doStreamCalls[0].tools?.map((tool) => ('name' in tool ? tool.name : ''))).toEqual([
+      'agent_plan',
+      'agent_complete',
+    ]);
     expect(chunks).toContainEqual(
       expect.objectContaining({ type: 'error', errorText: expect.stringContaining('required tool call') }),
     );

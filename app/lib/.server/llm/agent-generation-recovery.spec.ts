@@ -421,9 +421,8 @@ describe('ORIX Agent Multi-File Generation & Recovery Regression Suite', () => {
     };
 
     /*
-     * Attempt 0: model emits unavailable project_read_file while activeTools=['agent_plan'] -> triggers recovery retry
-     * Attempt 1: model emits BOTH agent_plan and disallowed project_read_file in parallel -> disallowed filtered out cleanly
-     * Step 1: project_read_file is now unlocked and succeeds!
+     * Attempt 0: model emits project_read_file instead of forced toolChoice=agent_plan -> triggers recovery retry
+     * Attempt 1: model emits BOTH agent_plan and project_read_file -> all tools stay present in constant tool list so both pass without AI_NoSuchToolError
      */
     fetchMock
       .mockResolvedValueOnce(
@@ -432,12 +431,7 @@ describe('ORIX Agent Multi-File Generation & Recovery Regression Suite', () => {
       .mockResolvedValueOnce(
         makeToolCallSseResponse([
           { id: 'good_plan', name: 'agent_plan', arguments: plan },
-          { id: 'premature_read', name: 'project_read_file', arguments: { path: 'src/App.tsx' } },
-        ]),
-      )
-      .mockResolvedValueOnce(
-        makeToolCallSseResponse([
-          { id: 'good_read', name: 'project_read_file', arguments: { path: 'src/App.tsx', numbered: true } },
+          { id: 'premature_read', name: 'project_read_file', arguments: { path: 'src/App.tsx', numbered: true } },
         ]),
       );
 
@@ -465,13 +459,13 @@ describe('ORIX Agent Multi-File Generation & Recovery Regression Suite', () => {
     expect(sse).not.toContain('unavailable tool');
     expect(sse).toContain('"toolName":"agent_plan"');
     expect(sse).toContain('"toolName":"project_read_file"');
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
 
-    // Check retry prompt explicitly instructed only agent_plan was active
+    // Check retry prompt explicitly instructed calling agent_plan
     const retryPayload = JSON.parse(String(fetchMock.mock.calls[1][1]?.body)) as {
       messages: Array<{ role: string; content: string }>;
     };
-    expect(retryPayload.messages[0].content).toContain('only these tools are currently active: agent_plan');
+    expect(retryPayload.messages[0].content).toContain('Call agent_plan.');
   });
 
   it('5 & 6. retries DeepSeek internal error halfway through generation automatically in managed mode without double-charging credits', async () => {
@@ -626,9 +620,7 @@ describe('ORIX Agent Multi-File Generation & Recovery Regression Suite', () => {
 
     const nextStep = loop.prepareStep({ steps: [] });
     expect(nextStep.toolChoice).toBe('required');
-    expect(nextStep.activeTools).toContain('project_read_file');
-    expect(nextStep.activeTools).toContain('project_write_file');
-    expect(nextStep.activeTools).toContain('project_run_command');
+    expect((nextStep as { activeTools?: unknown }).activeTools).toBeUndefined();
 
     // End-to-end /api/chat continuation after interruption unlocks project_read_file/project_write_file directly
     const rpcCalls: Array<{ fn: string; args: Record<string, unknown> }> = [];
@@ -702,7 +694,11 @@ describe('ORIX Agent Multi-File Generation & Recovery Regression Suite', () => {
     const { queryRoute } = createStaticHandler([{ path: '/api/chat', action: chatRoute.action }]);
 
     // 1st prose continuation: server injects nudge naming missing requirements
-    fetchMock.mockResolvedValueOnce(makeTextSseResponse('Running build now.'));
+    fetchMock.mockResolvedValueOnce(
+      makeToolCallSseResponse([
+        { id: 'b1', name: 'project_run_command', arguments: { command: 'npm run build', purpose: 'test' } },
+      ]),
+    );
 
     const res1 = (await queryRoute(
       new Request('https://orix.dev/api/chat', {
@@ -717,13 +713,17 @@ describe('ORIX Agent Multi-File Generation & Recovery Regression Suite', () => {
     await res1.text();
 
     const firstGatewayPayload = JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body ?? '{}')) as {
-      messages?: Array<{ role?: string; content?: string }>;
+      messages?: Array<{ role?: string; content?: unknown }>;
     };
 
-    const firstSystem = firstGatewayPayload.messages?.find((m) => m.role === 'system')?.content ?? '';
-    expect(firstSystem).toContain('Remaining requirements:');
-    expect(firstSystem).toContain('The preview never started.');
-    expect(firstSystem).toContain('Run the build script');
+    const firstSystem = String(firstGatewayPayload.messages?.find((m) => m.role === 'system')?.content ?? '');
+    expect(firstSystem).not.toContain('Remaining requirements:');
+
+    const firstTail = String(firstGatewayPayload.messages?.at(-1)?.content ?? '');
+    expect(firstGatewayPayload.messages?.at(-1)?.role).toBe('user');
+    expect(firstTail).toContain('Remaining requirements:');
+    expect(firstTail).toContain('The preview never started.');
+    expect(firstTail).toContain('Run the build script');
 
     // 4th prose attempt (> 3 nudges): server forces tool_choice='none' and refuses to nudge further
     fetchMock.mockResolvedValueOnce(makeTextSseResponse('Stopping after max nudges.'));
@@ -742,11 +742,12 @@ describe('ORIX Agent Multi-File Generation & Recovery Regression Suite', () => {
 
     const fourthGatewayPayload = JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body ?? '{}')) as {
       tool_choice?: unknown;
-      messages?: Array<{ role?: string; content?: string }>;
+      messages?: Array<{ role?: string; content?: unknown }>;
     };
 
-    const fourthSystem = fourthGatewayPayload.messages?.find((m) => m.role === 'system')?.content ?? '';
-    expect(fourthSystem).not.toContain('Remaining requirements:');
+    const fourthSystem = String(fourthGatewayPayload.messages?.find((m) => m.role === 'system')?.content ?? '');
+    expect(fourthSystem).toBe(firstSystem);
+    expect(String(fourthGatewayPayload.messages?.at(-1)?.content ?? '')).not.toContain('Remaining requirements:');
     expect(fourthGatewayPayload.tool_choice).toBe('none');
   });
 });

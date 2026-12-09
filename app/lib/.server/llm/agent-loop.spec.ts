@@ -49,28 +49,38 @@ const completion = {
 const executeOptions = { toolCallId: 'complete', messages: [], context: {} };
 
 describe('agent plan and completion tools', () => {
-  it('requires the plan tool first and enforces preview criteria for starter builds', async () => {
-    const loop = createAgentLoopTools([user], true, true);
-    expect(loop.prepareStep({ steps: [] })).toEqual({
-      toolChoice: { type: 'tool', toolName: 'agent_plan' },
-      activeTools: ['agent_plan'],
+  it('requires the plan tool first via toolChoice without hiding other tools and enforces preview criteria for starter builds', async () => {
+    const loop = createAgentLoopTools([user], true, true, ['project_read_file', 'project_run_command']);
+    const next = loop.prepareStep({ steps: [] });
+    expect(next.toolChoice).toEqual({ type: 'tool', toolName: 'agent_plan' });
+    expect((next as { activeTools?: unknown }).activeTools).toBeUndefined();
+    expect(next.messages?.at(-1)).toMatchObject({
+      role: 'user',
+      content: [{ type: 'text', text: expect.stringContaining('agent_plan') }],
     });
     expect(await loop.tools.agent_plan.execute!({ ...plan, requiresPreview: false }, executeOptions)).toMatchObject({
       plan: { requiresPreview: true },
     });
   });
 
-  it('withholds completion until run and test evidence exist', () => {
+  it('keeps the full tool list constant before edits and withholds completion until run and test evidence exist', () => {
     const loop = createAgentLoopTools(
       [user, { role: 'assistant', parts: [part('agent_plan', { plan })] }],
       true,
       true,
       ['project_read_file', 'project_run_command'],
     );
-    expect(loop.prepareStep({ steps: [] }).activeTools).toEqual(['project_read_file', 'agent_complete']);
+
+    const next = loop.prepareStep({ steps: [] });
+    expect(next.toolChoice).toBe('required');
+    expect((next as { activeTools?: unknown }).activeTools).toBeUndefined();
+    expect(next.messages?.at(-1)).toMatchObject({
+      role: 'user',
+      content: [{ type: 'text', text: expect.stringContaining('project_write_file') }],
+    });
   });
 
-  it('keeps commands available after exit 127 and later unrelated edit errors', () => {
+  it('keeps commands available after exit 127 and places recovery guidance in the trailing user message', () => {
     const loop = createAgentLoopTools(
       [
         user,
@@ -95,9 +105,12 @@ describe('agent plan and completion tools', () => {
     );
 
     const next = loop.prepareStep({ steps: [], initialInstructions: 'Base instructions.' });
-    expect(next.activeTools).toContain('project_run_command');
-    expect(next.activeTools).toContain('project_get_process_output');
-    expect(next.instructions).toContain('Recover the failed command');
+    expect((next as { activeTools?: unknown }).activeTools).toBeUndefined();
+    expect((next as { instructions?: unknown }).instructions).toBeUndefined();
+    expect(next.messages?.at(-1)).toMatchObject({
+      role: 'user',
+      content: [{ type: 'text', text: expect.stringContaining('Recover the failed command') }],
+    });
   });
 
   it('rejects completion without actual run and test evidence', async () => {
@@ -154,31 +167,41 @@ describe('agent plan and completion tools', () => {
       executeOptions,
     );
     expect(output).toMatchObject({ completed: false, blocked: true });
-    expect(
-      loop.prepareStep({
-        steps: [
-          {
-            toolCalls: [{ toolName: 'agent_complete', toolCallId: 'complete', input: {} }],
-            toolResults: [{ toolCallId: 'complete', output }],
-          },
-        ],
-      }),
-    ).toEqual({ toolChoice: 'none' });
+
+    const blockedStep = loop.prepareStep({
+      steps: [
+        {
+          toolCalls: [{ toolName: 'agent_complete', toolCallId: 'complete', input: {} }],
+          toolResults: [{ toolCallId: 'complete', output }],
+        },
+      ],
+    });
+    expect(blockedStep.toolChoice).toBe('none');
+    expect((blockedStep as { activeTools?: unknown }).activeTools).toBeUndefined();
+    expect(blockedStep.messages?.at(-1)).toMatchObject({
+      role: 'user',
+      content: [{ type: 'text', text: expect.stringContaining('Stop using tools') }],
+    });
   });
 
   it('sees a server-executed plan in the next SDK step of the same request', async () => {
     const loop = createAgentLoopTools([user], true, true);
     const output = await loop.tools.agent_plan.execute!(plan, executeOptions);
-    expect(
-      loop.prepareStep({
-        steps: [
-          {
-            toolCalls: [{ toolName: 'agent_plan', toolCallId: 'plan', input: plan }],
-            toolResults: [{ toolCallId: 'plan', output }],
-          },
-        ],
-      }),
-    ).toEqual({ toolChoice: 'required' });
+
+    const plannedStep = loop.prepareStep({
+      steps: [
+        {
+          toolCalls: [{ toolName: 'agent_plan', toolCallId: 'plan', input: plan }],
+          toolResults: [{ toolCallId: 'plan', output }],
+        },
+      ],
+    });
+    expect(plannedStep.toolChoice).toBe('required');
+    expect((plannedStep as { activeTools?: unknown }).activeTools).toBeUndefined();
+    expect(plannedStep.messages?.at(-1)).toMatchObject({
+      role: 'user',
+      content: [{ type: 'text', text: expect.stringContaining('project_write_file') }],
+    });
   });
 
   it('allows a final answer after successful completion within the real SDK loop', async () => {
@@ -225,26 +248,35 @@ describe('agent plan and completion tools', () => {
     expect(model.doGenerateCalls.map((call) => call.toolChoice)).toEqual([{ type: 'required' }, { type: 'none' }]);
     expect(result.steps[0].toolResults[0].output).toMatchObject({ completed: true });
     expect(result.steps).toHaveLength(2);
-    expect(model.doGenerateCalls[1].prompt[0]).toMatchObject({
+    expect(model.doGenerateCalls[1].prompt[0]).toEqual({
       role: 'system',
-      content: expect.stringContaining('completion gate accepted'),
+      content: 'Base project instructions.',
     });
-    expect(model.doGenerateCalls[1].prompt[0]).toMatchObject({
-      content: expect.stringContaining('Base project instructions.'),
+    expect(model.doGenerateCalls[1].prompt.at(-1)).toMatchObject({
+      role: 'user',
+      content: [{ type: 'text', text: expect.stringContaining('completion gate accepted') }],
     });
   });
 
-  it('removes agent_plan from activeTools once a plan exists unless allowReplan is explicitly enabled', () => {
+  it('keeps agent_plan in the constant tool list and guards repeat calls unless allowReplan is enabled', async () => {
     const plannedMessages: AnyMessage[] = [user, { role: 'assistant', parts: [part('agent_plan', { plan })] }];
 
     const defaultLoop = createAgentLoopTools(plannedMessages, true, true, ['project_read_file', 'project_run_command']);
-    expect(defaultLoop.prepareStep({ steps: [] }).activeTools).not.toContain('agent_plan');
-    expect(defaultLoop.prepareStep({ steps: [] }).activeTools).toEqual(['project_read_file', 'agent_complete']);
+    expect((defaultLoop.prepareStep({ steps: [] }) as { activeTools?: unknown }).activeTools).toBeUndefined();
+    expect(await defaultLoop.tools.agent_plan.execute!(plan, executeOptions)).toEqual({
+      ok: false,
+      message: 'Plan already recorded; continue with project tools.',
+    });
 
     const replanLoop = createAgentLoopTools(plannedMessages, true, true, ['project_read_file', 'project_run_command'], {
       allowReplan: true,
     });
-    expect(replanLoop.prepareStep({ steps: [] }).activeTools).toContain('agent_plan');
+    expect((replanLoop.prepareStep({ steps: [] }) as { activeTools?: unknown }).activeTools).toBeUndefined();
+    expect(await replanLoop.tools.agent_plan.execute!({ ...plan, goal: 'Updated goal' }, executeOptions)).toMatchObject(
+      {
+        plan: { goal: 'Updated goal' },
+      },
+    );
   });
 
   it('allows agent_complete on package.json build+preview without a test script, and on static index.html without previewReady', async () => {
