@@ -1,9 +1,10 @@
 import type { User } from '@supabase/supabase-js';
-import { streamText as aiStreamText, generateText } from 'ai';
+import { streamText as aiStreamText } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
 import { createStaticHandler, RouterContextProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  GATEWAY_PROVIDER_DEFINITIONS,
   executeGatewayGenerate,
   executeGatewayStream,
   getManagedProviderHealthSnapshots,
@@ -142,6 +143,7 @@ function extractSseTextContent(rawSse: string): string {
 describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider transport)', () => {
   const fetchMock = vi.fn<typeof fetch>();
   const capturedUsage: GatewayUsageMetadata[] = [];
+
   let unsubscribeUsage: (() => void) | undefined;
 
   const { queryRoute } = createStaticHandler([
@@ -230,9 +232,11 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
     expect(extractSseTextContent(bodyText)).toBe('Hello from ORIX!');
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
+
     const [calledUrl, init] = fetchMock.mock.calls[0];
     expect(String(calledUrl)).toBe('https://api.deepseek.com/chat/completions');
     expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${DEEPSEEK_SENTINEL_KEY}`);
+
     const sentPayload = JSON.parse(String(init?.body)) as { model: string; stream: boolean; thinking?: unknown };
     expect(sentPayload.model).toBe('deepseek-flash');
     expect(sentPayload.stream).toBe(true);
@@ -280,6 +284,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
     )) as Response;
 
     expect(res.status).toBe(200);
+
     const sse = await res.text();
     expect(extractSseTextContent(sse)).toBe('Recovered via fallback!');
 
@@ -289,6 +294,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
       'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions',
     );
     expect(new Headers(fetchMock.mock.calls[1][1]?.headers).get('Authorization')).toBe(`Bearer ${QWEN_SENTINEL_KEY}`);
+
     const fallbackPayload = JSON.parse(String(fetchMock.mock.calls[1][1]?.body)) as {
       model: string;
       stream_options?: { include_usage?: boolean };
@@ -340,6 +346,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
 
   it('5. NEVER switches providers mid-stream after partial response content has already been streamed', async () => {
     const encoder = new TextEncoder();
+
     const partialThenFail = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(
@@ -381,6 +388,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
     )) as Response;
 
     expect(res.status).toBe(200);
+
     const body = await res.text();
     expect(extractSseTextContent(body)).toBe('Partial content');
     expect(body).toContain('"type":"error"');
@@ -413,6 +421,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
     )) as Response;
 
     expect(res.status).toBe(503);
+
     const json = (await res.json()) as Record<string, unknown>;
     expect(json).toMatchObject({ error: true, provider: 'ORIX AI', statusCode: 503 });
     expect(JSON.stringify(json).toLowerCase()).not.toContain('deepseek');
@@ -444,15 +453,20 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
         QWEN_API_KEY: QWEN_SENTINEL_KEY,
       },
       connectTimeoutMs: 25,
-      createAttempt: ({ model, abortSignal }) =>
-        aiStreamText({ model, prompt: 'test', maxRetries: 0, abortSignal }),
+      createAttempt: ({ model, abortSignal }) => aiStreamText({ model, prompt: 'test', maxRetries: 0, abortSignal }),
     });
 
     const reader = streamExec.textStream.getReader();
+
     let collected = '';
+
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
+
+      if (done) {
+        break;
+      }
+
       collected += value;
     }
 
@@ -468,11 +482,9 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
     fetchMock.mockImplementationOnce((_url, init) => {
       return new Promise((_resolve, reject) => {
         setTimeout(() => controller.abort(new DOMException('Cancelled by user', 'AbortError')), 10);
-        init?.signal?.addEventListener(
-          'abort',
-          () => reject(new DOMException('Cancelled by user', 'AbortError')),
-          { once: true },
-        );
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('Cancelled by user', 'AbortError')), {
+          once: true,
+        });
       });
     });
 
@@ -482,8 +494,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
         endpoint: '/api/chat',
         serverEnv: { DEEPSEEK_API_KEY: DEEPSEEK_SENTINEL_KEY, QWEN_API_KEY: QWEN_SENTINEL_KEY },
         abortSignal: controller.signal,
-        createAttempt: ({ model, abortSignal }) =>
-          aiStreamText({ model, prompt: 'test', maxRetries: 0, abortSignal }),
+        createAttempt: ({ model, abortSignal }) => aiStreamText({ model, prompt: 'test', maxRetries: 0, abortSignal }),
       }),
     ).rejects.toMatchObject({ status: 499, code: 'client_closed_request' });
 
@@ -514,6 +525,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
     )) as Response;
 
     expect(authErrRes.status).toBe(401);
+
     const authErrJson = await authErrRes.json();
     expect(JSON.stringify(authErrJson)).not.toContain(DEEPSEEK_SENTINEL_KEY);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -578,12 +590,19 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
     fetchMock.mockImplementation(async (_url, init) => {
       const payload = JSON.parse(String(init?.body)) as { messages: Array<{ content: string }> };
       const text = JSON.stringify(payload.messages);
+
       return Response.json({
         id: 'gen-1',
         object: 'chat.completion',
         created: 1764070000,
         model: 'deepseek-flash',
-        choices: [{ index: 0, message: { role: 'assistant', content: text.includes('Alice') ? 'For Alice' : 'For Bob' }, finish_reason: 'stop' }],
+        choices: [
+          {
+            index: 0,
+            message: { role: 'assistant', content: text.includes('Alice') ? 'For Alice' : 'For Bob' },
+            finish_reason: 'stop',
+          },
+        ],
         usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
       });
     });
@@ -623,6 +642,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
 
     // Concurrency ceiling check: limit 1 concurrent request per user
     let releaseFirst!: () => void;
+
     const gate = new Promise<void>((r) => {
       releaseFirst = r;
     });
@@ -697,6 +717,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
     const [calledUrl, init] = fetchMock.mock.calls[0];
     expect(String(calledUrl)).toBe('https://api.deepseek.com/chat/completions');
     expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${DEEPSEEK_SENTINEL_KEY}`);
+
     const sentPayload = JSON.parse(String(init?.body)) as { model: string };
     expect(sentPayload.model).toBe('deepseek-flash');
     expect(JSON.stringify(init?.body)).not.toContain('sk-attacker');
@@ -762,10 +783,12 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
     )) as Response;
 
     expect(res.status).toBe(200);
+
     const sse = await res.text();
     const streamedAssistantText = extractSseTextContent(sse);
 
     const parsedActions: Array<{ filePath?: string; content: string }> = [];
+
     const parser = new StreamingMessageParser({
       callbacks: {
         onActionClose: ({ action }) => {
@@ -783,6 +806,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
 
     // Verify agent tools call request reaches DeepSeek cleanly when agentMode is enabled
     const encoder = new TextEncoder();
+
     const agentToolSseStream = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(
@@ -837,6 +861,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
         headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
       }),
     );
+
     const agentRes = (await queryRoute(
       new Request('https://orix.dev/api/chat', {
         method: 'POST',
@@ -855,13 +880,18 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
     )) as Response;
 
     expect(agentRes.status).toBe(200);
+
     const agentSse = await agentRes.text();
     expect(agentSse).toContain('agent_plan');
-    const agentPayload = JSON.parse(String(fetchMock.mock.calls[1][1]?.body)) as { tools?: Array<{ function: { name: string } }> };
+
+    const agentPayload = JSON.parse(String(fetchMock.mock.calls[1][1]?.body)) as {
+      tools?: Array<{ function: { name: string } }>;
+    };
     expect(agentPayload.tools?.some((t) => t.function.name === 'agent_plan')).toBe(true);
 
     // Non-agent build mode passes project tools directly through to DeepSeek
     fetchMock.mockResolvedValueOnce(buildOpenAISseResponse(['Done with build step.']));
+
     const projectToolsRes = (await queryRoute(
       new Request('https://orix.dev/api/chat', {
         method: 'POST',
@@ -880,6 +910,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
     )) as Response;
     expect(projectToolsRes.status).toBe(200);
     await projectToolsRes.text();
+
     const lastCall = fetchMock.mock.calls.at(-1);
     const buildPayload = JSON.parse(String(lastCall?.[1]?.body)) as { tools?: Array<{ function: { name: string } }> };
     expect(buildPayload.tools?.some((t) => t.function.name === 'project_read_file')).toBe(true);
@@ -950,12 +981,11 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
 
   it('16B. fails over on HTTP 200 pre-content SSE error and streams split Qwen tool_calls chunks intact', async () => {
     const encoder = new TextEncoder();
+
     const preContentHttp200Error = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(
-          encoder.encode(
-            `data: ${JSON.stringify({ id: 'ds-pre-1', model: 'deepseek-flash', choices: [] })}\n\n`,
-          ),
+          encoder.encode(`data: ${JSON.stringify({ id: 'ds-pre-1', model: 'deepseek-flash', choices: [] })}\n\n`),
         );
         controller.enqueue(
           encoder.encode(
@@ -979,7 +1009,14 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
                   index: 0,
                   delta: {
                     role: 'assistant',
-                    tool_calls: [{ index: 0, id: 'call_qw_1', type: 'function', function: { name: 'agent_plan', arguments: '{"goal":' } }],
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'call_qw_1',
+                        type: 'function',
+                        function: { name: 'agent_plan', arguments: '{"goal":' },
+                      },
+                    ],
                   },
                   finish_reason: null,
                 },
@@ -1031,10 +1068,16 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
 
     fetchMock
       .mockResolvedValueOnce(
-        new Response(preContentHttp200Error, { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } }),
+        new Response(preContentHttp200Error, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        }),
       )
       .mockResolvedValueOnce(
-        new Response(splitQwenToolStream, { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } }),
+        new Response(splitQwenToolStream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        }),
       );
 
     const res = (await queryRoute(
@@ -1061,6 +1104,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
     )) as Response;
 
     expect(res.status).toBe(200);
+
     const sse = await res.text();
     expect(sse).toContain('agent_plan');
     expect(sse).toContain('Build fallback');
@@ -1081,6 +1125,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
 
   it('16C. NEVER fails over after a tool-call chunk has already been emitted', async () => {
     const encoder = new TextEncoder();
+
     const toolThenFail = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(
@@ -1114,9 +1159,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
           ),
         );
         controller.enqueue(
-          encoder.encode(
-            `data: ${JSON.stringify({ error: { message: 'Mid-tool upstream failure', code: 503 } })}\n\n`,
-          ),
+          encoder.encode(`data: ${JSON.stringify({ error: { message: 'Mid-tool upstream failure', code: 503 } })}\n\n`),
         );
         controller.close();
       },
@@ -1148,6 +1191,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
     )) as Response;
 
     expect(res.status).toBe(200);
+
     const sse = await res.text();
     expect(sse).toContain('"type":"error"');
     expect(fetchMock).toHaveBeenCalledTimes(2); // Single same-provider recovery retry only; NEVER switches to Qwen
@@ -1164,7 +1208,9 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
       .mockImplementationOnce((_url, init) => {
         return new Promise((_resolve, reject) => {
           setTimeout(() => abortController.abort(new DOMException('Stopped by user', 'AbortError')), 10);
-          init?.signal?.addEventListener('abort', () => reject(new DOMException('Stopped', 'AbortError')), { once: true });
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('Stopped', 'AbortError')), {
+            once: true,
+          });
         });
       });
 
@@ -1195,7 +1241,9 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
 
     // 2) executeGatewayGenerate timeout triggers fallback without hanging
     capturedUsage.length = 0;
+
     const onUsageGen = vi.fn();
+
     const genRes = await executeGatewayGenerate({
       userId: userAlice.id,
       endpoint: '/api/llmcall',
@@ -1209,11 +1257,16 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
       createAttempt: ({ target, abortSignal }) => {
         if (target.providerId === 'deepseek') {
           return new Promise((_r, reject) => {
-            abortSignal.addEventListener('abort', () => reject(abortSignal.reason ?? new DOMException('Timed out', 'TimeoutError')), {
-              once: true,
-            });
+            abortSignal.addEventListener(
+              'abort',
+              () => reject(abortSignal.reason ?? new DOMException('Timed out', 'TimeoutError')),
+              {
+                once: true,
+              },
+            );
           });
         }
+
         return Promise.resolve({ text: 'Qwen ok', usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 } });
       },
     });
@@ -1223,12 +1276,20 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
     // 3) Invalid/retired model 404 fail-fast without fallback
     fetchMock.mockReset();
     fetchMock.mockResolvedValueOnce(
-      Response.json({ error: { message: 'Model Not Exist', type: 'invalid_request_error', code: 'model_not_found' } }, { status: 404 }),
+      Response.json(
+        { error: { message: 'Model Not Exist', type: 'invalid_request_error', code: 'model_not_found' } },
+        { status: 404 },
+      ),
     );
+
     const modelErrRes = (await queryRoute(
       new Request('https://orix.dev/api/llmcall', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev', Cookie: 'sb-orixproj-auth-token=alice-jwt' },
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://orix.dev',
+          Cookie: 'sb-orixproj-auth-token=alice-jwt',
+        },
         body: JSON.stringify({ message: 'hi', streamOutput: false }),
       }),
       { requestContext: createTestContext() },
@@ -1239,12 +1300,20 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
     // 4) End-to-end content policy (data_inspection_failed) fail-fast without fallback
     fetchMock.mockReset();
     fetchMock.mockResolvedValueOnce(
-      Response.json({ error: { message: 'Input blocked: data_inspection_failed', code: 'data_inspection_failed' } }, { status: 400 }),
+      Response.json(
+        { error: { message: 'Input blocked: data_inspection_failed', code: 'data_inspection_failed' } },
+        { status: 400 },
+      ),
     );
+
     const policyRes = (await queryRoute(
       new Request('https://orix.dev/api/llmcall', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev', Cookie: 'sb-orixproj-auth-token=alice-jwt' },
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://orix.dev',
+          Cookie: 'sb-orixproj-auth-token=alice-jwt',
+        },
         body: JSON.stringify({ message: 'blocked', streamOutput: false }),
       }),
       { requestContext: createTestContext() },
@@ -1259,14 +1328,24 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
       .mockResolvedValueOnce(Response.json({ error: { message: 'DeepSeek outage' } }, { status: 503 }))
       .mockResolvedValueOnce(
         Response.json(
-          { error: { message: `InvalidApiKey for region ap-southeast-1: ${QWEN_SENTINEL_KEY}`, code: 'invalid_api_key' } },
+          {
+            error: {
+              message: `InvalidApiKey for region ap-southeast-1: ${QWEN_SENTINEL_KEY}`,
+              code: 'invalid_api_key',
+            },
+          },
           { status: 401 },
         ),
       );
+
     const mismatchRes = (await queryRoute(
       new Request('https://orix.dev/api/llmcall', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev', Cookie: 'sb-orixproj-auth-token=alice-jwt' },
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://orix.dev',
+          Cookie: 'sb-orixproj-auth-token=alice-jwt',
+        },
         body: JSON.stringify({ message: 'region mismatch', streamOutput: false }),
       }),
       {
@@ -1281,11 +1360,12 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
     expect(String(fetchMock.mock.calls[1][0])).toBe(
       'https://ws-sg.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/chat/completions',
     );
+
     const mismatchJson = JSON.stringify(await mismatchRes.json());
     expect(mismatchJson).not.toContain(QWEN_SENTINEL_KEY);
-    expect(redactSensitiveText(`POST https://api.example.com?api_key=secret123 Bearer tok_abc ${DEEPSEEK_SENTINEL_KEY}`)).not.toMatch(
-      /secret123|tok_abc|sentinel/,
-    );
+    expect(
+      redactSensitiveText(`POST https://api.example.com?api_key=secret123 Bearer tok_abc ${DEEPSEEK_SENTINEL_KEY}`),
+    ).not.toMatch(/secret123|tok_abc|sentinel/);
   });
 
   it('16E. createSummary, selectContext, and multi-step agent loops bypass BYOK LLMManager & strip model tags in managed mode', async () => {
@@ -1296,7 +1376,13 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
         Response.json({
           id: 'sum-1',
           object: 'chat.completion',
-          choices: [{ index: 0, message: { role: 'assistant', content: '# Project Overview\nClean summary' }, finish_reason: 'stop' }],
+          choices: [
+            {
+              index: 0,
+              message: { role: 'assistant', content: '# Project Overview\nClean summary' },
+              finish_reason: 'stop',
+            },
+          ],
           usage: { prompt_tokens: 15, completion_tokens: 6, total_tokens: 21 },
         }),
       )
@@ -1307,7 +1393,10 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
           choices: [
             {
               index: 0,
-              message: { role: 'assistant', content: '<updateContextBuffer><includeFile path="src/App.tsx"/></updateContextBuffer>' },
+              message: {
+                role: 'assistant',
+                content: '<updateContextBuffer><includeFile path="src/App.tsx"/></updateContextBuffer>',
+              },
               finish_reason: 'stop',
             },
           ],
@@ -1344,6 +1433,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
 
     // Multi-step agent continuation when plan tool was already completed in history unlocks project tools
     const step2Encoder = new TextEncoder();
+
     const step2ToolStream = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(
@@ -1390,6 +1480,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
     fetchMock.mockResolvedValueOnce(
       new Response(step2ToolStream, { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } }),
     );
+
     const step2Res = (await queryRoute(
       new Request('https://orix.dev/api/chat', {
         method: 'POST',
@@ -1437,6 +1528,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
 
     expect(step2Res.status).toBe(200);
     await step2Res.text();
+
     const step2Payload = JSON.parse(String(fetchMock.mock.calls[2][1]?.body)) as {
       model?: string;
       thinking?: unknown;
@@ -1507,6 +1599,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
     )) as Response;
 
     expect(llmRes.status).toBe(200);
+
     const llmPayload = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)) as {
       model?: string;
       thinking?: unknown;
@@ -1650,13 +1743,16 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
       )) as Response;
 
       expect(res.status).toBe(200);
+
       const sse = await res.text();
       expect(extractSseTextContent(sse)).toBe('Updated App cleanly.');
       expect(sse).toContain('"type":"data-usage"');
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
+
       const [calledUrl, init] = fetchMock.mock.calls[0];
       expect(String(calledUrl)).toBe('https://api.deepseek.com/chat/completions');
+
       const payload = JSON.parse(String(init?.body)) as {
         model: string;
         tools?: Array<{ function: { name: string } }>;
@@ -1701,6 +1797,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
       )) as Response;
 
       expect(llmRes.status).toBe(503);
+
       const body = (await llmRes.json()) as { error: boolean; message: string; provider: string };
       expect(body).toMatchObject({ error: true, provider: 'ORIX AI' });
       expect(body.message).toContain('ORIX AI service is not configured');
@@ -1712,8 +1809,9 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
     it('returns 401 without calling another provider and redacts secrets on invalid DEEPSEEK_API_KEY', async () => {
       const rpcCalls: Array<{ fn: string; args: Record<string, unknown> }> = [];
       setupMockCreditServiceRole(rpcCalls);
-      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-      const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
       fetchMock.mockResolvedValueOnce(
         Response.json(
@@ -1742,6 +1840,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
       )) as Response;
 
       expect(res.status).toBe(401);
+
       const rawJson = JSON.stringify(await res.json());
       expect(rawJson).toContain('authentication failed');
       expect(rawJson).not.toContain(DEEPSEEK_SENTINEL_KEY);
@@ -1759,7 +1858,13 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
 
       fetchMock.mockResolvedValueOnce(
         Response.json(
-          { error: { message: 'Insufficient Balance', type: 'insufficient_balance_error', code: 'insufficient_balance' } },
+          {
+            error: {
+              message: 'Insufficient Balance',
+              type: 'insufficient_balance_error',
+              code: 'insufficient_balance',
+            },
+          },
           { status: 402 },
         ),
       );
@@ -1784,6 +1889,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
       )) as Response;
 
       expect(llmRes.status).toBe(503);
+
       const body = (await llmRes.json()) as { error: boolean; message: string; statusCode: number };
       expect(body.error).toBe(true);
       expect(body.statusCode).toBe(503);
@@ -1796,7 +1902,13 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
       fetchMock.mockReset();
       fetchMock.mockResolvedValueOnce(
         Response.json(
-          { error: { message: 'Insufficient Balance', type: 'insufficient_balance_error', code: 'insufficient_balance' } },
+          {
+            error: {
+              message: 'Insufficient Balance',
+              type: 'insufficient_balance_error',
+              code: 'insufficient_balance',
+            },
+          },
           { status: 402 },
         ),
       );
@@ -1824,6 +1936,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
       )) as Response;
 
       expect(chatRes.status).toBe(200);
+
       const sse = await chatRes.text();
       expect(sse).toContain('"type":"error"');
       expect(sse).toContain('balance limit');
@@ -1857,6 +1970,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
       )) as Response;
 
       expect(res.status).toBe(503);
+
       const json = (await res.json()) as { error: boolean; message: string; provider: string };
       expect(json).toMatchObject({
         error: true,
@@ -1871,6 +1985,182 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
         fallbackUsed: false,
         status: 'error',
       });
+    });
+
+    it('enforces documented managed model output and context limits', () => {
+      expect(GATEWAY_PROVIDER_DEFINITIONS.deepseek).toMatchObject({
+        defaultModel: 'deepseek-flash',
+        maxContextTokens: 1_000_000,
+        maxOutputTokens: 16_384,
+      });
+      expect(GATEWAY_PROVIDER_DEFINITIONS.qwen).toMatchObject({
+        defaultModel: 'qwen-turbo',
+        maxContextTokens: 1_000_000,
+        maxOutputTokens: 8_192,
+      });
+      expect(GATEWAY_PROVIDER_DEFINITIONS.anthropic).toMatchObject({
+        defaultModel: 'claude-3-5-sonnet-20241022',
+        maxContextTokens: 200_000,
+        maxOutputTokens: 8_192,
+      });
+      expect(GATEWAY_PROVIDER_DEFINITIONS.moonshot).toMatchObject({
+        defaultModel: 'kimi-latest',
+        maxContextTokens: 128_000,
+        maxOutputTokens: 8_192,
+      });
+      expect(GATEWAY_PROVIDER_DEFINITIONS.zai).toMatchObject({
+        defaultModel: 'glm-4.6',
+        maxContextTokens: 200_000,
+        maxOutputTokens: 16_384,
+      });
+    });
+
+    it('uses 30s default connect timeout, 60s when thinking/reasoning is enabled, and never aborts a slow stream once first byte arrives', async () => {
+      vi.useFakeTimers();
+
+      try {
+        fetchMock.mockImplementationOnce((_url, init) => {
+          return new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              'abort',
+              () => reject(init.signal?.reason ?? new DOMException('Timed out', 'TimeoutError')),
+              { once: true },
+            );
+          });
+        });
+
+        const nonReasoningPending = executeGatewayStream({
+          userId: userAlice.id,
+          endpoint: '/api/chat',
+          sameProviderRetries: 0,
+          serverEnv: { DEEPSEEK_API_KEY: DEEPSEEK_SENTINEL_KEY, ORIX_DEEPSEEK_THINKING: 'disabled' },
+          createAttempt: ({ model, abortSignal }) =>
+            aiStreamText({ model, prompt: 'test', maxRetries: 0, abortSignal }),
+        });
+
+        const nonReasoningOutcome = nonReasoningPending.catch((err: unknown) => err);
+
+        await vi.advanceTimersByTimeAsync(29_500);
+        expect(capturedUsage).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(600);
+        await expect(nonReasoningOutcome).resolves.toMatchObject({ status: 504, code: 'timeout' });
+
+        resetGatewayStateForTesting();
+        capturedUsage.length = 0;
+
+        fetchMock.mockImplementationOnce((_url, init) => {
+          return new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              'abort',
+              () => reject(init.signal?.reason ?? new DOMException('Timed out', 'TimeoutError')),
+              { once: true },
+            );
+          });
+        });
+
+        const thinkingPending = executeGatewayStream({
+          userId: userAlice.id,
+          endpoint: '/api/chat',
+          tier: 3,
+          sameProviderRetries: 0,
+          serverEnv: {
+            DEEPSEEK_API_KEY: DEEPSEEK_SENTINEL_KEY,
+            ORIX_TIER_3_DEEPSEEK_THINKING: 'enabled',
+          },
+          createAttempt: ({ model, abortSignal }) =>
+            aiStreamText({ model, prompt: 'test', maxRetries: 0, abortSignal }),
+        });
+
+        const thinkingOutcome = thinkingPending.catch((err: unknown) => err);
+
+        await vi.advanceTimersByTimeAsync(35_000);
+        expect(capturedUsage).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(26_000);
+        await expect(thinkingOutcome).resolves.toMatchObject({ status: 504, code: 'timeout' });
+
+        // Slow stream that emits first chunk within connectTimeoutMs (20ms < 50ms) and finishes at 120ms succeeds
+        fetchMock.mockImplementationOnce(() => {
+          const encoder = new TextEncoder();
+
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              setTimeout(() => {
+                controller.enqueue(
+                  encoder.encode(
+                    `data: ${JSON.stringify({
+                      id: 'slow-1',
+                      object: 'chat.completion.chunk',
+                      model: 'deepseek-flash',
+                      choices: [{ index: 0, delta: { role: 'assistant', content: 'First ' }, finish_reason: null }],
+                    })}\n\n`,
+                  ),
+                );
+              }, 20);
+              setTimeout(() => {
+                controller.enqueue(
+                  encoder.encode(
+                    `data: ${JSON.stringify({
+                      id: 'slow-1',
+                      object: 'chat.completion.chunk',
+                      model: 'deepseek-flash',
+                      choices: [{ index: 0, delta: { content: 'Second' }, finish_reason: null }],
+                    })}\n\n`,
+                  ),
+                );
+                controller.enqueue(
+                  encoder.encode(
+                    `data: ${JSON.stringify({
+                      id: 'slow-1',
+                      object: 'chat.completion.chunk',
+                      model: 'deepseek-flash',
+                      choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+                    })}\n\n`,
+                  ),
+                );
+                controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+                controller.close();
+              }, 120);
+            },
+          });
+
+          return Promise.resolve(
+            new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } }),
+          );
+        });
+
+        const slowExecPromise = executeGatewayStream({
+          userId: userAlice.id,
+          endpoint: '/api/chat',
+          connectTimeoutMs: 50,
+          serverEnv: { DEEPSEEK_API_KEY: DEEPSEEK_SENTINEL_KEY },
+          createAttempt: ({ model, abortSignal }) =>
+            aiStreamText({ model, prompt: 'test', maxRetries: 0, abortSignal }),
+        });
+
+        await vi.advanceTimersByTimeAsync(25);
+
+        const slowExec = await slowExecPromise;
+        const slowReader = slowExec.textStream.getReader();
+
+        let slowCollected = '';
+
+        const readAllPromise = (async () => {
+          while (true) {
+            const { done, value } = await slowReader.read();
+
+            if (done) {
+              break;
+            }
+
+            slowCollected += value;
+          }
+        })();
+        await vi.advanceTimersByTimeAsync(110);
+        await readAllPromise;
+        expect(slowCollected).toBe('First Second');
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

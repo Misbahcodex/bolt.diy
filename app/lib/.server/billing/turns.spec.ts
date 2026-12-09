@@ -73,6 +73,7 @@ function createTestContext(envOverrides: Record<string, string | undefined> = {}
 function buildSseTextResponse(
   text = 'Done.',
   usage = { prompt_tokens: 100, completion_tokens: 40, total_tokens: 140, prompt_cache_hit_tokens: 0 },
+  finishReason: 'stop' | 'length' = 'stop',
 ): Response {
   const encoder = new TextEncoder();
 
@@ -94,7 +95,7 @@ function buildSseTextResponse(
             id: 'chatcmpl-turn',
             object: 'chat.completion.chunk',
             model: 'deepseek-flash',
-            choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+            choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
             usage,
           })}\n\n`,
         ),
@@ -961,6 +962,166 @@ describe('Server-tracked chat_turns: rate limits, single-turn billing, classifie
     expect(body.code).toBe('database_migration_required');
     expect(body.message).toMatch(/migrations/i);
     expect(db.rpcCalls.filter((c) => c.fn === 'cancel_credit_reservation')).toHaveLength(1);
+  });
+
+  it('allows up to 3 response segments on length cutoff and refuses a 4th', async () => {
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 100 },
+      planTiers: { [freeUser.id]: 'free' },
+      turns: new Map(),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    // 3 segments succeed (segment 1 length -> segment 2 length -> segment 3 stop); discuss prompt hits pre-filter (no classifier call)
+    fetchMock
+      .mockResolvedValueOnce(
+        buildSseTextResponse(
+          'Seg 1 ',
+          { prompt_tokens: 50, completion_tokens: 20, total_tokens: 70, prompt_cache_hit_tokens: 0 },
+          'length',
+        ),
+      )
+      .mockResolvedValueOnce(
+        buildSseTextResponse(
+          'Seg 2 ',
+          { prompt_tokens: 60, completion_tokens: 20, total_tokens: 80, prompt_cache_hit_tokens: 0 },
+          'length',
+        ),
+      )
+      .mockResolvedValueOnce(
+        buildSseTextResponse(
+          'Seg 3.',
+          { prompt_tokens: 70, completion_tokens: 15, total_tokens: 85, prompt_cache_hit_tokens: 0 },
+          'stop',
+        ),
+      );
+
+    const res3 = await postChat({
+      chatMode: 'discuss',
+      messages: [{ id: 'u-seg3', role: 'user', parts: [{ type: 'text', text: 'Write long guide' }] }],
+    });
+    expect(res3.status).toBe(200);
+
+    const sse3 = await res3.text();
+    expect(sse3).toContain('Seg 1 ');
+    expect(sse3).toContain('Seg 2 ');
+    expect(sse3).toContain('Seg 3.');
+    expect(sse3).not.toContain('"type":"error"');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    // 4th length segment fails cleanly at cap 3
+    fetchMock.mockReset();
+    fetchMock
+      .mockResolvedValueOnce(
+        buildSseTextResponse(
+          'S1 ',
+          { prompt_tokens: 40, completion_tokens: 10, total_tokens: 50, prompt_cache_hit_tokens: 0 },
+          'length',
+        ),
+      )
+      .mockResolvedValueOnce(
+        buildSseTextResponse(
+          'S2 ',
+          { prompt_tokens: 40, completion_tokens: 10, total_tokens: 50, prompt_cache_hit_tokens: 0 },
+          'length',
+        ),
+      )
+      .mockResolvedValueOnce(
+        buildSseTextResponse(
+          'S3 ',
+          { prompt_tokens: 40, completion_tokens: 10, total_tokens: 50, prompt_cache_hit_tokens: 0 },
+          'length',
+        ),
+      );
+
+    const res4 = await postChat({
+      chatMode: 'discuss',
+      messages: [{ id: 'u-seg4', role: 'user', parts: [{ type: 'text', text: 'Too long guide' }] }],
+    });
+
+    const sse4 = await res4.text();
+    expect(sse4).toContain('"type":"error"');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('refuses a length continuation when MAX_TOKENS_PER_TURN would be exceeded and marks turn budget_exceeded', async () => {
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 100 },
+      planTiers: { [freeUser.id]: 'free' },
+      turns: new Map(),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    fetchMock
+      .mockResolvedValueOnce(buildClassifierResponse(2))
+      .mockResolvedValueOnce(
+        buildSseTextResponse(
+          'Large partial chunk ',
+          { prompt_tokens: 450, completion_tokens: 150, total_tokens: 600, prompt_cache_hit_tokens: 0 },
+          'length',
+        ),
+      );
+
+    const res = await postChat(
+      {
+        chatMode: 'build',
+        messages: [{ id: 'u-len-budget', role: 'user', parts: [{ type: 'text', text: 'Build a giant app' }] }],
+      },
+      'free-jwt',
+      { ORIX_MAX_TOKENS_PER_TURN: '500' },
+    );
+
+    expect(res.status).toBe(200);
+
+    const sse = await res.text();
+    expect(sse).toContain("This build reached its step limit. Send 'continue' to keep going.");
+    expect(fetchMock).toHaveBeenCalledTimes(2); // Classifier + initial segment only; no length continuation
+
+    const turnRow = [...db.turns.values()][0];
+    expect(turnRow?.status).toBe('budget_exceeded');
+    expect(turnRow?.total_input_tokens).toBe(450 + 45);
+    expect(turnRow?.total_output_tokens).toBe(150 + 8);
+  });
+
+  it('preserves length-segment usage in chat_turns and audit logs when a later segment fails', async () => {
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 100 },
+      planTiers: { [freeUser.id]: 'free' },
+      turns: new Map(),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    fetchMock
+      .mockResolvedValueOnce(buildClassifierResponse(2))
+      .mockResolvedValueOnce(
+        buildSseTextResponse(
+          'Segment 1 ok ',
+          { prompt_tokens: 300, completion_tokens: 90, total_tokens: 390, prompt_cache_hit_tokens: 0 },
+          'length',
+        ),
+      )
+      .mockResolvedValueOnce(Response.json({ error: { message: 'Upstream failure' } }, { status: 500 }))
+      .mockResolvedValueOnce(Response.json({ error: { message: 'Upstream failure retry' } }, { status: 500 }));
+
+    const res = await postChat({
+      chatMode: 'build',
+      messages: [{ id: 'u-len-err', role: 'user', parts: [{ type: 'text', text: 'Build app with failure' }] }],
+    });
+
+    const sse = await res.text();
+    expect(sse).toContain('"type":"error"');
+
+    const turnRow = [...db.turns.values()][0];
+    expect(turnRow?.status).toBe('failed');
+    expect(turnRow?.total_input_tokens).toBe(300 + 45);
+    expect(turnRow?.total_output_tokens).toBe(90 + 8);
+    expect(db.auditInserts.some((row) => row.prompt_tokens === 345 && row.completion_tokens === 98)).toBe(true);
   });
 });
 

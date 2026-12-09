@@ -22,8 +22,8 @@ describe('LLM constants', () => {
     expect(MAX_TOKENS).toBeGreaterThan(0);
   });
 
-  it('allows a limited number of continuation segments', () => {
-    expect(MAX_RESPONSE_SEGMENTS).toBe(2);
+  it('allows up to three continuation segments per request', () => {
+    expect(MAX_RESPONSE_SEGMENTS).toBe(3);
   });
 
   describe('isReasoningModel', () => {
@@ -33,28 +33,34 @@ describe('LLM constants', () => {
       ['o1-preview', true],
       ['o3', true],
       ['o3-mini', true],
+      ['o4-mini', true],
       ['gpt-5', true],
       ['gpt-5-mini', true],
       ['GPT-5', true],
+      ['openai/o1', true],
+      ['openai/o1-preview', true],
+      ['openai/o3', true],
+      ['openai/gpt-5', true],
+      ['deepseek-reasoner', true],
+      ['deepseek-r1', true],
+      ['deepseek/deepseek-r1', true],
+      ['accounts/fireworks/models/deepseek-r1', true],
+      ['kimi-thinking-preview', true],
+      ['Qwen/QwQ-32B-Preview', true],
+      ['qwen-3-235b-a22b-thinking-2507', true],
+      ['zai-glm-4.7', true],
+      ['sonar-reasoning-pro', true],
+      ['deepseek-flash', false],
+      ['glm-4.6', false],
+      ['qwen-turbo', false],
       ['claude-3-5-sonnet-latest', false],
       ['gpt-4o', false],
       ['gpt-4', false],
       ['gemini-2.0-flash', false],
+      ['stealth/space-bunny-alpha', false],
       ['', false],
     ])('classifies %s as reasoning=%s', (model, expected) => {
       expect(isReasoningModel(model)).toBe(expected);
-    });
-
-    it('only matches bare model ids because the pattern is anchored', () => {
-      /*
-       * OpenRouter model ids are namespaced (`openai/o3`), so they are NOT
-       * detected as reasoning models. Pinned because the AI SDK migration
-       * changes how reasoning models are identified; if this flips, reasoning
-       * models start receiving sampling parameters they do not accept.
-       */
-      expect(isReasoningModel('openai/o3')).toBe(false);
-      expect(isReasoningModel('openai/gpt-5')).toBe(false);
-      expect(isReasoningModel('stealth/space-bunny-alpha')).toBe(false);
     });
   });
 });

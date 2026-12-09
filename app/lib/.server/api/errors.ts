@@ -1,4 +1,4 @@
-import { InvalidToolInputError, NoSuchToolError, ToolChoiceViolationError } from 'ai';
+import { InvalidToolInputError, NoSuchToolError, ToolCallRepairError, ToolChoiceViolationError } from 'ai';
 import {
   getProjectPatchInputHint,
   getProjectReplaceLinesInputHint,
@@ -156,6 +156,18 @@ export function toMissingCredentialError(provider: string, providerMessage?: str
 
 /** Converts a streaming provider error to a client-safe hint without forwarding diagnostics. */
 export function toSafeStreamErrorMessage(error: unknown): string {
+  if (ToolCallRepairError.isInstance(error)) {
+    const causeMsg = error.cause instanceof Error ? error.cause.message : error.message;
+
+    if (/truncated/i.test(causeMsg) && /200 lines/i.test(causeMsg)) {
+      return redactSensitiveText(causeMsg);
+    }
+
+    if (InvalidToolInputError.isInstance(error.originalError)) {
+      error = error.originalError;
+    }
+  }
+
   if (InvalidToolInputError.isInstance(error) && error.toolName === 'project_write_file') {
     const hint = getProjectWriteInputHint(error.toolInput);
     logger.warn(`Invalid project file write arguments. ${hint}`);

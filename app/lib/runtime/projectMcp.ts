@@ -170,6 +170,16 @@ async function readText(relative: string): Promise<string> {
   return text;
 }
 
+async function verifyDiskWrite(relativePath: string, expectedContent: string): Promise<void> {
+  const actual = await readText(relativePath);
+
+  if (actual !== expectedContent) {
+    throw new Error(
+      `Write verification failed for ${relativePath}: disk content mismatch after write (${actual.length} vs ${expectedContent.length} chars).`,
+    );
+  }
+}
+
 function isNotFoundError(error: unknown): boolean {
   return (
     (typeof error === 'object' &&
@@ -538,19 +548,19 @@ export async function createProjectMcpBridge() {
         let created = false;
         let changed = false;
         let sourceRepair: string | undefined;
+        let validationWarning: string | undefined;
 
         const rejectedWrite = await queueMutation(async () => {
           assertNotAborted(extra.signal);
           assertProjectCurrent();
 
           const current = workbenchStore.files.get()[target.absolute];
-          created = current?.type !== 'file';
+
+          let diskContent: string | undefined;
 
           if (!current) {
             try {
-              const wc = await webcontainer;
-              await wc.fs.readFile(target.relative);
-              throw new Error('File exists on disk but is not tracked by the workbench.');
+              diskContent = await readText(target.relative);
             } catch (error) {
               if (!isNotFoundError(error)) {
                 throw error;
@@ -558,13 +568,16 @@ export async function createProjectMcpBridge() {
             }
           }
 
+          const exists = current?.type === 'file' || diskContent !== undefined;
+          created = !exists;
+
           assertNotAborted(extra.signal);
 
           if (current && current.type !== 'file') {
             throw new Error('The target path is a directory.');
           }
 
-          if (current && overwrite === false) {
+          if (exists && overwrite === false) {
             throw new Error('File already exists. Set overwrite to true to replace it.');
           }
 
@@ -586,6 +599,7 @@ export async function createProjectMcpBridge() {
             return failure(error, { retryCreatePath: target.relative });
           }
           sourceRepair = prepared.sourceRepair;
+          validationWarning = prepared.validationWarning;
 
           if (sourceRepair && new TextEncoder().encode(prepared.content).byteLength > MAX_TEXT_BYTES) {
             throw new Error('Content exceeds the text file size limit after the JSX syntax correction.');
@@ -594,9 +608,10 @@ export async function createProjectMcpBridge() {
           assertNotAborted(extra.signal);
           assertProjectCurrent();
 
-          changed = current?.type !== 'file' || current.content !== prepared.content;
+          const previousContent = current?.type === 'file' ? current.content : diskContent;
+          changed = !exists || previousContent !== prepared.content;
 
-          if (!changed) {
+          if (!changed && current?.type === 'file') {
             return null;
           }
 
@@ -605,6 +620,8 @@ export async function createProjectMcpBridge() {
           } else {
             await workbenchStore.createFile(target.absolute, prepared.content);
           }
+
+          await verifyDiskWrite(target.relative, prepared.content);
 
           return null;
         });
@@ -624,6 +641,7 @@ export async function createProjectMcpBridge() {
           changed,
           generation: bridgeProjectGeneration,
           ...(sourceRepair ? { sourceRepair } : {}),
+          ...(validationWarning ? { validationWarning } : {}),
         });
       } catch (error) {
         return failure(error);
@@ -681,15 +699,25 @@ export async function createProjectMcpBridge() {
 
         const changed = updated !== content;
 
+        let validationWarning: string | undefined;
+
         if (changed) {
-          await validateProjectSource(target.relative, updated);
+          const prepared = await validateProjectSource(target.relative, updated);
+          validationWarning = prepared.validationWarning;
           assertNotAborted(signal);
           assertProjectCurrent();
-          await workbenchStore.saveFileContent(target.absolute, updated);
+          await workbenchStore.saveFileContent(target.absolute, prepared.content);
+          await verifyDiskWrite(target.relative, prepared.content);
           fileRevisionsReadByModel.delete(target.relative);
         }
 
-        return success({ path: target.relative, patched: true, changed, generation: bridgeProjectGeneration });
+        return success({
+          path: target.relative,
+          patched: true,
+          changed,
+          generation: bridgeProjectGeneration,
+          ...(validationWarning ? { validationWarning } : {}),
+        });
       });
     } catch (error) {
       if (isNotFoundError(error)) {

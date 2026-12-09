@@ -4,6 +4,7 @@ import {
   GATEWAY_PROVIDER_DEFINITIONS,
   getManagedAdapter,
   readServerEnvVar,
+  resolveDeepSeekThinkingType,
   resolveGatewayTargets,
 } from './providers';
 import { extractTokenUsageFromResult, recordGatewayUsage } from './telemetry';
@@ -21,11 +22,13 @@ import type {
   ResolvedGatewayTarget,
 } from './types';
 import { ApiError, RequestAbortedError } from '~/lib/.server/api/errors';
+import { isReasoningModel } from '~/lib/.server/llm/constants';
 import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('ai-gateway.router');
 
-const DEFAULT_CONNECT_TIMEOUT_MS = 12_000;
+const DEFAULT_CONNECT_TIMEOUT_MS = 30_000;
+const DEFAULT_REASONING_CONNECT_TIMEOUT_MS = 60_000;
 const DEFAULT_SAME_PROVIDER_RETRY_DELAY_MS = 200;
 const DEFAULT_COOLDOWN_MS = 30_000;
 const DEFAULT_FAILURE_THRESHOLD = 3;
@@ -50,10 +53,10 @@ interface MutableHealthState {
  * short cooldowns prevent prolonged failover lock-in on isolated transients.
  */
 class ProviderHealthTracker {
-  private readonly states = new Map<ManagedProviderId, MutableHealthState>();
+  private readonly _states = new Map<ManagedProviderId, MutableHealthState>();
 
-  private getOrCreate(providerId: ManagedProviderId): MutableHealthState {
-    let state = this.states.get(providerId);
+  private _getOrCreate(providerId: ManagedProviderId): MutableHealthState {
+    let state = this._states.get(providerId);
 
     if (!state) {
       state = {
@@ -62,19 +65,20 @@ class ProviderHealthTracker {
         lastSuccessAt: null,
         cooldownUntil: null,
       };
-      this.states.set(providerId, state);
+      this._states.set(providerId, state);
     }
 
     return state;
   }
 
   isOpen(providerId: ManagedProviderId, now = Date.now()): boolean {
-    const state = this.states.get(providerId);
+    const state = this._states.get(providerId);
+
     return Boolean(state?.cooldownUntil && now < state.cooldownUntil);
   }
 
   recordSuccess(providerId: ManagedProviderId, now = Date.now()): void {
-    const state = this.getOrCreate(providerId);
+    const state = this._getOrCreate(providerId);
     state.consecutiveFailures = 0;
     state.cooldownUntil = null;
     state.lastSuccessAt = now;
@@ -87,7 +91,7 @@ class ProviderHealthTracker {
     const now = options.now ?? Date.now();
     const failureThreshold = options.failureThreshold ?? DEFAULT_FAILURE_THRESHOLD;
     const cooldownMs = options.cooldownMs ?? DEFAULT_COOLDOWN_MS;
-    const state = this.getOrCreate(providerId);
+    const state = this._getOrCreate(providerId);
 
     state.consecutiveFailures += 1;
     state.lastFailureAt = now;
@@ -98,7 +102,8 @@ class ProviderHealthTracker {
   }
 
   getSnapshot(providerId: ManagedProviderId, now = Date.now()): ProviderHealthSnapshot {
-    const state = this.getOrCreate(providerId);
+    const state = this._getOrCreate(providerId);
+
     const circuitState: ProviderHealthSnapshot['circuitState'] = state.cooldownUntil
       ? now < state.cooldownUntil
         ? 'open'
@@ -116,29 +121,30 @@ class ProviderHealthTracker {
   }
 
   reset(): void {
-    this.states.clear();
+    this._states.clear();
   }
 }
 
 export class InMemoryGatewayRateLimiter implements GatewayRateLimiter {
-  private readonly buckets = new Map<string, { count: number; resetAt: number }>();
+  private readonly _buckets = new Map<string, { count: number; resetAt: number }>();
 
   consume(key: string, limit: number, windowMs: number): RateLimitDecision {
     const now = Date.now();
 
-    if (this.buckets.size > 5_000) {
-      for (const [entryKey, bucket] of this.buckets) {
+    if (this._buckets.size > 5_000) {
+      for (const [entryKey, bucket] of this._buckets) {
         if (bucket.resetAt <= now) {
-          this.buckets.delete(entryKey);
+          this._buckets.delete(entryKey);
         }
       }
     }
 
-    const existing = this.buckets.get(key);
+    const existing = this._buckets.get(key);
 
     if (!existing || existing.resetAt <= now) {
       const resetAt = now + windowMs;
-      this.buckets.set(key, { count: 1, resetAt });
+      this._buckets.set(key, { count: 1, resetAt });
+
       return { allowed: true, remaining: Math.max(0, limit - 1), resetAt };
     }
 
@@ -147,17 +153,20 @@ export class InMemoryGatewayRateLimiter implements GatewayRateLimiter {
     }
 
     existing.count += 1;
+
     return { allowed: true, remaining: Math.max(0, limit - existing.count), resetAt: existing.resetAt };
   }
 
   reset(): void {
-    this.buckets.clear();
+    this._buckets.clear();
   }
 }
 
 const healthTracker = new ProviderHealthTracker();
 const defaultRateLimiter = new InMemoryGatewayRateLimiter();
+
 let activeRateLimiter: GatewayRateLimiter = defaultRateLimiter;
+
 const activeConcurrentByUser = new Map<string, number>();
 
 export function setGatewayRateLimiter(limiter: GatewayRateLimiter): void {
@@ -172,9 +181,7 @@ export function resetGatewayStateForTesting(): void {
 }
 
 export function getManagedProviderHealthSnapshots(): ProviderHealthSnapshot[] {
-  return (Object.keys(GATEWAY_PROVIDER_DEFINITIONS) as ManagedProviderId[]).map((id) =>
-    healthTracker.getSnapshot(id),
-  );
+  return (Object.keys(GATEWAY_PROVIDER_DEFINITIONS) as ManagedProviderId[]).map((id) => healthTracker.getSnapshot(id));
 }
 
 function parsePositiveInt(value: string | undefined, fallback: number): number {
@@ -183,6 +190,7 @@ function parsePositiveInt(value: string | undefined, fallback: number): number {
   }
 
   const parsed = Number.parseInt(value, 10);
+
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
@@ -201,12 +209,14 @@ function acquireConcurrencySlot(userId: string, maxConcurrent: number): () => vo
   activeConcurrentByUser.set(userId, current + 1);
 
   let released = false;
+
   return () => {
     if (released) {
       return;
     }
 
     released = true;
+
     const latest = activeConcurrentByUser.get(userId) ?? 0;
 
     if (latest <= 1) {
@@ -227,19 +237,17 @@ export function getPlanRateLimits(planTier: PlanTier = 'free', serverEnv?: unkno
   const legacyUserRpm = readServerEnvVar('ORIX_AI_USER_RPM', serverEnv);
 
   if (isPro) {
-    const rpm = parsePositiveInt(
-      readServerEnvVar('ORIX_PRO_RPM', serverEnv) ?? legacyUserRpm,
-      DEFAULT_PRO_USER_RPM,
-    );
+    const rpm = parsePositiveInt(readServerEnvVar('ORIX_PRO_RPM', serverEnv) ?? legacyUserRpm, DEFAULT_PRO_USER_RPM);
+
     const rph = parsePositiveInt(readServerEnvVar('ORIX_PRO_RPH', serverEnv), DEFAULT_PRO_USER_RPH);
+
     return { rpm, rph };
   }
 
-  const rpm = parsePositiveInt(
-    readServerEnvVar('ORIX_FREE_RPM', serverEnv) ?? legacyUserRpm,
-    DEFAULT_FREE_USER_RPM,
-  );
+  const rpm = parsePositiveInt(readServerEnvVar('ORIX_FREE_RPM', serverEnv) ?? legacyUserRpm, DEFAULT_FREE_USER_RPM);
+
   const rph = parsePositiveInt(readServerEnvVar('ORIX_FREE_RPH', serverEnv), DEFAULT_FREE_USER_RPH);
+
   return { rpm, rph };
 }
 
@@ -330,7 +338,14 @@ function isPreContentStreamPart(part: unknown): boolean {
   }
 
   const type = (part as { type?: unknown }).type;
-  return type === 'start' || type === 'stream-start' || type === 'start-step' || type === 'response-metadata' || type === 'ping';
+
+  return (
+    type === 'start' ||
+    type === 'stream-start' ||
+    type === 'start-step' ||
+    type === 'response-metadata' ||
+    type === 'ping'
+  );
 }
 
 function extractTextDeltaFromPart(part: unknown): string | null {
@@ -361,6 +376,7 @@ function isClientSafePassthroughToolError(error: unknown): boolean {
   }
 
   const name = error instanceof Error ? error.name : '';
+
   return (
     name === 'AI_ToolChoiceViolationError' ||
     name === 'AI_InvalidToolInputError' ||
@@ -463,6 +479,35 @@ export interface GatewayStreamExecutionResult<TResult extends StreamTextLike = S
  * Guarantees pre-stream failover only: once any model output or tool chunk has started streaming,
  * providers are never switched mid-response.
  */
+function resolveConnectTimeoutMs(
+  target: Pick<ResolvedGatewayTarget, 'providerId' | 'modelId'>,
+  options: { explicitTimeoutMs?: number; serverEnv?: unknown; tier?: AutoPilotTier },
+): number {
+  if (
+    typeof options.explicitTimeoutMs === 'number' &&
+    Number.isFinite(options.explicitTimeoutMs) &&
+    options.explicitTimeoutMs > 0
+  ) {
+    return Math.floor(options.explicitTimeoutMs);
+  }
+
+  const envRaw = readServerEnvVar('ORIX_AI_CONNECT_TIMEOUT_MS', options.serverEnv);
+
+  if (envRaw) {
+    const parsed = Number.parseInt(envRaw, 10);
+
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+
+  const isReasoningTarget =
+    isReasoningModel(target.modelId) ||
+    (target.providerId === 'deepseek' && resolveDeepSeekThinkingType(options.serverEnv, options.tier) === 'enabled');
+
+  return isReasoningTarget ? DEFAULT_REASONING_CONNECT_TIMEOUT_MS : DEFAULT_CONNECT_TIMEOUT_MS;
+}
+
 export async function executeGatewayStream<TResult extends StreamTextLike = StreamTextLike>(
   options: ExecuteGatewayStreamOptions<TResult>,
 ): Promise<GatewayStreamExecutionResult<TResult>> {
@@ -487,11 +532,9 @@ export async function executeGatewayStream<TResult extends StreamTextLike = Stre
     planTier: options.planTier,
     skipRateLimit: options.skipRateLimit,
   });
+
   const targets = selectOrderedTargets(configuredTargets);
   const primaryProviderId = configuredTargets[0].providerId;
-  const connectTimeoutMs =
-    options.connectTimeoutMs ??
-    parsePositiveInt(readServerEnvVar('ORIX_AI_CONNECT_TIMEOUT_MS', options.serverEnv), DEFAULT_CONNECT_TIMEOUT_MS);
 
   let primaryErrorCategory: GatewayErrorCategory | undefined;
   let lastNormalizedError: ReturnType<typeof normalizeGatewayError> | undefined;
@@ -502,9 +545,16 @@ export async function executeGatewayStream<TResult extends StreamTextLike = Stre
       const target = targets[attemptIndex];
       const fallbackUsed = attemptIndex > 0 || target.providerId !== primaryProviderId;
       const attemptAbort = new AbortController();
+
       const attemptSignal = options.abortSignal
         ? AbortSignal.any([options.abortSignal, attemptAbort.signal])
         : attemptAbort.signal;
+
+      const connectTimeoutMs = resolveConnectTimeoutMs(target, {
+        explicitTimeoutMs: options.connectTimeoutMs,
+        serverEnv: options.serverEnv,
+        tier: options.tier,
+      });
 
       const connectTimer = setTimeout(() => {
         attemptAbort.abort(new DOMException('AI provider connect timeout.', 'TimeoutError'));
@@ -515,6 +565,7 @@ export async function executeGatewayStream<TResult extends StreamTextLike = Stre
 
       try {
         const rawModel = getManagedAdapter(target.providerId).createModel(target);
+
         const model: LanguageModel =
           typeof rawModel === 'string'
             ? rawModel
@@ -530,14 +581,18 @@ export async function executeGatewayStream<TResult extends StreamTextLike = Stre
                   async doStream(streamParams) {
                     const streamResult = await normalizedModel.doStream(streamParams);
                     const upstreamReader = streamResult.stream.getReader();
+
                     const instrumentedStream = new ReadableStream({
                       async pull(controller) {
                         const { done, value } = await upstreamReader.read();
+
                         if (done) {
                           upstreamReader.releaseLock();
                           controller.close();
+
                           return;
                         }
+
                         if (
                           value &&
                           typeof value === 'object' &&
@@ -552,12 +607,14 @@ export async function executeGatewayStream<TResult extends StreamTextLike = Stre
                         ) {
                           attemptEmittedModelOutput = true;
                         }
+
                         controller.enqueue(value);
                       },
                       async cancel(reason) {
                         await upstreamReader.cancel(reason).catch(() => undefined);
                       },
                     });
+
                     return { ...streamResult, stream: instrumentedStream };
                   },
                 } as LanguageModel;
@@ -576,7 +633,9 @@ export async function executeGatewayStream<TResult extends StreamTextLike = Stre
         );
 
         reader = rawResult.stream.getReader();
+
         const preContentBuffer: any[] = [];
+
         let firstCommittedPart: any = null;
         let sawPreStreamTerminalFinish = false;
 
@@ -612,6 +671,7 @@ export async function executeGatewayStream<TResult extends StreamTextLike = Stre
         reader = undefined;
 
         let finalized = false;
+
         let capturedUsage = {
           inputTokens: null as number | null,
           outputTokens: null as number | null,
@@ -634,11 +694,7 @@ export async function executeGatewayStream<TResult extends StreamTextLike = Stre
           finalized = true;
           releaseConcurrency();
 
-          if (
-            status === 'success' &&
-            capturedUsage.totalTokens === null &&
-            rawResult.totalUsage !== undefined
-          ) {
+          if (status === 'success' && capturedUsage.totalTokens === null && rawResult.totalUsage !== undefined) {
             try {
               const awaitedUsage = await rawResult.totalUsage;
               capturedUsage = extractTokenUsageFromResult(awaitedUsage);
@@ -685,6 +741,7 @@ export async function executeGatewayStream<TResult extends StreamTextLike = Stre
             if (initialOffset < initialQueue.length) {
               const part = initialQueue[initialOffset++];
               controller.enqueue(part);
+
               return;
             }
 
@@ -695,6 +752,7 @@ export async function executeGatewayStream<TResult extends StreamTextLike = Stre
                 committedReader.releaseLock();
                 await finalize(options.abortSignal?.aborted ? 'aborted' : 'success');
                 controller.close();
+
                 return;
               }
 
@@ -715,6 +773,7 @@ export async function executeGatewayStream<TResult extends StreamTextLike = Stre
                 controller.enqueue({ type: 'error', error: safeErr });
                 committedReader.releaseLock();
                 controller.close();
+
                 return;
               }
 
@@ -757,13 +816,16 @@ export async function executeGatewayStream<TResult extends StreamTextLike = Stre
                 if (done) {
                   streamReader.releaseLock();
                   controller.close();
+
                   return;
                 }
 
                 if (value && typeof value === 'object' && (value as { type?: unknown }).type === 'error') {
                   streamReader.releaseLock();
+
                   const err = (value as { error?: unknown }).error;
                   controller.error(err instanceof Error ? err : toSafeGatewayApiError(normalizeGatewayError(err)));
+
                   return;
                 }
 
@@ -833,11 +895,9 @@ export async function executeGatewayStream<TResult extends StreamTextLike = Stre
         const hasNextTarget = attemptIndex + 1 < targets.length;
         const maxSameProviderRetries = options.sameProviderRetries ?? 1;
         const canFallbackOrRetry = shouldAttemptFallback(normalized) && !attemptEmittedModelOutput;
+
         const canRetrySameProvider =
-          canFallbackOrRetry &&
-          !hasNextTarget &&
-          targets.length === 1 &&
-          sameTargetRetries < maxSameProviderRetries;
+          canFallbackOrRetry && !hasNextTarget && targets.length === 1 && sameTargetRetries < maxSameProviderRetries;
 
         if (shouldAttemptFallback(normalized) && !canRetrySameProvider) {
           healthTracker.recordRetryableFailure(target.providerId);
@@ -964,11 +1024,9 @@ export async function executeGatewayGenerate<TResult = unknown>(
     planTier: options.planTier,
     skipRateLimit: options.skipRateLimit,
   });
+
   const targets = selectOrderedTargets(configuredTargets);
   const primaryProviderId = configuredTargets[0].providerId;
-  const timeoutMs =
-    options.timeoutMs ??
-    parsePositiveInt(readServerEnvVar('ORIX_AI_CONNECT_TIMEOUT_MS', options.serverEnv), DEFAULT_CONNECT_TIMEOUT_MS);
 
   let primaryErrorCategory: GatewayErrorCategory | undefined;
 
@@ -977,9 +1035,16 @@ export async function executeGatewayGenerate<TResult = unknown>(
       const target = targets[attemptIndex];
       const fallbackUsed = attemptIndex > 0 || target.providerId !== primaryProviderId;
       const attemptAbort = new AbortController();
+
       const attemptSignal = options.abortSignal
         ? AbortSignal.any([options.abortSignal, attemptAbort.signal])
         : attemptAbort.signal;
+
+      const timeoutMs = resolveConnectTimeoutMs(target, {
+        explicitTimeoutMs: options.timeoutMs,
+        serverEnv: options.serverEnv,
+        tier: options.tier,
+      });
 
       const timer = setTimeout(() => {
         attemptAbort.abort(new DOMException('AI provider request timed out.', 'TimeoutError'));
@@ -987,6 +1052,7 @@ export async function executeGatewayGenerate<TResult = unknown>(
 
       try {
         const model = getManagedAdapter(target.providerId).createModel(target);
+
         const result = await readWithAbort(
           options.createAttempt({ model, target, abortSignal: attemptSignal }),
           attemptSignal,
@@ -995,8 +1061,10 @@ export async function executeGatewayGenerate<TResult = unknown>(
         clearTimeout(timer);
         healthTracker.recordSuccess(target.providerId);
 
-        const usageSource = (result as { totalUsage?: unknown; usage?: unknown } | null)?.totalUsage ??
+        const usageSource =
+          (result as { totalUsage?: unknown; usage?: unknown } | null)?.totalUsage ??
           (result as { usage?: unknown } | null)?.usage;
+
         const usage = extractTokenUsageFromResult(usageSource);
 
         const metadata: GatewayUsageMetadata = {

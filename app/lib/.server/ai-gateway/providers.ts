@@ -28,8 +28,13 @@ export const GATEWAY_PROVIDER_DEFINITIONS: Record<ManagedProviderId, GatewayProv
     envKeyName: 'DEEPSEEK_API_KEY',
     envModelName: 'DEEPSEEK_MODEL',
     envBaseUrlName: 'DEEPSEEK_BASE_URL',
+
+    /*
+     * DeepSeek V4 Flash: 1M context; up to 384K output (8K non-thinking / 64K thinking default), capped at 16,384 for cost/latency.
+     * Source: https://api-docs.deepseek.com/api/create-chat-completion/
+     */
     maxContextTokens: 1_000_000,
-    maxOutputTokens: 8_192,
+    maxOutputTokens: 16_384,
   },
   qwen: {
     id: 'qwen',
@@ -39,6 +44,11 @@ export const GATEWAY_PROVIDER_DEFINITIONS: Record<ManagedProviderId, GatewayProv
     envKeyName: 'QWEN_API_KEY',
     envModelName: 'QWEN_MODEL',
     envBaseUrlName: 'QWEN_BASE_URL',
+
+    /*
+     * Alibaba Cloud Model Studio Qwen Turbo: 1M context; kept at 8,192 output pending higher official Alibaba doc limit.
+     * Source: https://www.alibabacloud.com/help/en/model-studio/newly-released-models
+     */
     maxContextTokens: 1_000_000,
     maxOutputTokens: 8_192,
   },
@@ -49,6 +59,11 @@ export const GATEWAY_PROVIDER_DEFINITIONS: Record<ManagedProviderId, GatewayProv
     defaultBaseUrl: 'https://api.anthropic.com/v1',
     envKeyName: 'ANTHROPIC_API_KEY',
     envModelName: 'ANTHROPIC_MODEL',
+
+    /*
+     * Claude 3.5 Sonnet (Oct 2024 snapshot): 200K context, 8,192 native max output (note: snapshot retired Oct 28, 2025).
+     * Source: https://platform.claude.com/docs/en/release-notes/overview
+     */
     maxContextTokens: 200_000,
     maxOutputTokens: 8_192,
   },
@@ -59,6 +74,11 @@ export const GATEWAY_PROVIDER_DEFINITIONS: Record<ManagedProviderId, GatewayProv
     defaultBaseUrl: 'https://api.moonshot.ai/v1',
     envKeyName: 'MOONSHOT_API_KEY',
     envModelName: 'MOONSHOT_MODEL',
+
+    /*
+     * Moonshot Kimi Latest (legacy 128K alias, deprecated on platform.kimi.ai); kept at 8,192 output.
+     * Source: https://platform.kimi.ai/docs/models
+     */
     maxContextTokens: 128_000,
     maxOutputTokens: 8_192,
   },
@@ -70,7 +90,12 @@ export const GATEWAY_PROVIDER_DEFINITIONS: Record<ManagedProviderId, GatewayProv
     envKeyName: 'ZAI_API_KEY',
     envModelName: 'ZAI_MODEL',
     envBaseUrlName: 'ZAI_BASE_URL',
-    maxContextTokens: 128_000,
+
+    /*
+     * Z.ai GLM-4.6: 200K context, up to 128K output, capped at 16,384 for cost/latency.
+     * Source: https://docs.z.ai/guides/llm/glm-4.6
+     */
+    maxContextTokens: 200_000,
     maxOutputTokens: 16_384,
   },
 };
@@ -173,7 +198,10 @@ export function getManagedAdapter(providerId: ManagedProviderId): ManagedProvide
 
 export function readServerEnvVar(name: string, serverEnv?: unknown): string | undefined {
   const cloudflareEnv = serverEnv as Record<string, unknown> | undefined;
-  const fromWorker = cloudflareEnv && typeof cloudflareEnv[name] === 'string' ? (cloudflareEnv[name] as string) : undefined;
+
+  const fromWorker =
+    cloudflareEnv && typeof cloudflareEnv[name] === 'string' ? (cloudflareEnv[name] as string) : undefined;
+
   const fromProcess = typeof process !== 'undefined' && process.env ? process.env[name] : undefined;
   const candidate = (fromWorker ?? fromProcess)?.trim();
 
@@ -199,9 +227,18 @@ export function isManagedAiMode(serverEnv?: unknown): boolean {
 }
 
 function parseTierFromPolicyId(policyId: GatewayRoutePolicyId): AutoPilotTier | undefined {
-  if (policyId === 'tier_1') return 1;
-  if (policyId === 'tier_2') return 2;
-  if (policyId === 'tier_3') return 3;
+  if (policyId === 'tier_1') {
+    return 1;
+  }
+
+  if (policyId === 'tier_2') {
+    return 2;
+  }
+
+  if (policyId === 'tier_3') {
+    return 3;
+  }
+
   return undefined;
 }
 
@@ -212,6 +249,7 @@ interface TierSpecEntry {
 
 function parseTierModelSpecs(serverEnv: unknown, tier: AutoPilotTier): TierSpecEntry[] | null {
   const raw = readServerEnvVar(`ORIX_TIER_${tier}_MODELS`, serverEnv);
+
   if (!raw) {
     return null;
   }
@@ -221,7 +259,10 @@ function parseTierModelSpecs(serverEnv: unknown, tier: AutoPilotTier): TierSpecE
 
   for (const token of raw.split(',')) {
     const trimmed = token.trim();
-    if (!trimmed) continue;
+
+    if (!trimmed) {
+      continue;
+    }
 
     const colonIdx = trimmed.indexOf(':');
     const providerRaw = (colonIdx === -1 ? trimmed : trimmed.slice(0, colonIdx)).trim().toLowerCase();
@@ -241,15 +282,21 @@ function parseTierModelSpecs(serverEnv: unknown, tier: AutoPilotTier): TierSpecE
   return parsed.length > 0 ? parsed : null;
 }
 
-export function resolveProviderOrder(serverEnv?: unknown, policyId: GatewayRoutePolicyId = 'mvp_default'): ManagedProviderId[] {
+export function resolveProviderOrder(
+  serverEnv?: unknown,
+  policyId: GatewayRoutePolicyId = 'mvp_default',
+): ManagedProviderId[] {
   const tier = parseTierFromPolicyId(policyId);
+
   if (tier) {
     const specEntries = parseTierModelSpecs(serverEnv, tier);
+
     if (specEntries) {
       return specEntries.map((entry) => entry.providerId);
     }
 
     const tierOrder = readServerEnvVar(`ORIX_TIER_${tier}_PROVIDER_ORDER`, serverEnv);
+
     if (tierOrder) {
       const parsed = tierOrder
         .split(',')
@@ -271,7 +318,10 @@ export function resolveProviderOrder(serverEnv?: unknown, policyId: GatewayRoute
     const parsed = overrideOrder
       .split(',')
       .map((item) => item.trim().toLowerCase())
-      .filter((item): item is ManagedProviderId => item in GATEWAY_PROVIDER_DEFINITIONS && managedAdapterRegistry.has(item as ManagedProviderId));
+      .filter(
+        (item): item is ManagedProviderId =>
+          item in GATEWAY_PROVIDER_DEFINITIONS && managedAdapterRegistry.has(item as ManagedProviderId),
+      );
 
     if (parsed.length > 0) {
       return Array.from(new Set(parsed));
@@ -289,15 +339,18 @@ export function resolveProviderOrder(serverEnv?: unknown, policyId: GatewayRoute
 export function resolveDeepSeekThinkingType(serverEnv?: unknown, tier?: AutoPilotTier): DeepSeekThinkingMode {
   if (tier === 3) {
     const tier3Thinking = readServerEnvVar('ORIX_TIER_3_DEEPSEEK_THINKING', serverEnv)?.toLowerCase();
+
     if (tier3Thinking === 'enabled') {
       return 'enabled';
     }
+
     if (tier3Thinking === 'disabled') {
       return 'disabled';
     }
   }
 
   const configured = readServerEnvVar('ORIX_DEEPSEEK_THINKING', serverEnv)?.toLowerCase();
+
   return configured === 'enabled' ? 'enabled' : 'disabled';
 }
 
@@ -352,6 +405,7 @@ export function resolveGatewayTargets(
 ): ResolvedGatewayTarget[] {
   const tier = parseTierFromPolicyId(policyId);
   const specEntries = tier ? parseTierModelSpecs(serverEnv, tier) : null;
+
   const specMap = new Map<ManagedProviderId, string | undefined>(
     (specEntries ?? []).map((entry) => [entry.providerId, entry.modelOverride]),
   );
@@ -374,7 +428,9 @@ export function resolveGatewayTargets(
     const tierModelVar = tier
       ? readServerEnvVar(`ORIX_TIER_${tier}_${providerId.toUpperCase()}_MODEL`, serverEnv)
       : undefined;
+
     const configuredModel = tierModelVar ?? specMap.get(providerId) ?? readServerEnvVar(def.envModelName, serverEnv);
+
     let modelId = configuredModel ?? def.defaultModel;
 
     if (providerId === 'deepseek' && configuredModel && RETIRED_DEEPSEEK_MODELS.has(configuredModel.toLowerCase())) {

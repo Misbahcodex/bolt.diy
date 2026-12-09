@@ -35,11 +35,25 @@ export const PROVIDER_COMPLETION_LIMITS: Record<string, number> = {
  * These models use internal reasoning tokens and have different API parameter requirements
  */
 export function isReasoningModel(modelName: string): boolean {
-  return /^(o1|o3|gpt-5)/i.test(modelName);
+  const modelSlug = modelName.trim().split('/').pop() ?? '';
+
+  if (!modelSlug) {
+    return false;
+  }
+
+  return (
+    /^(?:o1|o3|o4|gpt-5)(?:$|[-.])/i.test(modelSlug) ||
+    /^deepseek-(?:reasoner|r1)(?:$|[-.])/i.test(modelSlug) ||
+    /^qwq(?:$|[-.])/i.test(modelSlug) ||
+    /^kimi-thinking(?:$|[-.])/i.test(modelSlug) ||
+    /^sonar-reasoning(?:$|[-.])/i.test(modelSlug) ||
+    /^zai-glm-4\.7(?:$|[-.])/i.test(modelSlug) ||
+    /-thinking(?:-|$)/i.test(modelSlug)
+  );
 }
 
-// limits the number of model responses that can be returned in a single request
-export const MAX_RESPONSE_SEGMENTS = 2;
+// Cap at 3 segments (up to 3 * 16,384 = 49,152 tokens) to recover long files without multi-minute hangs or token runaways.
+export const MAX_RESPONSE_SEGMENTS = 3;
 
 export interface File {
   type: 'file';

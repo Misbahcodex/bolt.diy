@@ -1,14 +1,44 @@
 import { atom } from 'nanostores';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const { spawn, writeToBoltTerminal, toggleTerminal, readFile, saveFileContent, createFile } = vi.hoisted(() => ({
-  spawn: vi.fn(),
-  writeToBoltTerminal: vi.fn(),
-  toggleTerminal: vi.fn(),
-  readFile: vi.fn(),
-  saveFileContent: vi.fn(),
-  createFile: vi.fn(),
-}));
+const { spawn, writeToBoltTerminal, toggleTerminal, readFile, saveFileContent, createFile } = vi.hoisted(() => {
+  const disk = new Map<string, string>();
+
+  const readFileMock = vi.fn(async (relativePath: string) => {
+    const abs = relativePath.startsWith('/home/project')
+      ? relativePath
+      : `/home/project/${relativePath.replace(/^\/+/, '')}`;
+
+    const value = disk.get(abs);
+
+    if (value === undefined) {
+      throw { code: 'ENOENT' };
+    }
+
+    return new TextEncoder().encode(value);
+  });
+  const saveFileContentMock = vi.fn(async (filePath: string, content: string) => {
+    disk.set(filePath, content);
+    readFileMock.mockResolvedValue(new TextEncoder().encode(content));
+
+    return true;
+  });
+  const createFileMock = vi.fn(async (filePath: string, content: string) => {
+    disk.set(filePath, content);
+    readFileMock.mockResolvedValue(new TextEncoder().encode(content));
+
+    return true;
+  });
+
+  return {
+    spawn: vi.fn(),
+    writeToBoltTerminal: vi.fn(),
+    toggleTerminal: vi.fn(),
+    readFile: readFileMock,
+    saveFileContent: saveFileContentMock,
+    createFile: createFileMock,
+  };
+});
 
 vi.mock('~/lib/webcontainer', () => ({
   webcontainer: Promise.resolve({ spawn, workdir: '/home/project', fs: { readFile } }),
@@ -435,6 +465,24 @@ describe('targeted project file edits', () => {
   const prepare = async () => {
     workbenchStore.files.set({ '/home/project/src/App.tsx': { type: 'file', content: original, isBinary: false } });
     readFile.mockResolvedValue(new TextEncoder().encode(original));
+    saveFileContent.mockImplementation(async (filePath: string, content: string) => {
+      workbenchStore.files.set({
+        ...workbenchStore.files.get(),
+        [filePath]: { type: 'file', content, isBinary: false },
+      });
+      readFile.mockResolvedValue(new TextEncoder().encode(content));
+
+      return true;
+    });
+    createFile.mockImplementation(async (filePath: string, content: string) => {
+      workbenchStore.files.set({
+        ...workbenchStore.files.get(),
+        [filePath]: { type: 'file', content, isBinary: false },
+      });
+      readFile.mockResolvedValue(new TextEncoder().encode(content));
+
+      return true;
+    });
     saveFileContent.mockClear();
     createFile.mockClear();
     bridge = await createProjectMcpBridge();
@@ -693,43 +741,106 @@ describe('targeted project file edits', () => {
     expect(saveFileContent).not.toHaveBeenCalled();
   });
 
-  it('rejects invalid patches and flattened source replacements before saving', async () => {
+  it('saves JS/TS source with syntax errors as a warning and still rejects invalid package.json', async () => {
     await prepare();
 
-    const patch = await bridge!.callTool('project_patch_file', {
+    const badPatch = await bridge!.callTool('project_patch_file', {
       path: 'src/App.tsx',
       expectedContent: original,
       oldText: 'button: blue',
       newText: 'button: <',
     });
-    const replacement = await bridge!.callTool('project_write_file', {
-      path: 'src/App.tsx',
-      replacementReason: 'Replace the starter with the requested page.',
-      content:
-        "import { ArrowRight } from 'lucide-react' function App() { return <main>Hello</main>; } export default App;",
+    expect(badPatch.isError).not.toBe(true);
+    expect(badPatch.structuredContent).toMatchObject({
+      patched: true,
+      changed: true,
+      validationWarning: expect.stringContaining('Syntax warning'),
     });
 
-    for (const result of [patch, replacement]) {
-      expect(result.isError).toBe(true);
-      expect(result.content).toEqual([{ type: 'text', text: expect.stringContaining('File was not saved') }]);
-    }
-    expect(saveFileContent).not.toHaveBeenCalled();
-    expect(workbenchStore.files.get()['/home/project/src/App.tsx']).toMatchObject({ content: original });
+    const badPkg = await bridge!.callTool('project_write_file', {
+      path: 'package.json',
+      content: '{"name": "broken",}',
+    });
+    expect(badPkg.isError).toBe(true);
+    expect(badPkg.content).toEqual([{ type: 'text', text: expect.stringContaining('File was not saved') }]);
+    expect(createFile).not.toHaveBeenCalled();
   });
 
-  it('rejects malformed new source files before creating them', async () => {
+  it('saves malformed new JS/TS files with a validation warning while accepting tsconfig.json with comments', async () => {
     await prepare();
     readFile.mockRejectedValueOnce({ code: 'ENOENT' });
 
-    const result = await bridge!.callTool('project_write_file', {
+    const brokenTsx = await bridge!.callTool('project_write_file', {
       path: 'src/Broken.tsx',
       content: 'export const Broken = () => <main>',
       overwrite: false,
     });
-    expect(result.isError).toBe(true);
-    expect(result.structuredContent).toMatchObject({ retryCreatePath: 'src/Broken.tsx' });
-    expect(createFile).not.toHaveBeenCalled();
-    expect(saveFileContent).not.toHaveBeenCalled();
+    expect(brokenTsx.isError).not.toBe(true);
+    expect(brokenTsx.structuredContent).toMatchObject({
+      created: true,
+      written: true,
+      validationWarning: expect.stringContaining('Syntax warning'),
+    });
+    expect(createFile).toHaveBeenCalledWith('/home/project/src/Broken.tsx', 'export const Broken = () => <main>');
+
+    readFile.mockRejectedValueOnce({ code: 'ENOENT' });
+
+    const tsconfigContent = '{\n  // JSONC tsconfig\n  "compilerOptions": { "strict": true, }\n}\n';
+
+    const tsconfigResult = await bridge!.callTool('project_write_file', {
+      path: 'tsconfig.json',
+      content: tsconfigContent,
+    });
+    expect(tsconfigResult.isError).not.toBe(true);
+    expect(tsconfigResult.structuredContent).not.toHaveProperty('validationWarning');
+    expect(createFile).toHaveBeenCalledWith('/home/project/tsconfig.json', tsconfigContent);
+  });
+
+  it('confirms writes by reading back from WebContainer FS and errors on mismatch', async () => {
+    await prepare();
+
+    const content = 'export const Verified = true;\n';
+    readFile.mockRejectedValueOnce({ code: 'ENOENT' });
+    readFile.mockResolvedValueOnce(new TextEncoder().encode('CORRUPTED_ON_DISK'));
+
+    const mismatch = await bridge!.callTool('project_write_file', {
+      path: 'src/Verified.ts',
+      content,
+    });
+    expect(mismatch.isError).toBe(true);
+    expect(mismatch.content).toEqual([{ type: 'text', text: expect.stringMatching(/mismatch|verification/i) }]);
+  });
+
+  it('treats files created by shell inside the watcher buffer as existing and ends with FilesStore tracking them', async () => {
+    await prepare();
+
+    // Simulate shell writing disk file before FilesStore watcher flushes it into workbenchStore.files
+    const shellContent = 'export const fromShell = 1;\n';
+    const nextContent = 'export const fromShell = 2;\n';
+    readFile.mockResolvedValueOnce(new TextEncoder().encode(shellContent));
+
+    const blockedNoOverwrite = await bridge!.callTool('project_write_file', {
+      path: 'src/generated.ts',
+      content: nextContent,
+      overwrite: false,
+    });
+    expect(blockedNoOverwrite.isError).toBe(true);
+    expect(blockedNoOverwrite.content).toEqual([
+      { type: 'text', text: expect.stringContaining('File already exists') },
+    ]);
+
+    readFile.mockResolvedValueOnce(new TextEncoder().encode(shellContent));
+
+    const result = await bridge!.callTool('project_write_file', {
+      path: 'src/generated.ts',
+      content: nextContent,
+    });
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toMatchObject({ written: true, created: false, changed: true });
+    expect(workbenchStore.files.get()['/home/project/src/generated.ts']).toMatchObject({
+      type: 'file',
+      content: nextContent,
+    });
   });
 
   it('directs patches for a missing file back to a full write', async () => {

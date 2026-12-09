@@ -13,6 +13,156 @@ function parseInput(value: string): unknown {
   }
 }
 
+function stripJsonCodeFence(raw: string): string {
+  const trimmed = raw.trim();
+  const fenceMatch = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+
+  if (fenceMatch) {
+    return fenceMatch[1].trim();
+  }
+
+  // Strip a dangling leading fence only if the opening object follows it cleanly.
+  if (trimmed.startsWith('```')) {
+    return trimmed.replace(/^```(?:json)?\s*/i, '').trim();
+  }
+
+  return trimmed;
+}
+
+interface JsonScanState {
+  balancedPrefix: string | null;
+  inString: boolean;
+  openBraces: number;
+  openBrackets: number;
+  endedAbruptly: boolean;
+}
+
+function scanJsonObjectState(raw: string): JsonScanState {
+  const start = raw.indexOf('{');
+
+  if (start === -1) {
+    return {
+      balancedPrefix: null,
+      inString: false,
+      openBraces: 0,
+      openBrackets: 0,
+      endedAbruptly: false,
+    };
+  }
+
+  const stack: Array<'{' | '['> = [];
+
+  let inString = false;
+  let escaped = false;
+
+  for (let i = start; i < raw.length; i++) {
+    const ch = raw[i];
+
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{' || ch === '[') {
+      stack.push(ch);
+    } else if (ch === '}' || ch === ']') {
+      const expected = ch === '}' ? '{' : '[';
+
+      if (stack.length > 0 && stack[stack.length - 1] === expected) {
+        stack.pop();
+
+        if (stack.length === 0) {
+          return {
+            balancedPrefix: raw.slice(start, i + 1),
+            inString: false,
+            openBraces: 0,
+            openBrackets: 0,
+            endedAbruptly: false,
+          };
+        }
+      }
+    }
+  }
+
+  const openBraces = stack.filter((s) => s === '{').length;
+  const openBrackets = stack.filter((s) => s === '[').length;
+  const tail = raw.trimEnd();
+
+  const endedAbruptly = inString || (stack.length > 0 && /[:[,\\]$/.test(tail));
+
+  return {
+    balancedPrefix: null,
+    inString,
+    openBraces,
+    openBrackets,
+    endedAbruptly,
+  };
+}
+
+/** Detect whether malformed tool input was cut off mid-generation rather than having trailing syntax noise. */
+export function isLikelyTruncatedToolInput(rawInput: string, options: { finishReason?: string } = {}): boolean {
+  if (options.finishReason === 'length') {
+    return true;
+  }
+
+  const stripped = stripJsonCodeFence(rawInput);
+  const scan = scanJsonObjectState(stripped);
+
+  if (scan.balancedPrefix !== null) {
+    return false;
+  }
+
+  return scan.inString || scan.endedAbruptly;
+}
+
+function buildTruncatedSplitError(toolName: string): Error {
+  return new Error(
+    `Tool call input for ${toolName} was truncated before finishing. Nothing was written. Split the file into smaller writes (under ~200 lines each) and retry.`,
+  );
+}
+
+function trySafeObjectRepair(
+  rawInput: string,
+  schema: typeof writeInputSchema | typeof replaceLinesInputSchema,
+): Record<string, unknown> | null {
+  const stripped = stripJsonCodeFence(rawInput);
+  const scan = scanJsonObjectState(stripped);
+
+  // Never close an unterminated string or fabricate missing values on truncated output.
+  if (scan.inString || scan.endedAbruptly || scan.openBrackets > 0) {
+    return null;
+  }
+
+  const candidate =
+    scan.balancedPrefix ??
+    (scan.openBraces > 0 && stripped.trimStart().startsWith('{')
+      ? `${stripped.trimEnd()}${'}'.repeat(scan.openBraces)}`
+      : null);
+
+  if (!candidate) {
+    return null;
+  }
+
+  const parsed = parseInput(candidate);
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return null;
+  }
+
+  const validated = schema.safeParse(parsed);
+
+  return validated.success ? (validated.data as Record<string, unknown>) : null;
+}
+
 function normalizeLineRange(range: unknown): unknown {
   if (typeof range === 'string') {
     const json = parseInput(range);
@@ -20,10 +170,20 @@ function normalizeLineRange(range: unknown): unknown {
     if (json !== undefined) {
       range = json;
     } else {
-      const pair = /^\s*\{\s*(start|end)\s*:\s*(\d+)\s*,\s*(start|end)\s*:\s*(\d+)\s*\}\s*$/.exec(range);
+      const pair =
+        /^\s*\{\s*(start|end)\s*:\s*(\d+)\s*,\s*(start|end)\s*:\s*(\d+)\s*\}\s*\}\s*$|^\s*\{\s*(start|end)\s*:\s*(\d+)\s*,\s*(start|end)\s*:\s*(\d+)\s*\}\s*$/.exec(
+          range,
+        );
 
-      if (pair && pair[1] !== pair[3]) {
-        return { [pair[1]]: Number(pair[2]), [pair[3]]: Number(pair[4]) };
+      if (pair) {
+        const k1 = pair[1] ?? pair[5];
+        const v1 = pair[2] ?? pair[6];
+        const k2 = pair[3] ?? pair[7];
+        const v2 = pair[4] ?? pair[8];
+
+        if (k1 && k2 && k1 !== k2) {
+          return { [k1]: Number(v1), [k2]: Number(v2) };
+        }
       }
     }
   }
@@ -31,9 +191,24 @@ function normalizeLineRange(range: unknown): unknown {
   return Array.isArray(range) && range.length === 2 ? { start: range[0], end: range[1] } : range;
 }
 
-/** Correct known formatting mistakes without changing the selected file, edit, or revision. */
+/** Correct safe structural JSON/schema mistakes for file edit tools; refuse truncated inputs explicitly. */
 export const repairProjectPatchCall: ToolCallRepairFunction<ToolSet> = async ({ toolCall, error }) => {
-  if (toolCall.toolName !== 'project_patch_file' || !InvalidToolInputError.isInstance(error)) {
+  if (!InvalidToolInputError.isInstance(error)) {
+    return null;
+  }
+
+  if (toolCall.toolName === 'project_write_file' || toolCall.toolName === 'project_replace_lines') {
+    if (isLikelyTruncatedToolInput(toolCall.input)) {
+      throw buildTruncatedSplitError(toolCall.toolName);
+    }
+
+    const schema = toolCall.toolName === 'project_write_file' ? writeInputSchema : replaceLinesInputSchema;
+    const repaired = trySafeObjectRepair(toolCall.input, schema);
+
+    return repaired ? { ...toolCall, input: JSON.stringify(repaired) } : null;
+  }
+
+  if (toolCall.toolName !== 'project_patch_file') {
     return null;
   }
 
