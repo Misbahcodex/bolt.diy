@@ -34,13 +34,12 @@ import {
   type ChatTurnRecord,
 } from '~/lib/.server/billing';
 import { getTurnLimits } from '~/lib/.server/billing/turns';
-import { createAgentLoopTools } from '~/lib/.server/llm/agent-loop';
+import { buildAgentChatRequestConfig } from '~/lib/.server/llm/agent-loop';
 import { createAgentStreamRecovery } from '~/lib/.server/llm/agent-stream';
 import { isReasoningModel, MAX_RESPONSE_SEGMENTS, MAX_TOKENS, type FileMap } from '~/lib/.server/llm/constants';
 import { getRecentChatStart, shouldOptimizeRequestContext } from '~/lib/.server/llm/context-optimization';
 import { createSummary } from '~/lib/.server/llm/create-summary';
 import { repairProjectPatchCall } from '~/lib/.server/llm/project-tool-input';
-import { getWebResearchInstructions } from '~/lib/.server/llm/prompt-web-tools';
 import { getFilePaths, selectContext } from '~/lib/.server/llm/select-context';
 import { streamText, type StreamingOptions } from '~/lib/.server/llm/stream-text';
 import { extractPropertiesFromMessage } from '~/lib/.server/llm/utils';
@@ -59,7 +58,7 @@ import { CONTINUE_PROMPT } from '~/lib/common/prompts/prompts';
 import { getStarterBuildProgress } from '~/lib/common/starterBuild';
 import { createMessage, getMessageText } from '~/lib/persistence/messageMigration';
 import { getPluginToolDescriptions, getPluginTools } from '~/lib/plugins/adapters';
-import { getProjectToolNames, projectToolDefinitions } from '~/lib/runtime/projectMcp.shared';
+import { projectToolDefinitions } from '~/lib/runtime/projectMcp.shared';
 import { MCPService } from '~/lib/services/mcpService';
 import type { ContextAnnotation, ProgressAnnotation, ToolCallAnnotation } from '~/types/context';
 import type { IProviderSetting } from '~/types/model';
@@ -632,13 +631,6 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
           (toolName) => mcpService.getToolServerName(toolName) === 'browser-use-cloud',
         );
 
-        const projectTools =
-          chatMode === 'build'
-            ? Object.fromEntries(
-                getProjectToolNames(webSearchEnabled).map((name) => [name, projectToolDefinitions[name]]),
-              )
-            : {};
-
         const proseStepsInTurn = agentLoopEnabled
           ? countProseStepsInCurrentTurn(processedMessages, agentLoopEnabled)
           : 0;
@@ -661,46 +653,32 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
           ? resolveDeepSeekThinkingType(cloudflareEnv, autoPilotDecision?.tier) === 'enabled'
           : isReasoningModel(latestByokModel);
 
-        const agentLoop = createAgentLoopTools(
-          processedMessages,
+        const {
+          projectTools,
+          agentTools,
+          agentLoop,
+          tools,
+          prepareStep,
+          system: webResearchInstructions,
+          hasTools,
+        } = buildAgentChatRequestConfig({
+          messages: processedMessages,
+          chatMode,
           agentLoopEnabled,
-          starterBuild.status !== 'inactive',
-          [...Object.keys(mcpTools), ...Object.keys(projectTools), ...Object.keys(pluginTools)],
-          {
-            files,
-            maxSteps: stepBudgets.effectiveMaxAgentSteps,
-            forceStop,
-            tailPrompt: activeNudgePrompt || undefined,
-            thinkingEnabled,
-          },
-        );
-
-        const agentTools = agentProgress.status !== 'inactive' ? agentLoop.tools : {};
-
-        const pluginAndProjectToolNames = [
-          ...Object.keys(projectTools),
-          ...Object.keys(pluginTools),
-          ...Object.keys(agentTools),
-        ];
-
-        const collisions = pluginAndProjectToolNames.filter(
-          (name, index) => name in mcpTools || pluginAndProjectToolNames.indexOf(name) !== index,
-        );
-
-        if (collisions.length > 0) {
-          throw new Error(`Built-in MCP tool name conflict: ${collisions.join(', ')}`);
-        }
-
-        const rawTools = { ...mcpTools, ...projectTools, ...pluginTools, ...agentTools };
-
-        const tools = Object.fromEntries(
-          Object.keys(rawTools)
-            .sort((a, b) => a.localeCompare(b))
-            .map((name) => [name, rawTools[name as keyof typeof rawTools]]),
-        );
+          starterBuildActive: starterBuild.status !== 'inactive',
+          agentLoopActive: agentProgress.status !== 'inactive',
+          webSearchEnabled,
+          files,
+          maxSteps: stepBudgets.effectiveMaxAgentSteps,
+          forceStop,
+          tailPrompt: activeNudgePrompt || undefined,
+          thinkingEnabled,
+          mcpTools,
+          pluginTools,
+          browserUseToolNames,
+        });
 
         const pluginToolDescriptions = getPluginToolDescriptions(enabledPlugins);
-        const hasTools = Object.keys(tools).length > 0;
         const recoveringAgent = agentProgress.status === 'pending' && !nudgeExceeded;
 
         const notifyRetry = (reason: 'tool-call' | 'provider') => {
@@ -724,16 +702,9 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
         const mapStreamError = (error: unknown) =>
           toSafeStreamErrorMessage(recoveringAgent ? recovery.getError(error) : error);
 
-        const prepareStep = agentProgress.status !== 'inactive' ? agentLoop.prepareStep : undefined;
-
         const options: Omit<StreamingOptions, 'messages'> = {
           supabaseConnection: supabase,
-          system: getWebResearchInstructions({
-            browserUseToolNames,
-            webToolNames: Object.keys(projectTools).filter(
-              (toolName) => toolName === 'web_search' || toolName === 'web_fetch',
-            ),
-          }),
+          system: webResearchInstructions,
 
           ...(hasTools ? { tools, ...(prepareStep ? { prepareStep } : {}) } : {}),
           ...(chatMode === 'build' ? { repairToolCall: repairProjectPatchCall } : {}),

@@ -1,5 +1,6 @@
 import { tool, type ModelMessage } from 'ai';
 import { z } from 'zod';
+import { getWebResearchInstructions } from './prompt-web-tools';
 import {
   extractProjectInfo,
   getAgentCompletionProblems,
@@ -8,6 +9,7 @@ import {
   type ProjectInfo,
 } from '~/lib/common/agentLoop';
 import type { AnyMessage } from '~/lib/persistence/messageMigration';
+import { getProjectToolNames, projectToolDefinitions } from '~/lib/runtime/projectMcp.shared';
 
 const planSchema = z
   .object({
@@ -259,5 +261,99 @@ export function createAgentLoopTools<TaskToolName extends string = never>(
         toolChoice: 'required' as const,
       };
     },
+  };
+}
+
+export interface BuildAgentChatRequestConfigOptions {
+  messages: AnyMessage[];
+  chatMode?: 'build' | 'discuss';
+  agentLoopEnabled: boolean;
+  starterBuildActive: boolean;
+  agentLoopActive: boolean;
+  webSearchEnabled?: boolean;
+  files?: Record<string, { type?: string; content?: string } | undefined>;
+  projectInfo?: ProjectInfo;
+  maxSteps?: number;
+  forceStop?: boolean;
+  tailPrompt?: string;
+  thinkingEnabled?: boolean;
+  allowReplan?: boolean;
+  mcpTools?: Record<string, unknown>;
+  pluginTools?: Record<string, unknown>;
+  browserUseToolNames?: string[];
+}
+
+/**
+ * Shared production builder for sorted tools, prepareStep hook, and system web-research
+ * instructions used by both `/api/chat` and the cache simulation runner.
+ */
+export function buildAgentChatRequestConfig(opts: BuildAgentChatRequestConfigOptions) {
+  const mcpTools = opts.mcpTools ?? {};
+  const pluginTools = opts.pluginTools ?? {};
+  const resolvedChatMode = opts.chatMode ?? 'build';
+
+  const projectTools =
+    resolvedChatMode === 'build'
+      ? Object.fromEntries(
+          getProjectToolNames(opts.webSearchEnabled ?? true).map((name) => [name, projectToolDefinitions[name]]),
+        )
+      : {};
+
+  const agentLoop = createAgentLoopTools(
+    opts.messages,
+    opts.agentLoopEnabled,
+    opts.starterBuildActive,
+    [...Object.keys(mcpTools), ...Object.keys(projectTools), ...Object.keys(pluginTools)],
+    {
+      allowReplan: opts.allowReplan,
+      files: opts.files,
+      projectInfo: opts.projectInfo,
+      maxSteps: opts.maxSteps,
+      forceStop: opts.forceStop,
+      tailPrompt: opts.tailPrompt,
+      thinkingEnabled: opts.thinkingEnabled,
+    },
+  );
+
+  const agentTools = opts.agentLoopActive ? agentLoop.tools : {};
+
+  const pluginAndProjectToolNames = [
+    ...Object.keys(projectTools),
+    ...Object.keys(pluginTools),
+    ...Object.keys(agentTools),
+  ];
+
+  const collisions = pluginAndProjectToolNames.filter(
+    (name, index) => name in mcpTools || pluginAndProjectToolNames.indexOf(name) !== index,
+  );
+
+  if (collisions.length > 0) {
+    throw new Error(`Built-in MCP tool name conflict: ${collisions.join(', ')}`);
+  }
+
+  const rawTools = { ...mcpTools, ...projectTools, ...pluginTools, ...agentTools };
+
+  const tools = Object.fromEntries(
+    Object.keys(rawTools)
+      .sort((a, b) => a.localeCompare(b))
+      .map((name) => [name, rawTools[name as keyof typeof rawTools]]),
+  );
+
+  const system = getWebResearchInstructions({
+    browserUseToolNames: opts.browserUseToolNames ?? [],
+    webToolNames: Object.keys(projectTools).filter((toolName) => toolName === 'web_search' || toolName === 'web_fetch'),
+  });
+
+  const hasTools = Object.keys(tools).length > 0;
+  const prepareStep = opts.agentLoopActive ? agentLoop.prepareStep : undefined;
+
+  return {
+    projectTools,
+    agentTools,
+    agentLoop,
+    tools,
+    prepareStep,
+    system,
+    hasTools,
   };
 }
