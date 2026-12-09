@@ -8,6 +8,7 @@ import {
   getToolState,
   type AnyMessage,
 } from '~/lib/persistence/messageMigration';
+import { isProcessRunningStatus } from '~/lib/runtime/projectMcp.shared';
 import { WORK_DIR } from '~/utils/constants';
 
 export const MAX_AGENT_STEPS = 40;
@@ -678,7 +679,7 @@ export function getAgentLoopProgress(
       const command = rawCommand ?? (processId ? commandsByProcessId.get(processId) : undefined);
 
       if (commandResult && purpose === 'install' && processId) {
-        if (output.status === 'running') {
+        if (isProcessRunningStatus(output.status)) {
           installingProcessId = processId;
         } else if (processId === installingProcessId && output.status === 'exited') {
           installingProcessId = undefined;
@@ -800,7 +801,7 @@ export function getAgentLoopProgress(
         id &&
         name.startsWith('project_') &&
         output.status !== 'waiting-for-install' &&
-        (output.status !== 'running' || output.previewReady === true)
+        (!isProcessRunningStatus(output.status) || output.previewReady === true)
       ) {
         evidence.push(id);
       }

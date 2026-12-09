@@ -3,9 +3,14 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { numberProjectLines, replaceProjectLines, replaceProjectText } from './projectFilePatch';
 import { getFileRevision, validateProjectSource } from './projectFileValidation';
-import { MAX_LIST_RESULTS, PROJECT_TOOL_NAMES, projectToolDefinitions } from './projectMcp.shared';
-export { PROJECT_TOOL_NAMES, projectToolDefinitions } from './projectMcp.shared';
+import {
+  isProcessRunningStatus,
+  MAX_LIST_RESULTS,
+  PROJECT_TOOL_NAMES,
+  projectToolDefinitions,
+} from './projectMcp.shared';
 import { searchWithRipgrep } from './ripgrepClient';
+import { classifyCheckCommand } from '~/lib/common/agentLoop';
 import { chatId } from '~/lib/persistence/useChatHistory';
 import { workbenchStore } from '~/lib/stores/workbench';
 import { webcontainer } from '~/lib/webcontainer';
@@ -15,9 +20,26 @@ import { findRootPackageJson } from '~/utils/projectBootstrap';
 import type { ProjectCommands } from '~/utils/projectCommands';
 import { isStaticServerCommand } from '~/utils/staticServer';
 
+export { isProcessRunningStatus, PROJECT_TOOL_NAMES, projectToolDefinitions } from './projectMcp.shared';
+
 const MAX_TEXT_BYTES = 256_000;
-const MAX_OUTPUT_CHARS = 32_000;
+const MAX_BUFFER_OUTPUT_CHARS = 512_000;
 const INSTALL_DEPENDENCY_WAIT_MS = 4_000;
+
+export const COMMAND_WAIT_INSTALL_BUILD_TEST_MS = 30_000;
+export const COMMAND_WAIT_DEV_MS = 15_000;
+export const COMMAND_WAIT_OTHER_MS = 5_000;
+export const COMMAND_IDLE_TIMEOUT_MS = 3_000;
+export const PROCESS_OUTPUT_POLL_WAIT_MS = 10_000;
+export const PROCESS_OUTPUT_RETURN_MAX_CHARS = 4_000;
+
+const ESC_CHAR = String.fromCharCode(27);
+const BEL_CHAR = String.fromCharCode(7);
+
+const ANSI_ESCAPE_RE = new RegExp(
+  `${ESC_CHAR}\\][^${BEL_CHAR}]*(?:${BEL_CHAR}|${ESC_CHAR}\\\\)|${ESC_CHAR}\\[[0-9;?]*[ -/]*[@-~]|${ESC_CHAR}[@-Z\\\\-_]`,
+  'g',
+);
 
 interface ProcessRecord {
   command: string;
@@ -28,6 +50,8 @@ interface ProcessRecord {
   done: Promise<void>;
   truncated: boolean;
   outputDone: boolean;
+  activityListeners: Set<() => void>;
+  waitCleanupCallbacks: Set<() => void>;
 }
 
 export interface ProjectProcessSnapshot {
@@ -185,22 +209,87 @@ function failure(error: unknown, details?: Record<string, unknown>) {
   };
 }
 
-function processResult(processId: string, record: ProcessRecord, reused = false) {
+function isInstallBuildOrTestProcess(record: Pick<ProcessRecord, 'command' | 'purpose'>): boolean {
+  if (record.purpose === 'install' || record.purpose === 'test' || isInstallProcess(record)) {
+    return true;
+  }
+
+  return classifyCheckCommand(record.command).length > 0;
+}
+
+type WaitOutcome =
+  | { kind: 'exited' }
+  | { kind: 'port-ready'; port: number; url: string }
+  | { kind: 'idle' }
+  | { kind: 'timed-out' }
+  | { kind: 'running' };
+
+export function stripAnsiCodes(value: string): string {
+  return value.replace(ANSI_ESCAPE_RE, '');
+}
+
+export function formatCommandOutput(
+  rawOutput: string,
+  maxChars = PROCESS_OUTPUT_RETURN_MAX_CHARS,
+): { output: string; truncated: boolean; omittedChars: number } {
+  const cleaned = stripAnsiCodes(rawOutput);
+
+  if (cleaned.length <= maxChars) {
+    return { output: cleaned, truncated: false, omittedChars: 0 };
+  }
+
+  let omitted = cleaned.length - maxChars;
+  let prefix = `[output truncated, ${omitted} characters omitted]\n`;
+  let keep = Math.max(0, maxChars - prefix.length);
+
+  const actualOmitted = cleaned.length - keep;
+
+  if (actualOmitted !== omitted) {
+    omitted = actualOmitted;
+    prefix = `[output truncated, ${omitted} characters omitted]\n`;
+    keep = Math.max(0, maxChars - prefix.length);
+  }
+
+  return {
+    output: keep > 0 ? `${prefix}${cleaned.slice(cleaned.length - keep)}` : prefix.slice(0, maxChars),
+    truncated: true,
+    omittedChars: omitted,
+  };
+}
+
+function processResult(processId: string, record: ProcessRecord, outcome: WaitOutcome, reused = false) {
+  const readyPreview = workbenchStore.previews.get().find((preview) => preview.ready);
+  const formatted = formatCommandOutput(record.output);
   const failed = record.exitCode !== undefined && record.exitCode !== 0;
 
   const missingCommand =
-    record.exitCode === 127 ? /command not found:\s*([\w./@-]+)/i.exec(record.output)?.[1] : undefined;
+    record.exitCode === 127 ? /command not found:\s*([\w./@-]+)/i.exec(formatted.output)?.[1] : undefined;
+
+  let status: 'exited' | 'port-ready' | 'idle' | 'timed-out' | 'running';
+
+  if (record.exitCode !== undefined) {
+    status = 'exited';
+  } else if (outcome.kind === 'port-ready') {
+    status = 'port-ready';
+  } else if (outcome.kind === 'idle') {
+    status = 'idle';
+  } else if (outcome.kind === 'timed-out') {
+    status = 'timed-out';
+  } else {
+    status = 'running';
+  }
 
   const data = {
     processId,
     command: record.command,
     purpose: record.purpose,
-    output: record.output,
-    status: record.exitCode === undefined ? 'running' : 'exited',
+    output: formatted.output,
+    status,
     exitCode: record.exitCode,
     outputStream: 'combined',
-    truncated: record.truncated,
-    previewReady: workbenchStore.previews.get().some((preview) => preview.ready),
+    truncated: formatted.truncated || record.truncated,
+    previewReady: outcome.kind === 'port-ready' || Boolean(readyPreview),
+    ...(outcome.kind === 'port-ready' ? { port: outcome.port, url: outcome.url } : {}),
     ...(reused ? { reused: true } : {}),
     ...(failed
       ? {
@@ -215,24 +304,124 @@ function processResult(processId: string, record: ProcessRecord, reused = false)
   return { ...success(data), ...(failed ? { isError: true } : {}) };
 }
 
-async function waitForProcess(record: ProcessRecord, timeoutMs: number) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+async function waitForProcessWindow(
+  record: ProcessRecord,
+  options: {
+    capMs: number;
+    watchPort?: boolean;
+    idleTimeoutMs?: number;
+    baselineOutputLength?: number;
+    signal?: AbortSignal;
+  },
+): Promise<WaitOutcome> {
+  assertNotAborted(options.signal);
 
-  try {
-    await Promise.race([
-      record.process.exit
-        .then((exitCode) => {
-          record.exitCode = exitCode;
-          return record.done;
-        })
-        .catch(() => record.done),
-      new Promise((resolve) => {
-        timer = setTimeout(resolve, timeoutMs);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
+  if (record.exitCode !== undefined) {
+    await record.done.catch(() => undefined);
+    return { kind: 'exited' };
   }
+
+  if (options.watchPort) {
+    const existingPreview = workbenchStore.previews.get().find((preview) => preview.ready);
+
+    if (existingPreview) {
+      return { kind: 'port-ready', port: existingPreview.port, url: existingPreview.baseUrl };
+    }
+  }
+
+  const baselineLen = options.baselineOutputLength ?? 0;
+
+  return new Promise<WaitOutcome>((resolve, reject) => {
+    let settled = false;
+    let capTimer: ReturnType<typeof setTimeout> | undefined;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let previewUnsubscribe: (() => void) | undefined;
+
+    const cleanup = () => {
+      clearTimeout(capTimer);
+      clearTimeout(idleTimer);
+      capTimer = undefined;
+      idleTimer = undefined;
+      previewUnsubscribe?.();
+      previewUnsubscribe = undefined;
+      options.signal?.removeEventListener('abort', onAbort);
+      record.activityListeners.delete(onActivity);
+      record.waitCleanupCallbacks.delete(onCloseCancel);
+    };
+
+    const finish = (outcome: WaitOutcome) => {
+      if (settled) {
+        return;
+      }
+
+      settled = true;
+      cleanup();
+      resolve(outcome);
+    };
+
+    const fail = (error: unknown) => {
+      if (settled) {
+        return;
+      }
+
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+
+    const onAbort = () => {
+      const reason = options.signal?.reason;
+      fail(reason instanceof Error ? reason : new DOMException('Tool call was cancelled.', 'AbortError'));
+    };
+
+    const onCloseCancel = () => {
+      finish(record.exitCode !== undefined ? { kind: 'exited' } : { kind: 'timed-out' });
+    };
+
+    const scheduleIdleCheck = () => {
+      if (options.idleTimeoutMs === undefined || record.output.length <= baselineLen || record.exitCode !== undefined) {
+        return;
+      }
+
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        finish({ kind: 'idle' });
+      }, options.idleTimeoutMs);
+    };
+
+    const onActivity = () => {
+      if (record.exitCode !== undefined) {
+        finish({ kind: 'exited' });
+        return;
+      }
+
+      scheduleIdleCheck();
+    };
+
+    record.activityListeners.add(onActivity);
+    record.waitCleanupCallbacks.add(onCloseCancel);
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+
+    if (options.watchPort) {
+      previewUnsubscribe = workbenchStore.previews.listen((previews) => {
+        const ready = previews.find((preview) => preview.ready);
+
+        if (ready) {
+          finish({ kind: 'port-ready', port: ready.port, url: ready.baseUrl });
+        }
+      });
+    }
+
+    capTimer = setTimeout(
+      () => {
+        finish({ kind: 'timed-out' });
+      },
+      Math.max(0, options.capMs),
+    );
+
+    // If output arrived after launch before wait started (without closing stream), honor the idle window.
+    scheduleIdleCheck();
+  });
 }
 
 function assertNotAborted(signal?: AbortSignal) {
@@ -241,18 +430,23 @@ function assertNotAborted(signal?: AbortSignal) {
   }
 }
 
-const OUTPUT_TRUNCATION_MARKER = '[earlier output truncated]\n';
+const BUFFER_TRUNCATION_MARKER = '[earlier output truncated]\n';
 
 function appendOutput(record: ProcessRecord, chunk: string) {
-  const previous = record.output.startsWith(OUTPUT_TRUNCATION_MARKER)
-    ? record.output.slice(OUTPUT_TRUNCATION_MARKER.length)
+  const previous = record.output.startsWith(BUFFER_TRUNCATION_MARKER)
+    ? record.output.slice(BUFFER_TRUNCATION_MARKER.length)
     : record.output;
 
   const joined = previous + chunk;
-  record.truncated ||= joined.length > MAX_OUTPUT_CHARS;
-  record.output = record.truncated
-    ? `${OUTPUT_TRUNCATION_MARKER}${joined.slice(-(MAX_OUTPUT_CHARS - OUTPUT_TRUNCATION_MARKER.length))}`
-    : joined;
+  record.truncated ||= joined.length > MAX_BUFFER_OUTPUT_CHARS;
+  record.output =
+    joined.length > MAX_BUFFER_OUTPUT_CHARS
+      ? `${BUFFER_TRUNCATION_MARKER}${joined.slice(-(MAX_BUFFER_OUTPUT_CHARS - BUFFER_TRUNCATION_MARKER.length))}`
+      : joined;
+
+  for (const listener of record.activityListeners) {
+    listener();
+  }
 }
 
 /** Build a genuine local MCP client/server pair for active project operations. */
@@ -268,6 +462,10 @@ export async function createProjectMcpBridge() {
 
   const stopProcesses = () => {
     for (const record of processes.values()) {
+      for (const cancelWait of [...record.waitCleanupCallbacks]) {
+        cancelWait();
+      }
+
       if (record.exitCode === undefined) {
         try {
           record.process.kill();
@@ -276,6 +474,7 @@ export async function createProjectMcpBridge() {
         }
       }
     }
+
     processes.clear();
   };
 
@@ -752,7 +951,10 @@ export async function createProjectMcpBridge() {
             );
 
             for (const [installProcessId, install] of activeInstalls) {
-              await waitForProcess(install, Math.max(0, installWaitUntil - Date.now()));
+              await waitForProcessWindow(install, {
+                capMs: Math.max(0, installWaitUntil - Date.now()),
+                signal: extra.signal,
+              });
               assertNotAborted(extra.signal);
               assertProjectCurrent();
 
@@ -823,6 +1025,8 @@ export async function createProjectMcpBridge() {
             done: Promise.resolve(),
             truncated: false,
             outputDone: false,
+            activityListeners: new Set(),
+            waitCleanupCallbacks: new Set(),
           };
           record.done = process.output
             .pipeTo(
@@ -848,7 +1052,12 @@ export async function createProjectMcpBridge() {
           processes.set(processId, record);
           void process.exit
             .then(async (exitCode) => {
+              await record.done.catch(() => undefined);
               record.exitCode = exitCode;
+
+              for (const listener of [...record.activityListeners]) {
+                listener();
+              }
 
               if (
                 exitCode === 0 &&
@@ -862,14 +1071,16 @@ export async function createProjectMcpBridge() {
                 }
               }
 
-              await record.done;
-
               if (workbenchStore.projectGeneration.get() === bridgeProjectGeneration && chatId.get() === bridgeChatId) {
                 workbenchStore.writeToBoltTerminal(`\r\n[Command exited with code ${exitCode}]\r\n`);
               }
             })
             .catch(() => {
               record.exitCode = -1;
+
+              for (const listener of [...record.activityListeners]) {
+                listener();
+              }
             });
 
           return processId;
@@ -880,11 +1091,46 @@ export async function createProjectMcpBridge() {
         }
 
         const record = processes.get(launch)!;
-        await waitForProcess(record, 250);
+
+        if (reused) {
+          const readyPreview = workbenchStore.previews.get().find((preview) => preview.ready);
+
+          const reusedOutcome: WaitOutcome = readyPreview
+            ? { kind: 'port-ready', port: readyPreview.port, url: readyPreview.baseUrl }
+            : { kind: 'timed-out' };
+
+          // Keep status: 'running' when reusing an existing server whose port isn't open yet.
+          if (reusedOutcome.kind === 'port-ready') {
+            return processResult(launch, record, reusedOutcome, true);
+          }
+
+          return processResult(launch, record, { kind: 'running' }, true);
+        }
+
+        const isDevOrServe = isDevProcess(record) || isStaticProcess(record);
+        const isInstallBuildTest = !isDevOrServe && isInstallBuildOrTestProcess(record);
+
+        const capMs = isDevOrServe
+          ? COMMAND_WAIT_DEV_MS
+          : isInstallBuildTest
+            ? COMMAND_WAIT_INSTALL_BUILD_TEST_MS
+            : COMMAND_WAIT_OTHER_MS;
+
+        const outcome = await waitForProcessWindow(record, {
+          capMs,
+          watchPort: isDevOrServe,
+          idleTimeoutMs: isInstallBuildTest ? COMMAND_IDLE_TIMEOUT_MS : undefined,
+          baselineOutputLength: 0,
+          signal: extra.signal,
+        });
         assertProjectCurrent();
 
-        return processResult(launch, record, reused);
+        return processResult(launch, record, outcome, reused);
       } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') {
+          throw error;
+        }
+
         const result = failure(error);
 
         if (workbenchStore.projectGeneration.get() === bridgeProjectGeneration && chatId.get() === bridgeChatId) {
@@ -899,17 +1145,32 @@ export async function createProjectMcpBridge() {
   server.registerTool(
     'project_get_process_output',
     projectToolDefinitions.project_get_process_output,
-    async ({ processId }) => {
+    async ({ processId }, extra) => {
       const record = processes.get(processId);
 
       if (!record) {
         return unknownProcess(processId);
       }
 
-      await waitForProcess(record, 1000);
+      if (record.exitCode !== undefined) {
+        await record.done.catch(() => undefined);
+        assertProjectCurrent();
+
+        return processResult(processId, record, { kind: 'exited' });
+      }
+
+      const watchPort = isDevProcess(record) || isStaticProcess(record);
+
+      const outcome = await waitForProcessWindow(record, {
+        capMs: PROCESS_OUTPUT_POLL_WAIT_MS,
+        watchPort,
+        idleTimeoutMs: COMMAND_IDLE_TIMEOUT_MS,
+        baselineOutputLength: record.output.length,
+        signal: extra.signal,
+      });
       assertProjectCurrent();
 
-      return processResult(processId, record);
+      return processResult(processId, record, outcome);
     },
   );
 
@@ -1132,7 +1393,7 @@ export async function startRestoredProject(
 
     const processId = install?.processId;
 
-    while (install?.status === 'running' && typeof processId === 'string') {
+    while (isProcessRunningStatus(install?.status) && typeof processId === 'string') {
       install = await runTool('project_get_process_output', { processId });
     }
 

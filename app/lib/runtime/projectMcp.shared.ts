@@ -116,7 +116,7 @@ export const projectToolDefinitions = {
   },
   project_run_command: {
     description:
-      'Run a shell command in the project and stream its output to Bolt Terminal. Run dependency installs separately and poll them to exit code 0 before starting the app or checks. Commands require approval.',
+      'Run a shell command in the project and stream its output to Bolt Terminal. Waits for exit, dev port readiness, idle install/build output, or cap. Status running/idle/timed-out means still running—call project_get_process_output once rather than spamming; port-ready means preview is up, so do not run the dev command again.',
     inputSchema: z.strictObject({
       command: z.string().min(1).max(4000),
       purpose: z
@@ -127,7 +127,7 @@ export const projectToolDefinitions = {
   },
   project_get_process_output: {
     description:
-      'Get combined output, exit status, and previewReady for a project command. Check running installs before dependent commands and check dev servers for readiness.',
+      'Wait up to ~10s for new output, exit, or port readiness (returns immediately if already exited) and return combined output, status, and previewReady. Status port-ready means preview is up (do not rerun dev); running/idle/timed-out means still running without spamming polls.',
     inputSchema: z.strictObject({ processId }),
   },
   project_stop_process: {
@@ -153,4 +153,8 @@ export const PROJECT_TOOL_NAMES = Object.keys(projectToolDefinitions) as Project
 
 export function getProjectToolNames(webSearchEnabled = true) {
   return PROJECT_TOOL_NAMES.filter((name) => webSearchEnabled || (name !== 'web_search' && name !== 'web_fetch'));
+}
+
+export function isProcessRunningStatus(status: unknown): boolean {
+  return status === 'running' || status === 'idle' || status === 'timed-out';
 }

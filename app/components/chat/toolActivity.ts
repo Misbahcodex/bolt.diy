@@ -13,6 +13,7 @@ import {
   getToolState,
   type AnyMessage,
 } from '~/lib/persistence/messageMigration';
+import { isProcessRunningStatus } from '~/lib/runtime/projectMcp.shared';
 import { TOOL_EXECUTION_DENIED, TOOL_EXECUTION_ERROR, TOOL_NO_EXECUTE_FUNCTION } from '~/utils/constants';
 
 export { MAX_NUDGES_PER_TURN } from '~/lib/common/agentLoop';
@@ -133,7 +134,7 @@ export function getToolDisplayState(part: unknown) {
 
   if (
     state === 'output-available' &&
-    output.status === 'running' &&
+    (output.status === 'port-ready' || isProcessRunningStatus(output.status)) &&
     ['project_run_command', 'project_get_process_output'].includes(getToolName(part) ?? '')
   ) {
     return 'process-running';

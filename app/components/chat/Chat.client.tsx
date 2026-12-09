@@ -47,6 +47,7 @@ import { pluginManifestSchema } from '~/lib/plugins/schema';
 import {
   callProjectMcpTool,
   getProjectProcessSnapshot,
+  isProcessRunningStatus,
   PROJECT_TOOL_NAMES,
   startRestoredProject,
 } from '~/lib/runtime/projectMcp';
@@ -1069,7 +1070,10 @@ export const ChatImpl = memo(
                 return;
               }
 
-              if (staticDetails?.status === 'running' && typeof staticDetails?.processId === 'string') {
+              if (
+                (staticDetails?.status === 'port-ready' || isProcessRunningStatus(staticDetails?.status)) &&
+                typeof staticDetails?.processId === 'string'
+              ) {
                 activeStaticServerProcessIdRef.current = staticDetails.processId;
               }
             } catch (staticError) {
@@ -1153,7 +1157,7 @@ export const ChatImpl = memo(
 
               const processId = details?.processId;
 
-              while (details?.status === 'running' && typeof processId === 'string') {
+              while (isProcessRunningStatus(details?.status) && typeof processId === 'string') {
                 if (!isCurrentTurnStillIdle()) {
                   return;
                 }
