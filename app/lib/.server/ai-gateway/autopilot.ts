@@ -1,6 +1,7 @@
 import { generateText } from 'ai';
 import { getGatewayProviderOptions, readServerEnvVar, resolveGatewayTargets } from './providers';
 import { executeGatewayGenerate } from './router';
+import { extractTokenUsageFromResult } from './telemetry';
 import type { AutoPilotTier, GatewayRoutePolicyId, ManagedProviderId, PlanTier } from './types';
 import { ApiError, RequestAbortedError } from '~/lib/.server/api/errors';
 import { createScopedLogger } from '~/utils/logger';
@@ -34,7 +35,8 @@ export interface AutoPilotClassifierUsage {
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
-  cacheReadTokens: number;
+  cacheReadTokens: number | null;
+  cacheMissTokens?: number | null;
 }
 
 export interface AutoPilotRoutingDecision {
@@ -371,16 +373,11 @@ export async function classifyAutoPilotIntent(params: {
 
     const parsedTier = parseClassifierTier(exec.result.text ?? '');
     const rawUsage = exec.result.totalUsage ?? exec.result.usage;
-    const inTok = Math.max(0, Number((rawUsage as { inputTokens?: number })?.inputTokens ?? 0) || 0);
-    const outTok = Math.max(0, Number((rawUsage as { outputTokens?: number })?.outputTokens ?? 0) || 0);
-    const totTok = Math.max(inTok + outTok, Number((rawUsage as { totalTokens?: number })?.totalTokens ?? 0) || 0);
-
-    const cacheTok = Math.max(
-      0,
-      Number(
-        (rawUsage as { inputTokenDetails?: { cacheReadTokens?: number } })?.inputTokenDetails?.cacheReadTokens ?? 0,
-      ) || 0,
-    );
+    const rawMeta = (exec.result as { providerMetadata?: unknown }).providerMetadata;
+    const extractedUsage = extractTokenUsageFromResult(rawUsage, rawMeta);
+    const inTok = Math.max(0, extractedUsage.inputTokens ?? 0);
+    const outTok = Math.max(0, extractedUsage.outputTokens ?? 0);
+    const totTok = Math.max(inTok + outTok, extractedUsage.totalTokens ?? 0);
 
     const usage: AutoPilotClassifierUsage = {
       provider: exec.target.providerId,
@@ -388,7 +385,8 @@ export async function classifyAutoPilotIntent(params: {
       inputTokens: inTok,
       outputTokens: outTok,
       totalTokens: totTok,
-      cacheReadTokens: cacheTok,
+      cacheReadTokens: extractedUsage.cacheReadTokens,
+      cacheMissTokens: extractedUsage.cacheMissTokens,
     };
 
     if (!parsedTier) {

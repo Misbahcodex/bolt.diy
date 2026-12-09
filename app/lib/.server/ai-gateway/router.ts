@@ -677,12 +677,13 @@ export async function executeGatewayStream<TResult extends StreamTextLike = Stre
           outputTokens: null as number | null,
           totalTokens: null as number | null,
           cacheReadTokens: null as number | null,
+          cacheMissTokens: null as number | null,
         };
 
         const captureFromPart = (part: unknown) => {
           if (part && typeof part === 'object' && (part as { type?: unknown }).type === 'finish') {
-            const p = part as { totalUsage?: unknown; usage?: unknown };
-            capturedUsage = extractTokenUsageFromResult(p.totalUsage ?? p.usage);
+            const p = part as { totalUsage?: unknown; usage?: unknown; providerMetadata?: unknown };
+            capturedUsage = extractTokenUsageFromResult(p.totalUsage ?? p.usage, p.providerMetadata);
           }
         };
 
@@ -717,6 +718,7 @@ export async function executeGatewayStream<TResult extends StreamTextLike = Stre
             outputTokens: capturedUsage.outputTokens,
             totalTokens: capturedUsage.totalTokens,
             cacheReadTokens: capturedUsage.cacheReadTokens,
+            cacheMissTokens: capturedUsage.cacheMissTokens,
             durationMs: Date.now() - startedAt,
             status,
             fallbackUsed,
@@ -1065,7 +1067,9 @@ export async function executeGatewayGenerate<TResult = unknown>(
           (result as { totalUsage?: unknown; usage?: unknown } | null)?.totalUsage ??
           (result as { usage?: unknown } | null)?.usage;
 
-        const usage = extractTokenUsageFromResult(usageSource);
+        const usageProviderMeta = (result as { providerMetadata?: unknown } | null)?.providerMetadata;
+
+        const usage = extractTokenUsageFromResult(usageSource, usageProviderMeta);
 
         const metadata: GatewayUsageMetadata = {
           requestId,
@@ -1077,6 +1081,7 @@ export async function executeGatewayGenerate<TResult = unknown>(
           outputTokens: usage.outputTokens,
           totalTokens: usage.totalTokens,
           cacheReadTokens: usage.cacheReadTokens,
+          cacheMissTokens: usage.cacheMissTokens,
           durationMs: Date.now() - startedAt,
           status: 'success',
           fallbackUsed,

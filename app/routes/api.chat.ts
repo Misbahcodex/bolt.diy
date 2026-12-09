@@ -156,6 +156,31 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
     provider: PUBLIC_GATEWAY_PROVIDER_LABEL as string,
     model: 'autopilot-tier-2' as string,
     cacheReadTokens: 0,
+    cacheMissTokens: 0,
+    hasCacheMetrics: false,
+  };
+
+  const applyGatewayCacheMetadata = (meta: {
+    provider: string;
+    model: string;
+    cacheReadTokens: number | null;
+    cacheMissTokens?: number | null;
+    inputTokens: number | null;
+  }) => {
+    continuationGatewayMeta.provider = meta.provider;
+    continuationGatewayMeta.model = meta.model;
+
+    if (typeof meta.cacheReadTokens === 'number' && Number.isFinite(meta.cacheReadTokens)) {
+      continuationGatewayMeta.hasCacheMetrics = true;
+      continuationGatewayMeta.cacheReadTokens += Math.max(0, meta.cacheReadTokens);
+    }
+
+    if (typeof meta.cacheMissTokens === 'number' && Number.isFinite(meta.cacheMissTokens)) {
+      continuationGatewayMeta.hasCacheMetrics = true;
+      continuationGatewayMeta.cacheMissTokens += Math.max(0, meta.cacheMissTokens);
+    } else if (typeof meta.cacheReadTokens === 'number' && typeof meta.inputTokens === 'number') {
+      continuationGatewayMeta.cacheMissTokens += Math.max(0, meta.inputTokens - Math.max(0, meta.cacheReadTokens));
+    }
   };
 
   try {
@@ -277,12 +302,31 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
     let recordedContinuationAudit = false;
 
     const getTurnTokenDeltas = () => {
-      const classifierIn = autoPilotDecision?.classifierUsage?.inputTokens ?? 0;
-      const classifierOut = autoPilotDecision?.classifierUsage?.outputTokens ?? 0;
+      const clf = autoPilotDecision?.classifierUsage;
+      const classifierIn = clf?.inputTokens ?? 0;
+      const classifierOut = clf?.outputTokens ?? 0;
+
+      const clfCacheHit =
+        clf && typeof clf.cacheReadTokens === 'number' && Number.isFinite(clf.cacheReadTokens)
+          ? Math.min(classifierIn, Math.max(0, Math.round(clf.cacheReadTokens)))
+          : 0;
+      const clfCacheMiss =
+        clf && typeof clf.cacheMissTokens === 'number' && Number.isFinite(clf.cacheMissTokens)
+          ? Math.max(0, Math.round(clf.cacheMissTokens))
+          : Math.max(0, classifierIn - clfCacheHit);
+
+      const genCacheHit = continuationGatewayMeta.hasCacheMetrics
+        ? Math.min(cumulativeUsage.promptTokens, Math.max(0, Math.round(continuationGatewayMeta.cacheReadTokens)))
+        : 0;
+      const genCacheMiss = continuationGatewayMeta.hasCacheMetrics
+        ? Math.max(0, Math.round(continuationGatewayMeta.cacheMissTokens))
+        : Math.max(0, cumulativeUsage.promptTokens - genCacheHit);
 
       return {
         turnInputDelta: cumulativeUsage.promptTokens + classifierIn,
         turnOutputDelta: cumulativeUsage.completionTokens + classifierOut,
+        turnCacheHitDelta: genCacheHit + clfCacheHit,
+        turnCacheMissDelta: genCacheMiss + clfCacheMiss,
       };
     };
 
@@ -290,7 +334,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
       terminalStatus?: 'completed' | 'budget_exceeded' | 'failed' | null;
       statusCode: number;
     }): Promise<ChatTurnRecord | null> => {
-      const { turnInputDelta, turnOutputDelta } = getTurnTokenDeltas();
+      const { turnInputDelta, turnOutputDelta, turnCacheHitDelta, turnCacheMissDelta } = getTurnTokenDeltas();
 
       let updatedTurn: ChatTurnRecord | null = null;
 
@@ -301,6 +345,8 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
           userId: auth.user.id,
           inputTokens: turnInputDelta,
           outputTokens: turnOutputDelta,
+          cacheHitTokens: turnCacheHitDelta,
+          cacheMissTokens: turnCacheMissDelta,
           terminalStatus: params.terminalStatus ?? null,
           context,
         });
@@ -319,7 +365,8 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
           model: continuationGatewayMeta.model,
           inputTokens: cumulativeUsage.promptTokens,
           outputTokens: cumulativeUsage.completionTokens,
-          cacheReadTokens: continuationGatewayMeta.cacheReadTokens,
+          cacheReadTokens: continuationGatewayMeta.hasCacheMetrics ? continuationGatewayMeta.cacheReadTokens : null,
+          cacheMissTokens: continuationGatewayMeta.hasCacheMetrics ? continuationGatewayMeta.cacheMissTokens : null,
           totalTokens: cumulativeUsage.totalTokens,
           durationMs: Date.now() - requestStartedAt,
           statusCode: params.statusCode,
@@ -929,13 +976,13 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
                     }
                   : {}),
                 onGatewayUsage: (meta) => {
-                  continuationGatewayMeta.provider = meta.provider;
-                  continuationGatewayMeta.model = meta.model;
-                  continuationGatewayMeta.cacheReadTokens += meta.cacheReadTokens ?? 0;
+                  applyGatewayCacheMetadata(meta);
+
                   creditSession?.addUsage({
                     provider: meta.provider,
                     model: meta.model,
                     cacheReadTokens: meta.cacheReadTokens,
+                    cacheMissTokens: meta.cacheMissTokens,
                     ...(meta.status !== 'success'
                       ? {
                           inputTokens: meta.inputTokens,
@@ -1024,13 +1071,13 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
               }
             : {}),
           onGatewayUsage: (meta) => {
-            continuationGatewayMeta.provider = meta.provider;
-            continuationGatewayMeta.model = meta.model;
-            continuationGatewayMeta.cacheReadTokens += meta.cacheReadTokens ?? 0;
+            applyGatewayCacheMetadata(meta);
+
             creditSession?.addUsage({
               provider: meta.provider,
               model: meta.model,
               cacheReadTokens: meta.cacheReadTokens,
+              cacheMissTokens: meta.cacheMissTokens,
             });
           },
         });

@@ -361,4 +361,66 @@ describe.skipIf(!localSupabase)('Real local Postgres & Supabase RPC integration 
     });
     expect(directInsert.error).not.toBeNull();
   });
+
+  it('api_audit_logs and chat_turns store cache_hit_tokens, cache_miss_tokens, and completion_tokens accurately', async () => {
+    const { data: created, error: createErr } = await serviceClient.rpc('create_chat_turn', {
+      p_user_id: userAId,
+      p_tier: 2,
+      p_credits_charged: 2,
+      p_ttl_minutes: 30,
+    });
+    expect(createErr).toBeNull();
+
+    const turnId = String((created as Record<string, unknown>).turn_id);
+
+    // Atomic cache-hit & cache-miss update in chat_turns
+    const { data: updatedTurn, error: usageErr } = await serviceClient.rpc('add_chat_turn_usage', {
+      p_turn_id: turnId,
+      p_user_id: userAId,
+      p_input_tokens: 10_000,
+      p_output_tokens: 1_200,
+      p_max_tokens: 500_000,
+      p_terminal_status: null,
+      p_cache_hit_tokens: 7_500,
+      p_cache_miss_tokens: 2_500,
+    });
+    expect(usageErr).toBeNull();
+    expect(updatedTurn).toMatchObject({
+      turn_id: turnId,
+      total_input_tokens: 10_000,
+      total_output_tokens: 1_200,
+      total_cache_hit_tokens: 7_500,
+      total_cache_miss_tokens: 2_500,
+    });
+
+    // Audit row insertion stores cache_hit_tokens, cache_miss_tokens, and completion_tokens
+    const { data: auditRow, error: auditInsertErr } = await serviceClient
+      .from('api_audit_logs')
+      .insert({
+        user_id: userAId,
+        turn_id: turnId,
+        endpoint: '/api/chat',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        prompt_tokens: 10_000,
+        completion_tokens: 1_200,
+        total_tokens: 11_200,
+        cache_hit_tokens: 7_500,
+        cache_miss_tokens: 2_500,
+        credits_charged: 2,
+        status_code: 200,
+      })
+      .select('turn_id, prompt_tokens, completion_tokens, total_tokens, cache_hit_tokens, cache_miss_tokens')
+      .single();
+
+    expect(auditInsertErr).toBeNull();
+    expect(auditRow).toMatchObject({
+      turn_id: turnId,
+      prompt_tokens: 10_000,
+      completion_tokens: 1_200,
+      total_tokens: 11_200,
+      cache_hit_tokens: 7_500,
+      cache_miss_tokens: 2_500,
+    });
+  });
 });

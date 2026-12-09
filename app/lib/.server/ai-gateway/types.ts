@@ -76,6 +76,7 @@ export interface GatewayUsageMetadata {
   outputTokens: number | null;
   totalTokens: number | null;
   cacheReadTokens: number | null;
+  cacheMissTokens?: number | null;
   durationMs: number;
   status: 'success' | 'error' | 'aborted';
   fallbackUsed: boolean;

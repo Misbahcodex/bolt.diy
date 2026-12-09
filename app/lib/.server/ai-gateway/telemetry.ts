@@ -14,6 +14,7 @@ const listeners = new Set<GatewayUsageListener>();
  */
 export function subscribeGatewayUsage(listener: GatewayUsageListener): () => void {
   listeners.add(listener);
+
   return () => {
     listeners.delete(listener);
   };
@@ -54,11 +55,15 @@ export function recordGatewayUsage(metadata: GatewayUsageMetadata): GatewayUsage
   return metadata;
 }
 
-export function extractTokenUsageFromResult(usage: unknown): {
+export function extractTokenUsageFromResult(
+  usage: unknown,
+  providerMetadata?: unknown,
+): {
   inputTokens: number | null;
   outputTokens: number | null;
   totalTokens: number | null;
   cacheReadTokens: number | null;
+  cacheMissTokens: number | null;
 } {
   if (!usage || typeof usage !== 'object') {
     return {
@@ -66,6 +71,7 @@ export function extractTokenUsageFromResult(usage: unknown): {
       outputTokens: null,
       totalTokens: null,
       cacheReadTokens: null,
+      cacheMissTokens: null,
     };
   }
 
@@ -76,7 +82,8 @@ export function extractTokenUsageFromResult(usage: unknown): {
     promptTokens?: unknown;
     completionTokens?: unknown;
     cachedInputTokens?: unknown;
-    inputTokenDetails?: { cacheReadTokens?: unknown };
+    inputTokenDetails?: { cacheReadTokens?: unknown; noCacheTokens?: unknown };
+    raw?: unknown;
   };
 
   const readNumeric = (value: unknown): number | null => {
@@ -95,27 +102,74 @@ export function extractTokenUsageFromResult(usage: unknown): {
   const inputTokens = readNumeric(record.inputTokens) ?? readNumeric(record.promptTokens);
   const outputTokens = readNumeric(record.outputTokens) ?? readNumeric(record.completionTokens);
   const rawTotal = readNumeric(record.totalTokens);
+
   const totalTokens =
-    rawTotal !== null
-      ? rawTotal
-      : inputTokens !== null && outputTokens !== null
-        ? inputTokens + outputTokens
-        : null;
+    rawTotal !== null ? rawTotal : inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : null;
+
+  const deepseekMeta =
+    providerMetadata &&
+    typeof providerMetadata === 'object' &&
+    'deepseek' in providerMetadata &&
+    (providerMetadata as { deepseek?: unknown }).deepseek &&
+    typeof (providerMetadata as { deepseek?: unknown }).deepseek === 'object'
+      ? ((providerMetadata as { deepseek?: Record<string, unknown> }).deepseek ?? null)
+      : null;
+
+  const metaCacheHit = readNumeric(deepseekMeta?.promptCacheHitTokens);
+  const metaCacheMiss = readNumeric(deepseekMeta?.promptCacheMissTokens);
+
+  const rawObj = record.raw && typeof record.raw === 'object' ? (record.raw as Record<string, unknown>) : null;
+
+  const rawPromptTokensDetails =
+    rawObj?.prompt_tokens_details && typeof rawObj.prompt_tokens_details === 'object'
+      ? (rawObj.prompt_tokens_details as Record<string, unknown>)
+      : null;
+
+  const rawCacheHit =
+    readNumeric(rawObj?.prompt_cache_hit_tokens) ??
+    readNumeric(rawPromptTokensDetails?.cached_tokens) ??
+    readNumeric(rawObj?.cache_read_input_tokens);
+
+  const rawCacheMiss = readNumeric(rawObj?.prompt_cache_miss_tokens);
 
   let cacheReadTokens: number | null = null;
+  let cacheMissTokens: number | null = null;
 
-  if (typeof record.cachedInputTokens === 'number' && Number.isFinite(record.cachedInputTokens)) {
-    cacheReadTokens = record.cachedInputTokens;
-  } else if (
-    record.inputTokenDetails &&
-    typeof record.inputTokenDetails.cacheReadTokens === 'number' &&
-    Number.isFinite(record.inputTokenDetails.cacheReadTokens)
-  ) {
-    cacheReadTokens = record.inputTokenDetails.cacheReadTokens;
-  } else if (record.inputTokens && typeof record.inputTokens === 'object' && 'cacheRead' in record.inputTokens) {
-    const nested = (record.inputTokens as { cacheRead?: unknown }).cacheRead;
-    if (typeof nested === 'number' && Number.isFinite(nested)) {
-      cacheReadTokens = nested;
+  if (metaCacheHit !== null || rawCacheHit !== null) {
+    cacheReadTokens = metaCacheHit ?? rawCacheHit;
+
+    const explicitMiss = metaCacheMiss ?? rawCacheMiss ?? readNumeric(record.inputTokenDetails?.noCacheTokens);
+    cacheMissTokens =
+      explicitMiss !== null
+        ? explicitMiss
+        : inputTokens !== null
+          ? Math.max(0, inputTokens - (cacheReadTokens ?? 0))
+          : null;
+  } else if (rawObj !== null) {
+    // @ai-sdk/deepseek defaults `cacheRead` to 0 even when raw usage has no cache fields; treat as missing.
+    cacheReadTokens = null;
+    cacheMissTokens = null;
+  } else {
+    if (typeof record.cachedInputTokens === 'number' && Number.isFinite(record.cachedInputTokens)) {
+      cacheReadTokens = record.cachedInputTokens;
+    } else if (
+      record.inputTokenDetails &&
+      typeof record.inputTokenDetails.cacheReadTokens === 'number' &&
+      Number.isFinite(record.inputTokenDetails.cacheReadTokens)
+    ) {
+      cacheReadTokens = record.inputTokenDetails.cacheReadTokens;
+    } else if (record.inputTokens && typeof record.inputTokens === 'object' && 'cacheRead' in record.inputTokens) {
+      const nested = (record.inputTokens as { cacheRead?: unknown }).cacheRead;
+
+      if (typeof nested === 'number' && Number.isFinite(nested)) {
+        cacheReadTokens = nested;
+      }
+    }
+
+    if (cacheReadTokens !== null) {
+      const noCache = readNumeric(record.inputTokenDetails?.noCacheTokens);
+      cacheMissTokens =
+        noCache !== null ? noCache : inputTokens !== null ? Math.max(0, inputTokens - cacheReadTokens) : null;
     }
   }
 
@@ -124,5 +178,6 @@ export function extractTokenUsageFromResult(usage: unknown): {
     outputTokens,
     totalTokens,
     cacheReadTokens,
+    cacheMissTokens,
   };
 }

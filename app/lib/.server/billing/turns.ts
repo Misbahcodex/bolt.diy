@@ -59,6 +59,8 @@ export interface ChatTurnRecord {
   continuationCount: number;
   totalInputTokens: number;
   totalOutputTokens: number;
+  totalCacheHitTokens: number;
+  totalCacheMissTokens: number;
   status: ChatTurnStatus;
   createdAt: string;
   expiresAt: string;
@@ -128,6 +130,8 @@ function parseTurnRecord(raw: unknown): ChatTurnRecord | null {
     continuationCount: Number(row.continuation_count ?? 0),
     totalInputTokens: Number(row.total_input_tokens ?? 0),
     totalOutputTokens: Number(row.total_output_tokens ?? 0),
+    totalCacheHitTokens: Number(row.total_cache_hit_tokens ?? 0),
+    totalCacheMissTokens: Number(row.total_cache_miss_tokens ?? 0),
     status,
     createdAt: String(row.created_at ?? ''),
     expiresAt: String(row.expires_at ?? ''),
@@ -264,6 +268,8 @@ export async function addChatTurnUsage(params: {
   userId: string;
   inputTokens: number;
   outputTokens: number;
+  cacheHitTokens?: number | null;
+  cacheMissTokens?: number | null;
   terminalStatus?: Exclude<ChatTurnStatus, 'active'> | null;
   context?: unknown;
 }): Promise<ChatTurnRecord | null> {
@@ -287,6 +293,18 @@ export async function addChatTurnUsage(params: {
       p_output_tokens: Math.max(0, Math.round(params.outputTokens)),
       p_max_tokens: limits.maxTokensPerTurn,
       p_terminal_status: params.terminalStatus ?? null,
+      ...(params.cacheHitTokens !== undefined || params.cacheMissTokens !== undefined
+        ? {
+            p_cache_hit_tokens:
+              typeof params.cacheHitTokens === 'number' && Number.isFinite(params.cacheHitTokens)
+                ? Math.max(0, Math.round(params.cacheHitTokens))
+                : null,
+            p_cache_miss_tokens:
+              typeof params.cacheMissTokens === 'number' && Number.isFinite(params.cacheMissTokens)
+                ? Math.max(0, Math.round(params.cacheMissTokens))
+                : null,
+          }
+        : {}),
     });
 
     if (error) {

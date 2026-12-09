@@ -97,6 +97,7 @@ export interface CreditReservationSession {
     inputTokens?: number | null;
     outputTokens?: number | null;
     cacheReadTokens?: number | null;
+    cacheMissTokens?: number | null;
     totalTokens?: number | null;
     provider?: string;
     model?: string;
@@ -668,6 +669,8 @@ export async function recordAiAuditLog(params: {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  cacheHitTokens?: number | null;
+  cacheMissTokens?: number | null;
   creditsCharged: number;
   durationMs: number;
   statusCode: number;
@@ -684,6 +687,16 @@ export async function recordAiAuditLog(params: {
     const supabase = createServiceRoleSupabaseClient(params.context);
     const ipAddress = params.request ? (getTrustedClientIP(params.request, params.context) ?? null) : null;
     const userAgent = params.request?.headers.get('user-agent')?.slice(0, 255) ?? null;
+    const promptTokens = Math.max(0, Math.round(params.promptTokens));
+
+    const cacheHitTokens =
+      typeof params.cacheHitTokens === 'number' && Number.isFinite(params.cacheHitTokens)
+        ? Math.min(promptTokens, Math.max(0, Math.round(params.cacheHitTokens)))
+        : 0;
+    const cacheMissTokens =
+      typeof params.cacheMissTokens === 'number' && Number.isFinite(params.cacheMissTokens)
+        ? Math.max(0, Math.round(params.cacheMissTokens))
+        : Math.max(0, promptTokens - cacheHitTokens);
 
     await supabase.from('api_audit_logs').insert({
       user_id: params.userId,
@@ -692,9 +705,11 @@ export async function recordAiAuditLog(params: {
       endpoint: params.endpoint,
       provider: params.provider,
       model: params.model,
-      prompt_tokens: Math.max(0, Math.round(params.promptTokens)),
+      prompt_tokens: promptTokens,
       completion_tokens: Math.max(0, Math.round(params.completionTokens)),
       total_tokens: Math.max(0, Math.round(params.totalTokens)),
+      cache_hit_tokens: cacheHitTokens,
+      cache_miss_tokens: cacheMissTokens,
       credits_charged: roundCredits(Math.max(0, params.creditsCharged)),
       duration_ms: Math.max(0, Math.round(params.durationMs)),
       status_code: params.statusCode,
@@ -713,7 +728,8 @@ export function buildAutoPilotMarginDetails(params: {
   model: string;
   inputTokens: number;
   outputTokens: number;
-  cacheReadTokens: number;
+  cacheReadTokens: number | null;
+  cacheMissTokens?: number | null;
   totalTokens: number;
   billedCredits: number;
   turnId?: string | null;
@@ -729,7 +745,7 @@ export function buildAutoPilotMarginDetails(params: {
   const clf = params.classifierUsage;
   const combinedIn = params.inputTokens + (clf?.inputTokens ?? 0);
   const combinedOut = params.outputTokens + (clf?.outputTokens ?? 0);
-  const combinedCache = params.cacheReadTokens + (clf?.cacheReadTokens ?? 0);
+  const combinedCache = (params.cacheReadTokens ?? 0) + (clf?.cacheReadTokens ?? 0);
   const combinedTotal = params.totalTokens + (clf?.totalTokens ?? 0);
 
   if (params.tier === undefined && !clf && !params.isContinuation && !params.turnId) {
@@ -753,6 +769,8 @@ export function buildAutoPilotMarginDetails(params: {
         inputTokens: params.inputTokens,
         outputTokens: params.outputTokens,
         cacheReadTokens: params.cacheReadTokens,
+        cacheMissTokens: params.cacheMissTokens,
+        context: params.context,
       }) +
       (clf
         ? estimateProviderTokenCostUsd({
@@ -761,10 +779,21 @@ export function buildAutoPilotMarginDetails(params: {
             inputTokens: clf.inputTokens,
             outputTokens: clf.outputTokens,
             cacheReadTokens: clf.cacheReadTokens,
+            cacheMissTokens: clf.cacheMissTokens,
+            context: params.context,
           })
         : 0)
     ).toFixed(6),
   );
+
+  const resolvedCacheHit =
+    typeof params.cacheReadTokens === 'number' && Number.isFinite(params.cacheReadTokens)
+      ? Math.min(params.inputTokens, Math.max(0, params.cacheReadTokens))
+      : 0;
+  const resolvedCacheMiss =
+    typeof params.cacheMissTokens === 'number' && Number.isFinite(params.cacheMissTokens)
+      ? Math.max(0, params.cacheMissTokens)
+      : Math.max(0, params.inputTokens - resolvedCacheHit);
 
   return JSON.stringify({
     telemetryKind: 'autopilot_margin',
@@ -781,6 +810,8 @@ export function buildAutoPilotMarginDetails(params: {
       inputTokens: params.inputTokens,
       outputTokens: params.outputTokens,
       cacheReadTokens: params.cacheReadTokens,
+      cacheHitTokens: resolvedCacheHit,
+      cacheMissTokens: resolvedCacheMiss,
       totalTokens: params.totalTokens,
     },
     ...(clf ? { classifierTokens: clf } : {}),
@@ -799,7 +830,8 @@ export async function recordContinuationAuditLog(params: {
   model: string;
   inputTokens: number;
   outputTokens: number;
-  cacheReadTokens: number;
+  cacheReadTokens: number | null;
+  cacheMissTokens?: number | null;
   totalTokens: number;
   durationMs: number;
   statusCode: number;
@@ -808,12 +840,22 @@ export async function recordContinuationAuditLog(params: {
   request?: Request;
   context?: unknown;
 }): Promise<void> {
+  const cacheHitTokens =
+    typeof params.cacheReadTokens === 'number' && Number.isFinite(params.cacheReadTokens)
+      ? Math.min(params.inputTokens, Math.max(0, Math.round(params.cacheReadTokens)))
+      : 0;
+  const cacheMissTokens =
+    typeof params.cacheMissTokens === 'number' && Number.isFinite(params.cacheMissTokens)
+      ? Math.max(0, Math.round(params.cacheMissTokens))
+      : Math.max(0, Math.round(params.inputTokens - cacheHitTokens));
+
   const details = buildAutoPilotMarginDetails({
     provider: params.provider,
     model: params.model,
     inputTokens: params.inputTokens,
     outputTokens: params.outputTokens,
     cacheReadTokens: params.cacheReadTokens,
+    cacheMissTokens: params.cacheMissTokens,
     totalTokens: params.totalTokens,
     billedCredits: 0,
     turnId: params.turnId,
@@ -835,6 +877,8 @@ export async function recordContinuationAuditLog(params: {
     promptTokens: params.inputTokens,
     completionTokens: params.outputTokens,
     totalTokens: params.totalTokens,
+    cacheHitTokens,
+    cacheMissTokens,
     creditsCharged: 0,
     durationMs: params.durationMs,
     statusCode: params.statusCode,
@@ -895,10 +939,36 @@ export async function createCreditReservationSession(params: {
   let inputTokens = 0;
   let outputTokens = 0;
   let cacheReadTokens = 0;
+  let cacheMissTokens = 0;
+  let hasCacheReadMetrics = false;
+  let hasCacheMissMetrics = false;
   let totalTokens = 0;
   let settled = false;
   let cancelled = false;
   let finalizationPromise: Promise<CreditSettlementResult | null> | null = null;
+
+  const getAuditCacheBreakdown = (clf?: AutoPilotClassifierUsage) => {
+    const genHit = hasCacheReadMetrics ? Math.min(inputTokens, Math.max(0, Math.round(cacheReadTokens))) : 0;
+
+    const genMiss = hasCacheMissMetrics
+      ? Math.max(0, Math.round(cacheMissTokens))
+      : Math.max(0, Math.round(inputTokens - genHit));
+    const clfHit =
+      clf && typeof clf.cacheReadTokens === 'number' && Number.isFinite(clf.cacheReadTokens)
+        ? Math.min(clf.inputTokens, Math.max(0, Math.round(clf.cacheReadTokens)))
+        : 0;
+    const clfMiss =
+      clf && typeof clf.cacheMissTokens === 'number' && Number.isFinite(clf.cacheMissTokens)
+        ? Math.max(0, Math.round(clf.cacheMissTokens))
+        : clf
+          ? Math.max(0, Math.round(clf.inputTokens - clfHit))
+          : 0;
+
+    return {
+      cacheHitTokens: genHit + clfHit,
+      cacheMissTokens: genMiss + clfMiss,
+    };
+  };
 
   const buildMarginDetails = (billedCredits: number, extraErrorDetails?: string): string | null => {
     if (params.tier === undefined && fixedTierCost === undefined && !params.classifierUsage && !activeTurnId) {
@@ -910,7 +980,8 @@ export async function createCreditReservationSession(params: {
       model: activeModel,
       inputTokens,
       outputTokens,
-      cacheReadTokens,
+      cacheReadTokens: hasCacheReadMetrics ? cacheReadTokens : null,
+      cacheMissTokens: hasCacheMissMetrics ? cacheMissTokens : null,
       totalTokens,
       billedCredits,
       turnId: activeTurnId,
@@ -942,7 +1013,24 @@ export async function createCreditReservationSession(params: {
     addUsage(usage) {
       inputTokens += Math.max(0, Number(usage.inputTokens ?? 0) || 0);
       outputTokens += Math.max(0, Number(usage.outputTokens ?? 0) || 0);
-      cacheReadTokens += Math.max(0, Number(usage.cacheReadTokens ?? 0) || 0);
+
+      if (typeof usage.cacheReadTokens === 'number' && Number.isFinite(usage.cacheReadTokens)) {
+        hasCacheReadMetrics = true;
+        cacheReadTokens += Math.max(0, usage.cacheReadTokens);
+      }
+
+      if (typeof usage.cacheMissTokens === 'number' && Number.isFinite(usage.cacheMissTokens)) {
+        hasCacheMissMetrics = true;
+        cacheMissTokens += Math.max(0, usage.cacheMissTokens);
+      } else if (
+        typeof usage.cacheReadTokens === 'number' &&
+        Number.isFinite(usage.cacheReadTokens) &&
+        typeof usage.inputTokens === 'number' &&
+        Number.isFinite(usage.inputTokens)
+      ) {
+        hasCacheMissMetrics = true;
+        cacheMissTokens += Math.max(0, usage.inputTokens - Math.max(0, usage.cacheReadTokens));
+      }
 
       const addedTotal = Number(usage.totalTokens ?? 0) || 0;
       totalTokens +=
@@ -986,6 +1074,7 @@ export async function createCreditReservationSession(params: {
 
         const clf = params.classifierUsage;
         const billedCredits = settlement?.amountSettled ?? 0;
+        const auditCache = getAuditCacheBreakdown(clf);
 
         await recordAiAuditLog({
           userId: params.userId,
@@ -997,6 +1086,8 @@ export async function createCreditReservationSession(params: {
           promptTokens: inputTokens + (clf?.inputTokens ?? 0),
           completionTokens: outputTokens + (clf?.outputTokens ?? 0),
           totalTokens: totalTokens + (clf?.totalTokens ?? 0),
+          cacheHitTokens: auditCache.cacheHitTokens,
+          cacheMissTokens: auditCache.cacheMissTokens,
           creditsCharged: billedCredits,
           durationMs: Date.now() - startedAt,
           statusCode,
@@ -1040,6 +1131,7 @@ export async function createCreditReservationSession(params: {
         }
 
         const clf = params.classifierUsage;
+        const auditCache = getAuditCacheBreakdown(clf);
 
         await recordAiAuditLog({
           userId: params.userId,
@@ -1051,6 +1143,8 @@ export async function createCreditReservationSession(params: {
           promptTokens: inputTokens + (clf?.inputTokens ?? 0),
           completionTokens: outputTokens + (clf?.outputTokens ?? 0),
           totalTokens: totalTokens + (clf?.totalTokens ?? 0),
+          cacheHitTokens: auditCache.cacheHitTokens,
+          cacheMissTokens: auditCache.cacheMissTokens,
           creditsCharged: 0,
           durationMs: Date.now() - startedAt,
           statusCode,
