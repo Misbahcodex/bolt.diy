@@ -17,6 +17,7 @@
     "dev:local": "node scripts/start-local.mjs",
     "test": "vitest --run",
     "test:db": "vitest run tests/db/chat-turns.db.spec.ts",
+    "check:templates": "node scripts/check-templates.mjs",
     "test:watch": "vitest",
     "test:unit": "vitest --run tests/unit",
     "test:integration": "vitest --run tests/integration",

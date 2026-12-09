@@ -52,10 +52,26 @@ export interface TemplateFile {
   content: string;
 }
 
-class TemplateDownloadError extends Error {
-  constructor(message: string) {
+export interface SkippedTemplateFile {
+  path: string;
+  reason: 'binary' | 'oversized-binary';
+  bytes?: number;
+}
+
+export interface TemplateArchiveLoadResult {
+  httpStatus: number;
+  files: TemplateFile[];
+  skippedFiles: SkippedTemplateFile[];
+  totalBytes: number;
+}
+
+export class TemplateDownloadError extends Error {
+  httpStatus?: number;
+
+  constructor(message: string, httpStatus?: number) {
     super(message);
     this.name = 'TemplateDownloadError';
+    this.httpStatus = httpStatus;
   }
 }
 
@@ -218,9 +234,19 @@ function stripSharedTopLevelFolder(entries: Record<string, Uint8Array>): Array<[
   return names.map((name) => [allSharePrefix ? name.slice(sharedPrefix.length) : name, entries[name]]);
 }
 
-function extractArchiveFiles(zipBytes: Uint8Array): TemplateFile[] {
+function stripSharedTopLevelPrefix(path: string, sharedPrefix: string): string {
+  return sharedPrefix && path.startsWith(sharedPrefix) ? path.slice(sharedPrefix.length) : path;
+}
+
+function extractArchiveFiles(zipBytes: Uint8Array): {
+  files: TemplateFile[];
+  skippedFiles: SkippedTemplateFile[];
+  totalBytes: number;
+} {
   let fileCount = 0;
   let declaredUncompressedBytes = 0;
+
+  const skippedOversizedBinaryPaths: Array<{ name: string; bytes: number }> = [];
 
   let rawEntries: Record<string, Uint8Array>;
 
@@ -256,6 +282,7 @@ function extractArchiveFiles(zipBytes: Uint8Array): TemplateFile[] {
             console.warn(
               `[github-template] Skipping large binary file "${file.name}" (${file.originalSize} bytes exceeds ${MAX_FILE_BYTES / (1024 * 1024)} MB limit).`,
             );
+            skippedOversizedBinaryPaths.push({ name: file.name, bytes: file.originalSize });
 
             return false;
           }
@@ -294,7 +321,21 @@ function extractArchiveFiles(zipBytes: Uint8Array): TemplateFile[] {
 
   let actualUncompressedBytes = 0;
 
+  const entryNames = Object.keys(rawEntries);
+  const firstSlash = entryNames[0]?.indexOf('/') ?? -1;
+
+  const sharedPrefix =
+    firstSlash > 0 && entryNames.every((name) => name.startsWith(entryNames[0].slice(0, firstSlash + 1)))
+      ? entryNames[0].slice(0, firstSlash + 1)
+      : '';
+
   const extractedFiles: TemplateFile[] = [];
+
+  const skippedFiles: SkippedTemplateFile[] = skippedOversizedBinaryPaths.map((entry) => ({
+    path: stripSharedTopLevelPrefix(entry.name, sharedPrefix),
+    reason: 'oversized-binary' as const,
+    bytes: entry.bytes,
+  }));
 
   for (const [relativePath, bytes] of stripSharedTopLevelFolder(rawEntries)) {
     if (!relativePath) {
@@ -322,6 +363,7 @@ function extractArchiveFiles(zipBytes: Uint8Array): TemplateFile[] {
         console.warn(
           `[github-template] Skipping large binary file "${relativePath}" (${bytes.byteLength} bytes exceeds ${MAX_FILE_BYTES / (1024 * 1024)} MB limit).`,
         );
+        skippedFiles.push({ path: relativePath, reason: 'oversized-binary', bytes: bytes.byteLength });
         continue;
       }
 
@@ -331,6 +373,7 @@ function extractArchiveFiles(zipBytes: Uint8Array): TemplateFile[] {
     }
 
     if (content === null) {
+      skippedFiles.push({ path: relativePath, reason: 'binary', bytes: bytes.byteLength });
       continue;
     }
 
@@ -345,7 +388,38 @@ function extractArchiveFiles(zipBytes: Uint8Array): TemplateFile[] {
     throw new TemplateDownloadError('Starter template archive did not contain any usable files.');
   }
 
-  return extractedFiles;
+  return { files: extractedFiles, skippedFiles, totalBytes: actualUncompressedBytes };
+}
+
+export async function loadGitHubTemplateArchive(
+  repo: string,
+  githubToken?: string,
+): Promise<TemplateArchiveLoadResult> {
+  if (!isValidRepoSlug(repo)) {
+    throw new TemplateDownloadError('A valid repository name (owner/repo) is required.');
+  }
+
+  const archiveUrl = `https://codeload.github.com/${repo}/zip/HEAD`;
+  const archiveResponse = await fetchArchiveWithScopedAuth(archiveUrl, githubToken);
+
+  if (!archiveResponse.ok) {
+    const statusDetail =
+      archiveResponse.status === 403 || archiveResponse.status === 429
+        ? `GitHub rate limit exceeded (HTTP ${archiveResponse.status}) while downloading ${repo}. Set GITHUB_TOKEN to raise the limit.`
+        : `Failed to download starter template ${repo} (HTTP ${archiveResponse.status}).`;
+
+    throw new TemplateDownloadError(statusDetail, archiveResponse.status);
+  }
+
+  const zipBytes = await readBoundedResponseBytes(archiveResponse, MAX_ARCHIVE_BYTES);
+  const { files, skippedFiles, totalBytes } = extractArchiveFiles(zipBytes);
+
+  return {
+    httpStatus: archiveResponse.status,
+    files,
+    skippedFiles,
+    totalBytes,
+  };
 }
 
 function getTemplateEdgeCache(): Cache | undefined {
@@ -389,20 +463,7 @@ async function githubTemplateLoader({ request, context }: { request: Request; co
     const githubToken =
       context?.cloudflare?.env?.GITHUB_TOKEN || process.env.GITHUB_TOKEN || process.env.VITE_GITHUB_ACCESS_TOKEN;
 
-    const archiveUrl = `https://codeload.github.com/${repo}/zip/HEAD`;
-    const archiveResponse = await fetchArchiveWithScopedAuth(archiveUrl, githubToken);
-
-    if (!archiveResponse.ok) {
-      const statusDetail =
-        archiveResponse.status === 403 || archiveResponse.status === 429
-          ? `GitHub rate limit exceeded (HTTP ${archiveResponse.status}) while downloading ${repo}. Set GITHUB_TOKEN to raise the limit.`
-          : `Failed to download starter template ${repo} (HTTP ${archiveResponse.status}).`;
-
-      throw new TemplateDownloadError(statusDetail);
-    }
-
-    const zipBytes = await readBoundedResponseBytes(archiveResponse, MAX_ARCHIVE_BYTES);
-    const extractedFiles = extractArchiveFiles(zipBytes);
+    const { files: extractedFiles } = await loadGitHubTemplateArchive(repo, githubToken);
     const serialized = JSON.stringify(extractedFiles);
 
     const responseHeaders = {
