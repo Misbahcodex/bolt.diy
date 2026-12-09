@@ -579,6 +579,20 @@ function prefixSystemPrompt(messages, prefix) {
   });
 }
 
+export function toNonStreamingReplayPayload(capturedPayload, overrides = {}) {
+  const payload = {
+    ...capturedPayload,
+    ...overrides,
+    max_tokens: LIVE_MAX_OUTPUT_TOKENS,
+    stream: false,
+  };
+
+  // DeepSeek rejects `stream_options` when `stream` is false.
+  delete payload.stream_options;
+
+  return payload;
+}
+
 function buildOldBehaviorPayload(capturedPayload, { runId, step, oldPhase }) {
   const cloned = JSON.parse(JSON.stringify(capturedPayload));
   const lastMsg = cloned.messages[cloned.messages.length - 1];
@@ -607,14 +621,26 @@ function buildOldBehaviorPayload(capturedPayload, { runId, step, oldPhase }) {
     filteredTools = filteredTools.filter((t) => t?.function?.name !== 'agent_plan');
   }
 
-  return {
-    ...cloned,
+  return toNonStreamingReplayPayload(cloned, {
     tools: filteredTools,
     tool_choice: step === 1 ? { type: 'function', function: { name: 'agent_plan' } } : 'required',
     messages: messagesWithoutTail,
-    max_tokens: LIVE_MAX_OUTPUT_TOKENS,
-    stream: false,
-  };
+  });
+}
+
+function isExpectedCaptureToolChoiceError(error) {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+
+  const name = 'name' in error ? String(error.name) : '';
+  const msg = 'message' in error ? String(error.message) : '';
+
+  return (
+    name === 'ToolChoiceViolationError' ||
+    name === 'AI_ToolChoiceViolationError' ||
+    msg.includes('ToolChoiceViolationError')
+  );
 }
 
 async function defaultViteLoadModules() {
@@ -633,6 +659,9 @@ async function defaultViteLoadModules() {
     optimizeDeps: { noDiscovery: true },
   });
 
+  const loggerMod = await vite.ssrLoadModule('/app/utils/logger.ts');
+  loggerMod.logger?.setLevel?.('none');
+
   const [agentLoopMod, streamTextMod, pricingMod] = await Promise.all([
     vite.ssrLoadModule('/app/lib/.server/llm/agent-loop.ts'),
     vite.ssrLoadModule('/app/lib/.server/llm/stream-text.ts'),
@@ -643,6 +672,7 @@ async function defaultViteLoadModules() {
     ...agentLoopMod,
     ...streamTextMod,
     ...pricingMod,
+    logger: loggerMod.logger,
     close: () => vite.close(),
   };
 }
@@ -651,11 +681,13 @@ export async function buildCacheSimulationPayloads(options = {}) {
   const runId = options.runId ?? `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const loaded = options.loadModules ? await options.loadModules() : await defaultViteLoadModules();
 
-  const { buildAgentChatRequestConfig, streamText, estimateProviderTokenCostUsd } = loaded;
+  const { buildAgentChatRequestConfig, streamText, estimateProviderTokenCostUsd, logger } = loaded;
   const scenarios = buildRealisticStepScenarios();
   const originalFetch = globalThis.fetch;
 
   const capturedPayloads = [];
+
+  logger?.setLevel?.('none');
 
   try {
     const captureEnv = {
@@ -686,32 +718,41 @@ export async function buildCacheSimulationPayloads(options = {}) {
         thinkingEnabled: Boolean(options.thinkingEnabled),
       });
 
-      const execution = await streamText({
-        messages: scenario.messages,
-        env: captureEnv,
-        files: scenario.files,
-        chatMode: 'build',
-        agentMode: true,
-        userId: 'cache-check-sim',
-        endpoint: '/api/chat',
-        policyId: 'tier_2',
-        tier: 2,
-        skipRateLimit: true,
-        options: {
-          system: config.system,
-          tools: config.tools,
-          prepareStep: config.prepareStep,
-          stopWhen: isStepCount(1),
-        },
-      });
+      try {
+        const execution = await streamText({
+          messages: scenario.messages,
+          env: captureEnv,
+          files: scenario.files,
+          chatMode: 'build',
+          agentMode: true,
+          userId: 'cache-check-sim',
+          endpoint: '/api/chat',
+          policyId: 'tier_2',
+          tier: 2,
+          skipRateLimit: true,
+          options: {
+            system: config.system,
+            tools: config.tools,
+            prepareStep: config.prepareStep,
+            stopWhen: isStepCount(1),
+            onError: () => {
+              // Suppress AI SDK default console.error on expected step-1 ToolChoiceViolationError during dummy capture.
+            },
+          },
+        });
 
-      const reader = execution.stream.getReader();
+        const reader = execution.stream.getReader();
 
-      while (true) {
-        const { done } = await reader.read();
+        while (true) {
+          const { done } = await reader.read();
 
-        if (done) {
-          break;
+          if (done) {
+            break;
+          }
+        }
+      } catch (captureError) {
+        if (!capturedBody || !isExpectedCaptureToolChoiceError(captureError)) {
+          throw captureError;
         }
       }
 
@@ -719,9 +760,14 @@ export async function buildCacheSimulationPayloads(options = {}) {
         throw new Error(`Failed to capture request body for ${scenario.label}`);
       }
 
+      if (options.logCaptureSteps) {
+        console.log(`captured step ${scenario.step}`);
+      }
+
       capturedPayloads.push({ scenario, capturedBody });
     }
   } finally {
+    logger?.setLevel?.('info');
     globalThis.fetch = originalFetch;
 
     if (typeof loaded.close === 'function') {
@@ -734,12 +780,9 @@ export async function buildCacheSimulationPayloads(options = {}) {
   const stableSteps = capturedPayloads.map(({ scenario, capturedBody }) => ({
     step: scenario.step,
     label: scenario.label,
-    payload: {
-      ...capturedBody,
+    payload: toNonStreamingReplayPayload(capturedBody, {
       messages: prefixSystemPrompt(capturedBody.messages, stablePrefix),
-      max_tokens: LIVE_MAX_OUTPUT_TOKENS,
-      stream: false,
-    },
+    }),
   }));
 
   const oldSteps = capturedPayloads.map(({ scenario, capturedBody }) => ({
@@ -926,7 +969,7 @@ async function main() {
     return;
   }
 
-  const simulation = await buildCacheSimulationPayloads();
+  const simulation = await buildCacheSimulationPayloads({ logCaptureSteps: true });
   const { preflightEstimate, stableSteps, oldSteps, estimateProviderTokenCostUsd } = simulation;
 
   console.log(

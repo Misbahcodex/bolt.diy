@@ -36,6 +36,11 @@ describe('scripts/check-cache.mjs request builder and cost summary', () => {
 
     for (let index = 0; index < simulation.stableSteps.length; index++) {
       const current = simulation.stableSteps[index].payload;
+      const oldCurrent = simulation.oldSteps[index].payload;
+      expect(current.stream).toBe(false);
+      expect(oldCurrent.stream).toBe(false);
+      expect(current).not.toHaveProperty('stream_options');
+      expect(oldCurrent).not.toHaveProperty('stream_options');
       expect(JSON.stringify(current.tools)).toBe(stableTools0);
       expect(String(current.messages[0]?.content ?? '')).toBe(stableSystem0);
       expect(current.messages.at(-1)?.role).toBe('user');
@@ -106,5 +111,29 @@ describe('scripts/check-cache.mjs request builder and cost summary', () => {
     expect(comparison.old.steps2to8HitRatePct).toBeCloseTo(((1200 * 7) / 51700) * 100, 1);
     expect(comparison.stable.peakCostUsd).toBeLessThan(comparison.old.peakCostUsd);
     expect(comparison.percentSaved).toBeGreaterThan(50);
+  });
+
+  it('toNonStreamingReplayPayload deletes stream_options when setting stream=false and preserves tools, messages, and tool_choice', async () => {
+    const mod = await import('./check-cache.mjs');
+
+    const captured = {
+      model: 'deepseek-flash',
+      stream: true,
+      stream_options: { include_usage: true },
+      tools: [{ type: 'function', function: { name: 'agent_plan' } }],
+      tool_choice: { type: 'function', function: { name: 'agent_plan' } },
+      messages: [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: 'hi' },
+      ],
+    };
+
+    const replay = mod.toNonStreamingReplayPayload(captured);
+
+    expect(replay.stream).toBe(false);
+    expect('stream_options' in replay).toBe(false);
+    expect(replay.tools).toEqual(captured.tools);
+    expect(replay.tool_choice).toEqual(captured.tool_choice);
+    expect(replay.messages).toEqual(captured.messages);
   });
 });
