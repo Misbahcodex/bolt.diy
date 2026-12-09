@@ -61,9 +61,11 @@ export const GATEWAY_PROVIDER_DEFINITIONS: Record<ManagedProviderId, GatewayProv
     envModelName: 'ANTHROPIC_MODEL',
 
     /*
-     * Claude 3.5 Sonnet (Oct 2024 snapshot): 200K context, 8,192 native max output (note: snapshot retired Oct 28, 2025).
+     * Claude 3.5 Sonnet (Oct 2024 snapshot): 200K context, 8,192 native max output.
+     * Deprecated Aug 13, 2025 and retired Oct 28, 2025. Disabled as a default until updated.
      * Source: https://platform.claude.com/docs/en/release-notes/overview
      */
+    disabled: true,
     maxContextTokens: 200_000,
     maxOutputTokens: 8_192,
   },
@@ -76,9 +78,11 @@ export const GATEWAY_PROVIDER_DEFINITIONS: Record<ManagedProviderId, GatewayProv
     envModelName: 'MOONSHOT_MODEL',
 
     /*
-     * Moonshot Kimi Latest (legacy 128K alias, deprecated on platform.kimi.ai); kept at 8,192 output.
+     * Moonshot Kimi Latest (legacy 128K alias): deprecated on platform.kimi.ai in favor of kimi-k3*.
+     * Kept at 8,192 output and disabled as a default until migrated.
      * Source: https://platform.kimi.ai/docs/models
      */
+    disabled: true,
     maxContextTokens: 128_000,
     maxOutputTokens: 8_192,
   },
@@ -430,6 +434,13 @@ export function resolveGatewayTargets(
       : undefined;
 
     const configuredModel = tierModelVar ?? specMap.get(providerId) ?? readServerEnvVar(def.envModelName, serverEnv);
+
+    if (def.disabled && !configuredModel) {
+      logger.warn(
+        `Skipping disabled/retired default model "${def.defaultModel}" for provider "${providerId}" without an explicit active model override.`,
+      );
+      continue;
+    }
 
     let modelId = configuredModel ?? def.defaultModel;
 

@@ -2000,11 +2000,13 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
       });
       expect(GATEWAY_PROVIDER_DEFINITIONS.anthropic).toMatchObject({
         defaultModel: 'claude-3-5-sonnet-20241022',
+        disabled: true,
         maxContextTokens: 200_000,
         maxOutputTokens: 8_192,
       });
       expect(GATEWAY_PROVIDER_DEFINITIONS.moonshot).toMatchObject({
         defaultModel: 'kimi-latest',
+        disabled: true,
         maxContextTokens: 128_000,
         maxOutputTokens: 8_192,
       });
@@ -2013,6 +2015,39 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
         maxContextTokens: 200_000,
         maxOutputTokens: 16_384,
       });
+    });
+
+    it('returns DeepSeek only when only DEEPSEEK_API_KEY is configured, and skips disabled defaults unless explicitly overridden', () => {
+      for (const policy of ['mvp_default', 'tier_1', 'tier_2', 'tier_3'] as const) {
+        const deepseekOnly = resolveGatewayTargets({ DEEPSEEK_API_KEY: DEEPSEEK_SENTINEL_KEY }, policy);
+        expect(deepseekOnly.map((t) => `${t.providerId}:${t.modelId}`)).toEqual(['deepseek:deepseek-flash']);
+      }
+
+      const withRetiredKeys = resolveGatewayTargets(
+        {
+          DEEPSEEK_API_KEY: DEEPSEEK_SENTINEL_KEY,
+          MOONSHOT_API_KEY: 'sk-moonshot-test',
+          ANTHROPIC_API_KEY: 'sk-ant-test',
+        },
+        'tier_3',
+      );
+      expect(withRetiredKeys.map((t) => `${t.providerId}:${t.modelId}`)).toEqual(['deepseek:deepseek-flash']);
+
+      const withExplicitActiveModels = resolveGatewayTargets(
+        {
+          DEEPSEEK_API_KEY: DEEPSEEK_SENTINEL_KEY,
+          MOONSHOT_API_KEY: 'sk-moonshot-test',
+          MOONSHOT_MODEL: 'kimi-k3.1-pro',
+          ANTHROPIC_API_KEY: 'sk-ant-test',
+          ANTHROPIC_MODEL: 'claude-sonnet-4-20250514',
+        },
+        'tier_3',
+      );
+      expect(withExplicitActiveModels.map((t) => `${t.providerId}:${t.modelId}`)).toEqual([
+        'deepseek:deepseek-flash',
+        'moonshot:kimi-k3.1-pro',
+        'anthropic:claude-sonnet-4-20250514',
+      ]);
     });
 
     it('uses 30s default connect timeout, 60s when thinking/reasoning is enabled, and never aborts a slow stream once first byte arrives', async () => {

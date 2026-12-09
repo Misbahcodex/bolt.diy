@@ -32,6 +32,7 @@ export interface GatewayProviderDefinition {
   envBaseUrlName?: string;
   maxContextTokens: number;
   maxOutputTokens: number;
+  disabled?: boolean;
 }
 
 export interface ResolvedGatewayTarget {
