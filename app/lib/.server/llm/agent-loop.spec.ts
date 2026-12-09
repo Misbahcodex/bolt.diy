@@ -331,4 +331,82 @@ describe('agent plan and completion tools', () => {
     const staticCompleted = await staticLoop.tools.agent_complete.execute!(completion, executeOptions);
     expect(staticCompleted).toMatchObject({ completed: true });
   });
+
+  it('uses toolChoice auto with trailing agent_plan instruction when thinkingEnabled is true and keeps skip-plan safety', async () => {
+    const loop = createAgentLoopTools([user], true, true, ['project_read_file', 'project_write_file'], {
+      thinkingEnabled: true,
+    });
+
+    const step1 = loop.prepareStep({ steps: [] });
+    expect(step1.toolChoice).toBe('auto');
+    expect(step1.messages?.at(-1)).toMatchObject({
+      role: 'user',
+      content: [{ type: 'text', text: expect.stringContaining('Call agent_plan first') }],
+    });
+
+    const plannedLoop = createAgentLoopTools(
+      [user, { role: 'assistant', parts: [part('agent_plan', { plan })] }],
+      true,
+      true,
+      ['project_write_file'],
+      { thinkingEnabled: true },
+    );
+
+    const step2 = plannedLoop.prepareStep({ steps: [] });
+    expect(step2.toolChoice).toBe('auto');
+
+    const readyMessages: AnyMessage[] = [
+      user,
+      {
+        role: 'assistant',
+        parts: [
+          part('agent_plan', { plan }),
+          part('project_patch_file', { patched: true }, 'edit'),
+          part(
+            'project_run_command',
+            { processId: 'server', purpose: 'run', status: 'running', previewReady: true },
+            'run',
+          ),
+          part(
+            'project_run_command',
+            { processId: 'check', purpose: 'test', status: 'exited', exitCode: 0, previewReady: true },
+            'check',
+          ),
+          part('agent_complete', { completed: true }),
+        ],
+      },
+    ];
+    const readyLoop = createAgentLoopTools(readyMessages, true, true, ['project_write_file'], {
+      thinkingEnabled: true,
+    });
+    expect(readyLoop.prepareStep({ steps: [] }).toolChoice).toBe('none');
+
+    const forcedStopLoop = createAgentLoopTools([user], true, true, ['project_write_file'], {
+      thinkingEnabled: true,
+      forceStop: true,
+    });
+    expect(forcedStopLoop.prepareStep({ steps: [] }).toolChoice).toBe('none');
+
+    // If the model skips agent_plan under auto toolChoice and calls agent_complete, the gate still rejects it.
+    const skippedPlanLoop = createAgentLoopTools(
+      [
+        user,
+        {
+          role: 'assistant',
+          parts: [part('project_write_file', { path: 'index.html', written: true, changed: true })],
+        },
+      ],
+      true,
+      false,
+      ['project_write_file'],
+      {
+        thinkingEnabled: true,
+        projectInfo: { hasPackageJson: false, scripts: {}, hasTypeScript: false, hasRootIndexHtml: true },
+      },
+    );
+    expect(await skippedPlanLoop.tools.agent_complete.execute!(completion, executeOptions)).toMatchObject({
+      completed: false,
+      error: expect.stringContaining('agent_plan'),
+    });
+  });
 });

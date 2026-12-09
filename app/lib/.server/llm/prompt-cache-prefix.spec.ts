@@ -22,7 +22,7 @@ const testUser: User = {
   email_confirmed_at: '2026-12-01T00:01:00.000Z',
 };
 
-function createTestContext() {
+function createTestContext(extraEnv?: Record<string, string>) {
   return Object.assign(new RouterContextProvider(), {
     clientAddress: '127.0.0.1',
     cloudflare: {
@@ -33,6 +33,7 @@ function createTestContext() {
         SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test_role_key',
         ORIX_ENFORCE_CREDITS: 'false',
         ORIX_AUTOPILOT_CLASSIFIER: 'disabled',
+        ...extraEnv,
       },
     },
   });
@@ -605,5 +606,136 @@ describe('Prompt-cache prefix stability across steps and HTTP continuations', ()
 
     // Response messages do NOT contain synthetic tail messages
     expect(JSON.stringify(result.response.messages)).not.toContain('completion gate accepted');
+  });
+
+  it('uses auto tool_choice on Step 1 & Step 2 when DeepSeek thinking is enabled (ORIX_DEEPSEEK_THINKING / ORIX_TIER_3_DEEPSEEK_THINKING) and stays safe if agent_plan is skipped', async () => {
+    setupMockSupabase();
+
+    const capturedPayloads: DeepSeekPayload[] = [];
+
+    const responses = [
+      // Even if Step 1 model skips agent_plan and writes a file, server must not send named/required tool_choice.
+      makeToolCallSseResponse([
+        {
+          id: 'call_write_skip_plan',
+          name: 'project_write_file',
+          arguments: { path: 'index.html', content: '<h1>Direct write</h1>' },
+        },
+      ]),
+    ];
+
+    fetchMock.mockImplementation(async (_url, init) => {
+      capturedPayloads.push(JSON.parse(String(init?.body ?? '{}')) as DeepSeekPayload);
+
+      const next = responses.shift();
+
+      if (!next) {
+        throw new Error('Unexpected fetch call');
+      }
+
+      return next;
+    });
+
+    const { queryRoute } = createStaticHandler([{ path: '/api/chat', action: chatRoute.action }]);
+    const baseContext = createTestContext({ ORIX_TIER_3_DEEPSEEK_THINKING: 'enabled' });
+
+    const res1 = (await queryRoute(
+      new Request('https://orix.dev/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+        body: JSON.stringify({
+          chatMode: 'build',
+          agentMode: true,
+          deepReasoning: true,
+          messages: [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Build a landing page.' }] }],
+        }),
+      }),
+      { requestContext: baseContext },
+    )) as Response;
+    expect(res1.status).toBe(200);
+    await res1.text();
+
+    expect(capturedPayloads).toHaveLength(1);
+    expect(capturedPayloads[0].tool_choice).toBe('auto');
+
+    const tail1 = capturedPayloads[0].messages.at(-1);
+    expect(tail1?.role).toBe('user');
+    expect(JSON.stringify(tail1?.content)).toContain('Call agent_plan first');
+
+    // Step 2 continuation after the model skipped agent_plan still instructs agent_plan and uses auto.
+    capturedPayloads.length = 0;
+    responses.push(
+      makeToolCallSseResponse([
+        {
+          id: 'call_plan_after_skip',
+          name: 'agent_plan',
+          arguments: {
+            goal: 'Build a landing page',
+            steps: ['Plan', 'Complete'],
+            criteria: [{ id: 'landing', description: 'Landing page created' }],
+            requiresPreview: false,
+          },
+        },
+      ]),
+      makeToolCallSseResponse([
+        {
+          id: 'call_complete_after_plan',
+          name: 'agent_complete',
+          arguments: { outcome: 'complete', summary: 'Done', criteria: [{ id: 'landing' }] },
+        },
+      ]),
+
+      // Final summary after agent_complete (requires 1 extra stop chunk)
+      new Response(
+        `data: ${JSON.stringify({
+          id: 'chatcmpl-done',
+          object: 'chat.completion.chunk',
+          model: 'deepseek-flash',
+          choices: [{ index: 0, delta: { role: 'assistant', content: 'Landing page built.' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 1200, completion_tokens: 10, prompt_cache_hit_tokens: 1100, total_tokens: 1210 },
+        })}\n\ndata: [DONE]\n\n`,
+        { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } },
+      ),
+    );
+
+    const envContext = createTestContext({ ORIX_DEEPSEEK_THINKING: 'enabled' });
+
+    const res2 = (await queryRoute(
+      new Request('https://orix.dev/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+        body: JSON.stringify({
+          chatMode: 'build',
+          agentMode: true,
+          turnId: '11111111-1111-4111-8111-111111111111',
+          files: {
+            '/home/project/index.html': { type: 'file', content: '<h1>Direct write</h1>' },
+          },
+          messages: [
+            { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Build a landing page.' }] },
+            {
+              id: 'a1',
+              role: 'assistant',
+              parts: [
+                {
+                  type: 'tool-project_write_file',
+                  toolCallId: 'call_write_skip_plan',
+                  state: 'output-available',
+                  input: { path: 'index.html', content: '<h1>Direct write</h1>' },
+                  output: { path: 'index.html', written: true, changed: true },
+                },
+              ],
+            },
+          ],
+        }),
+      }),
+      { requestContext: envContext },
+    )) as Response;
+    expect(res2.status).toBe(200);
+    await res2.text();
+
+    expect(capturedPayloads.length).toBeGreaterThanOrEqual(2);
+    expect(capturedPayloads[0].tool_choice).toBe('auto');
+    expect(capturedPayloads[1].tool_choice).toBe('auto');
   });
 });

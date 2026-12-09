@@ -31,6 +31,9 @@ export interface CreateAgentLoopOptions {
   files?: Record<string, { type?: string; content?: string } | undefined>;
   tailPrompt?: string;
   forceStop?: boolean;
+
+  /** True when the active request enables DeepSeek thinking or a reasoning model that rejects forced tool_choice. */
+  thinkingEnabled?: boolean;
 }
 
 /** Plan and completion tools execute on the server; project effects remain in the browser. */
@@ -196,6 +199,9 @@ export function createAgentLoopTools<TaskToolName extends string = never>(
       });
 
       const guidance = [
+        !progress.plan && options?.thinkingEnabled
+          ? 'Call agent_plan first before using any other tool or writing code.'
+          : '',
         getAgentLoopInstructions(progress, liveProjectInfo),
         progress.status === 'pending' && !options?.forceStop
           ? 'Use the supplied tools interface to make actual tool calls. Never print tool-call JSON or a promise to act in place of calling a tool. Follow each tool input schema exactly.'
@@ -233,6 +239,11 @@ export function createAgentLoopTools<TaskToolName extends string = never>(
       }
 
       if (progress.status === 'inactive') {
+        return { ...tailPatch, toolChoice: 'auto' as const };
+      }
+
+      // Thinking/reasoning modes (e.g. DeepSeek thinking) return HTTP 400 for named or required tool_choice.
+      if (options?.thinkingEnabled) {
         return { ...tailPatch, toolChoice: 'auto' as const };
       }
 

@@ -5,6 +5,7 @@ import {
   PUBLIC_GATEWAY_PROVIDER_LABEL,
   redactSensitiveText,
   resolveAutoPilotRoute,
+  resolveDeepSeekThinkingType,
   tierToPolicyId,
   type AutoPilotRoutingDecision,
 } from '~/lib/.server/ai-gateway';
@@ -35,7 +36,7 @@ import {
 import { getTurnLimits } from '~/lib/.server/billing/turns';
 import { createAgentLoopTools } from '~/lib/.server/llm/agent-loop';
 import { createAgentStreamRecovery } from '~/lib/.server/llm/agent-stream';
-import { MAX_RESPONSE_SEGMENTS, MAX_TOKENS, type FileMap } from '~/lib/.server/llm/constants';
+import { isReasoningModel, MAX_RESPONSE_SEGMENTS, MAX_TOKENS, type FileMap } from '~/lib/.server/llm/constants';
 import { getRecentChatStart, shouldOptimizeRequestContext } from '~/lib/.server/llm/context-optimization';
 import { createSummary } from '~/lib/.server/llm/create-summary';
 import { repairProjectPatchCall } from '~/lib/.server/llm/project-tool-input';
@@ -654,6 +655,12 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
             ? buildCompletionNudgePrompt(serverCompletion.missing)
             : '';
 
+        const latestByokModel =
+          !managedMode && latestUserMessage ? extractPropertiesFromMessage(latestUserMessage).model : '';
+        const thinkingEnabled = managedMode
+          ? resolveDeepSeekThinkingType(cloudflareEnv, autoPilotDecision?.tier) === 'enabled'
+          : isReasoningModel(latestByokModel);
+
         const agentLoop = createAgentLoopTools(
           processedMessages,
           agentLoopEnabled,
@@ -664,6 +671,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
             maxSteps: stepBudgets.effectiveMaxAgentSteps,
             forceStop,
             tailPrompt: activeNudgePrompt || undefined,
+            thinkingEnabled,
           },
         );
 
