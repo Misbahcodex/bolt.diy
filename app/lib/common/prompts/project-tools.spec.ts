@@ -19,6 +19,8 @@ describe('native tool prompt', () => {
     expect(prompt).not.toContain('<boltAction');
     expect(prompt).not.toContain('bespoke masterpieces');
     expect(prompt).toContain('row-level security');
+    expect(prompt).toContain('index.html + css + js');
+    expect(prompt).toContain('Vite/React with package.json');
   });
 
   it('retains the legacy prompt for builds without project tools', () => {

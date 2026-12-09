@@ -75,12 +75,14 @@ import {
   formatBootstrapInstallError,
   hasIncompleteClientToolCalls,
   hasProjectNodeModules,
+  hasRootIndexHtml,
   shouldBootstrapProject,
 } from '~/utils/projectBootstrap';
 import { resolveProjectCallContext } from '~/utils/projectCallContext';
 import { detectProjectCommands, type ProjectCommands } from '~/utils/projectCommands';
 import { createSampler } from '~/utils/sampler';
 import { getTemplates, selectStarterTemplate } from '~/utils/selectStarterTemplate';
+import { buildStaticServerCommand, STATIC_PREVIEW_PORT } from '~/utils/staticServer';
 
 const logger = createScopedLogger('Chat');
 
@@ -328,6 +330,7 @@ export const ChatImpl = memo(
     const turnPendingBootstrapRef = useRef(false);
     const lastInstalledPackageJsonRef = useRef<string | undefined>(undefined);
     const baselinePackageJsonPromiseRef = useRef<Promise<void> | null>(null);
+    const activeStaticServerProcessIdRef = useRef<string | undefined>(undefined);
 
     const resetTurnTracking = useCallback(() => {
       activeTurnIdRef.current = null;
@@ -850,6 +853,7 @@ export const ChatImpl = memo(
         turnPendingBootstrapRef.current = false;
         lastInstalledPackageJsonRef.current = undefined;
         baselinePackageJsonPromiseRef.current = null;
+        activeStaticServerProcessIdRef.current = undefined;
       }
     }, [chatChanged, resetTurnTracking]);
 
@@ -946,6 +950,7 @@ export const ChatImpl = memo(
 
           const decision = shouldBootstrapProject({
             packageJsonContent: rootPackage?.content,
+            hasRootIndexHtml: hasRootIndexHtml(filesMap),
             isStreaming: false,
             hasPendingContinuation: false,
             isTurnActive: false,
@@ -954,11 +959,105 @@ export const ChatImpl = memo(
             hasReadyPreview: workbenchStore.previews.get().some((preview) => preview.ready),
             hasRunningDevServer: processSnapshot.hasRunningDevServer || hasRunningArtifactDev,
             hasRunningInstall: processSnapshot.hasRunningInstall || hasRunningArtifactInstall,
+            hasRunningStaticServer:
+              Boolean(processSnapshot.hasRunningStaticServer) || Boolean(activeStaticServerProcessIdRef.current),
             hasNodeModules,
             lastInstalledPackageJson: processSnapshot.lastInstalledPackageJson ?? lastInstalledPackageJsonRef.current,
           });
 
           if (decision === 'none') {
+            return;
+          }
+
+          const callContext = { generation: runGeneration, chatId: runChatId };
+
+          if (decision === 'static-serve') {
+            const staticCommand = buildStaticServerCommand(STATIC_PREVIEW_PORT);
+
+            setProgressAnnotations([
+              {
+                type: 'progress',
+                label: 'bootstrap-dev',
+                status: 'in-progress',
+                order: 2,
+                message: 'Starting preview...',
+              },
+            ]);
+
+            try {
+              const staticResult = (await callProjectMcpTool(
+                'project_run_command',
+                { command: staticCommand, purpose: 'run' },
+                callContext,
+              )) as { isError?: boolean; structuredContent?: Record<string, unknown> };
+
+              const staticDetails = staticResult.structuredContent;
+              const staticExitCode = typeof staticDetails?.exitCode === 'number' ? staticDetails.exitCode : undefined;
+
+              setProgressAnnotations([]);
+
+              if (staticResult.isError || (staticExitCode !== undefined && staticExitCode !== 0)) {
+                const formatted = formatBootstrapInstallError(
+                  staticCommand,
+                  staticExitCode,
+                  typeof staticDetails?.output === 'string' ? staticDetails.output : undefined,
+                  typeof staticDetails?.error === 'string' ? staticDetails.error : 'Failed to start static preview.',
+                );
+                workbenchStore.actionAlert.set({
+                  type: 'error',
+                  title: 'Preview Server Failed',
+                  description: formatted.description,
+                  content: formatted.content,
+                  source: 'terminal',
+                });
+                toast.error('Preview Server Failed');
+
+                return;
+              }
+
+              if (staticDetails?.status === 'running' && typeof staticDetails?.processId === 'string') {
+                activeStaticServerProcessIdRef.current = staticDetails.processId;
+              }
+            } catch (staticError) {
+              setProgressAnnotations([]);
+
+              const formatted = formatBootstrapInstallError(
+                staticCommand,
+                undefined,
+                undefined,
+                staticError instanceof Error ? staticError.message : String(staticError),
+              );
+              workbenchStore.actionAlert.set({
+                type: 'error',
+                title: 'Preview Server Failed',
+                description: formatted.description,
+                content: formatted.content,
+                source: 'terminal',
+              });
+              toast.error('Preview Server Failed');
+            }
+
+            return;
+          }
+
+          const staticProcessIds = Array.from(
+            new Set([
+              ...(processSnapshot.runningStaticProcessIds ?? []),
+              ...(activeStaticServerProcessIdRef.current ? [activeStaticServerProcessIdRef.current] : []),
+            ]),
+          );
+
+          const stoppedStaticServer = staticProcessIds.length > 0;
+
+          for (const staticProcessId of staticProcessIds) {
+            await callProjectMcpTool('project_stop_process', { processId: staticProcessId }, callContext).catch(
+              () => undefined,
+            );
+          }
+
+          activeStaticServerProcessIdRef.current = undefined;
+
+          if (!isCurrentTurnStillIdle()) {
             return;
           }
 
@@ -977,7 +1076,6 @@ export const ChatImpl = memo(
           });
 
           const commands = await detectProjectCommands(projectFiles);
-          const callContext = { generation: runGeneration, chatId: runChatId };
 
           if (decision === 'install-and-dev' && commands.setupCommand) {
             setProgressAnnotations([
@@ -1066,7 +1164,7 @@ export const ChatImpl = memo(
           if (
             !commands.startCommand ||
             latestProcesses.hasRunningDevServer ||
-            workbenchStore.previews.get().some((preview) => preview.ready)
+            (!stoppedStaticServer && workbenchStore.previews.get().some((preview) => preview.ready))
           ) {
             setProgressAnnotations([]);
             return;

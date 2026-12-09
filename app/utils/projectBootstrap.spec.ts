@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { formatBootstrapInstallError, shouldBootstrapProject, type ProjectBootstrapState } from './projectBootstrap';
+import {
+  formatBootstrapInstallError,
+  hasRootIndexHtml,
+  shouldBootstrapProject,
+  type ProjectBootstrapState,
+} from './projectBootstrap';
 
 function makeReadyState(overrides: Partial<ProjectBootstrapState> = {}): ProjectBootstrapState {
   return {
     packageJsonContent: JSON.stringify({ name: 'demo', scripts: { dev: 'vite' } }),
+    hasRootIndexHtml: false,
     isStreaming: false,
     hasPendingContinuation: false,
     isTurnActive: false,
@@ -12,6 +18,7 @@ function makeReadyState(overrides: Partial<ProjectBootstrapState> = {}): Project
     hasReadyPreview: false,
     hasRunningDevServer: false,
     hasRunningInstall: false,
+    hasRunningStaticServer: false,
     hasNodeModules: false,
     lastInstalledPackageJson: undefined,
     ...overrides,
@@ -60,9 +67,56 @@ describe('shouldBootstrapProject', () => {
     ).toBe('dev-only');
   });
 
-  it('returns none when package.json is absent (e.g., plain HTML site)', () => {
-    expect(shouldBootstrapProject(makeReadyState({ packageJsonContent: undefined }))).toBe('none');
-    expect(shouldBootstrapProject(makeReadyState({ packageJsonContent: null }))).toBe('none');
+  it('returns none when package.json and index.html are both absent', () => {
+    expect(shouldBootstrapProject(makeReadyState({ packageJsonContent: undefined, hasRootIndexHtml: false }))).toBe(
+      'none',
+    );
+    expect(shouldBootstrapProject(makeReadyState({ packageJsonContent: null, hasRootIndexHtml: false }))).toBe('none');
+  });
+
+  it('returns static-serve when only root index.html exists, turn finished, and no preview/server is active', () => {
+    expect(shouldBootstrapProject(makeReadyState({ packageJsonContent: undefined, hasRootIndexHtml: true }))).toBe(
+      'static-serve',
+    );
+  });
+
+  it('prefers normal install/dev logic when both index.html and package.json exist', () => {
+    expect(shouldBootstrapProject(makeReadyState({ hasRootIndexHtml: true }))).toBe('install-and-dev');
+  });
+
+  it('returns none for static projects when static server is running, preview is ready, or turn is active/pending', () => {
+    expect(
+      shouldBootstrapProject(
+        makeReadyState({ packageJsonContent: undefined, hasRootIndexHtml: true, hasRunningStaticServer: true }),
+      ),
+    ).toBe('none');
+    expect(
+      shouldBootstrapProject(
+        makeReadyState({ packageJsonContent: undefined, hasRootIndexHtml: true, hasReadyPreview: true }),
+      ),
+    ).toBe('none');
+    expect(
+      shouldBootstrapProject(
+        makeReadyState({ packageJsonContent: undefined, hasRootIndexHtml: true, isTurnActive: true }),
+      ),
+    ).toBe('none');
+    expect(
+      shouldBootstrapProject(
+        makeReadyState({ packageJsonContent: undefined, hasRootIndexHtml: true, hasPendingContinuation: true }),
+      ),
+    ).toBe('none');
+  });
+
+  it('returns install-and-dev when a static server was running and package.json is later added', () => {
+    expect(
+      shouldBootstrapProject(
+        makeReadyState({
+          hasRootIndexHtml: true,
+          hasRunningStaticServer: true,
+          hasReadyPreview: true,
+        }),
+      ),
+    ).toBe('install-and-dev');
   });
 
   it('returns none while streaming, continuation is pending, or turn is still active', () => {
@@ -99,5 +153,16 @@ describe('formatBootstrapInstallError', () => {
     expect(result.description).toContain('npm ERR! Could not resolve dependency: react@19');
     expect(result.description).not.toContain('\x1b[');
     expect(result.content).toContain('npm install --no-audit --no-fund');
+  });
+});
+
+describe('hasRootIndexHtml', () => {
+  it('detects root index.html only and ignores nested html files', () => {
+    expect(
+      hasRootIndexHtml({ '/home/project/index.html': { type: 'file', content: '<h1>Hi</h1>', isBinary: false } }),
+    ).toBe(true);
+    expect(
+      hasRootIndexHtml({ '/home/project/sub/index.html': { type: 'file', content: '<h1>Sub</h1>', isBinary: false } }),
+    ).toBe(false);
   });
 });

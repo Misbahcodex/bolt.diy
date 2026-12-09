@@ -13,6 +13,7 @@ import { WORK_DIR } from '~/utils/constants';
 import { path } from '~/utils/path';
 import { findRootPackageJson } from '~/utils/projectBootstrap';
 import type { ProjectCommands } from '~/utils/projectCommands';
+import { isStaticServerCommand } from '~/utils/staticServer';
 
 const MAX_TEXT_BYTES = 256_000;
 const MAX_OUTPUT_CHARS = 32_000;
@@ -32,6 +33,8 @@ interface ProcessRecord {
 export interface ProjectProcessSnapshot {
   hasRunningInstall: boolean;
   hasRunningDevServer: boolean;
+  hasRunningStaticServer?: boolean;
+  runningStaticProcessIds?: string[];
   lastInstalledPackageJson?: string;
 }
 
@@ -44,7 +47,15 @@ function isInstallProcess(record: Pick<ProcessRecord, 'command' | 'purpose'>): b
   return record.purpose === 'install' || (record.purpose === 'other' && INSTALL_CMD_PATTERN.test(record.command));
 }
 
+function isStaticProcess(record: Pick<ProcessRecord, 'command'>): boolean {
+  return isStaticServerCommand(record.command);
+}
+
 function isDevProcess(record: Pick<ProcessRecord, 'command' | 'purpose'>): boolean {
+  if (isStaticProcess(record)) {
+    return false;
+  }
+
   return record.purpose === 'run' || (record.purpose === 'other' && DEV_CMD_PATTERN.test(record.command));
 }
 
@@ -978,11 +989,17 @@ export async function createProjectMcpBridge() {
   return {
     generation: () => bridgeProjectGeneration,
     getProcessSnapshot(): ProjectProcessSnapshot {
-      const records = [...processes.values()];
+      const entries = [...processes.entries()];
+
+      const runningStaticProcessIds = entries
+        .filter(([, record]) => record.exitCode === undefined && isStaticProcess(record))
+        .map(([id]) => id);
 
       return {
-        hasRunningInstall: records.some((record) => record.exitCode === undefined && isInstallProcess(record)),
-        hasRunningDevServer: records.some((record) => record.exitCode === undefined && isDevProcess(record)),
+        hasRunningInstall: entries.some(([, record]) => record.exitCode === undefined && isInstallProcess(record)),
+        hasRunningDevServer: entries.some(([, record]) => record.exitCode === undefined && isDevProcess(record)),
+        hasRunningStaticServer: runningStaticProcessIds.length > 0,
+        runningStaticProcessIds,
         lastInstalledPackageJson,
       };
     },

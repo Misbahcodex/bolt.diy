@@ -4,10 +4,11 @@ import { getMessageParts } from '~/lib/persistence/messageMigration';
 import type { FileMap } from '~/lib/stores/files';
 import { WORK_DIR } from '~/utils/constants';
 
-export type BootstrapAction = 'none' | 'install-and-dev' | 'dev-only';
+export type BootstrapAction = 'none' | 'install-and-dev' | 'dev-only' | 'static-serve';
 
 export interface ProjectBootstrapState {
   packageJsonContent?: string | null;
+  hasRootIndexHtml?: boolean;
   isStreaming: boolean;
   hasPendingContinuation: boolean;
   isTurnActive: boolean;
@@ -16,6 +17,7 @@ export interface ProjectBootstrapState {
   hasReadyPreview: boolean;
   hasRunningDevServer: boolean;
   hasRunningInstall: boolean;
+  hasRunningStaticServer?: boolean;
   hasNodeModules: boolean;
   lastInstalledPackageJson?: string | null;
 }
@@ -34,10 +36,6 @@ const INCOMPLETE_TOOL_STATES = new Set([
  * once a chat turn has fully settled.
  */
 export function shouldBootstrapProject(state: ProjectBootstrapState): BootstrapAction {
-  if (state.packageJsonContent == null) {
-    return 'none';
-  }
-
   if (state.isStreaming || state.hasPendingContinuation || state.isTurnActive) {
     return 'none';
   }
@@ -46,7 +44,19 @@ export function shouldBootstrapProject(state: ProjectBootstrapState): BootstrapA
     return 'none';
   }
 
-  if (state.hasReadyPreview || state.hasRunningDevServer || state.hasRunningInstall) {
+  if (state.hasRunningDevServer || state.hasRunningInstall) {
+    return 'none';
+  }
+
+  if (state.packageJsonContent == null) {
+    if (!state.hasRootIndexHtml || state.hasReadyPreview || state.hasRunningStaticServer) {
+      return 'none';
+    }
+
+    return 'static-serve';
+  }
+
+  if (state.hasReadyPreview && !state.hasRunningStaticServer) {
     return 'none';
   }
 
@@ -58,6 +68,23 @@ export function shouldBootstrapProject(state: ProjectBootstrapState): BootstrapA
   }
 
   return 'dev-only';
+}
+
+/**
+ * Return true if an `index.html` file exists directly at the project root.
+ */
+export function hasRootIndexHtml(files: FileMap): boolean {
+  const workDirPrefix = `${WORK_DIR}/`;
+
+  return Object.entries(files).some(([fullPath, entry]) => {
+    if (entry?.type !== 'file') {
+      return false;
+    }
+
+    const relativePath = fullPath.startsWith(workDirPrefix) ? fullPath.slice(workDirPrefix.length) : fullPath;
+
+    return relativePath === 'index.html';
+  });
 }
 
 /**

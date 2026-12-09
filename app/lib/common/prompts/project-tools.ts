@@ -7,7 +7,7 @@ export function getProjectToolPrompt({ cwd, designScheme, supabase }: PromptOpti
 <project_environment>
 Working directory: ${cwd}. Paths supplied to project tools are relative to this directory; use "." to list the root.
 The runtime is WebContainer: Node.js, JavaScript and WebAssembly are supported. Native binaries, native compilers, Git, pip packages and Supabase CLI are unavailable.
-Preserve the existing framework, dependencies and project structure. Keep the starter build configuration as provided unless a requested feature needs a change. Prefer Vite for a new web project unless the user requests another stack.
+Preserve the existing framework, dependencies and project structure. Keep the starter build configuration as provided unless a requested feature needs a change. For a simple static site use plain index.html + css + js (no build tools needed); for anything with components, routing, or npm packages use Vite/React with package.json.
 </project_environment>
 
 <project_mcp_workflow>

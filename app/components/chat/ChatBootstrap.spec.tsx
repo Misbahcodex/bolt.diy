@@ -603,8 +603,19 @@ describe('Post-turn project bootstrap in Chat.client.tsx', () => {
     expect(mockCallProjectTool.mock.calls.filter(([name]) => name === 'project_run_command')).toHaveLength(0);
   });
 
-  it('does nothing for a plain HTML site with no package.json', async () => {
+  it('starts an inline static preview server for a plain HTML site with root index.html and no package.json', async () => {
     let chatPostCount = 0;
+
+    const staticGate = Promise.withResolvers<void>();
+
+    const defaultImpl = mockCallProjectTool.getMockImplementation()!;
+    mockCallProjectTool.mockImplementation(async (name: string, args: Record<string, unknown>, ...rest: unknown[]) => {
+      if (name === 'project_run_command' && args.purpose === 'run') {
+        await staticGate.promise;
+      }
+
+      return defaultImpl(name, args, ...rest);
+    });
 
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -646,11 +657,208 @@ describe('Post-turn project bootstrap in Chat.client.tsx', () => {
     submitPrompt('Make a static HTML page');
 
     await waitFor(() => expect(chatPostCount).toBe(2), { timeout: 5000 });
-    await screen.findByText('Created index.html.');
+    expect(await screen.findByText('Starting preview...')).toBeInTheDocument();
+    staticGate.resolve();
+
+    await waitFor(() => {
+      const runCalls = mockCallProjectTool.mock.calls.filter(([name]) => name === 'project_run_command');
+      expect(runCalls).toHaveLength(1);
+      expect(runCalls[0][1]).toMatchObject({
+        purpose: 'run',
+        command: expect.stringMatching(/^node -e /),
+      });
+    });
+
+    // No helper server file is added to the user project files
+    expect(Object.keys(mockFilesAtom.get())).toEqual(['/home/project/index.html']);
+  });
+
+  it('does nothing when neither package.json nor root index.html exists', async () => {
+    let chatPostCount = 0;
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.includes('/api/chat') && init?.method?.toUpperCase() === 'POST') {
+        chatPostCount += 1;
+
+        if (chatPostCount === 1) {
+          return sseResponse([
+            { type: 'start', messageId: 'msg-readme' },
+            { type: 'data-turn', data: { turnId: 'turn-readme', status: 'active' }, transient: true },
+            { type: 'start-step' },
+            {
+              type: 'tool-input-available',
+              toolCallId: 'tc_readme',
+              toolName: 'project_write_file',
+              input: { path: 'README.md', content: '# Notes' },
+            },
+            { type: 'finish-step' },
+            { type: 'finish' },
+          ]);
+        }
+
+        return sseResponse([
+          { type: 'start', messageId: 'msg-readme' },
+          { type: 'start-step' },
+          { type: 'text-start', id: 'txt-r' },
+          { type: 'text-delta', id: 'txt-r', delta: 'Wrote README.md.' },
+          { type: 'text-end', id: 'txt-r' },
+          { type: 'finish-step' },
+          { type: 'finish' },
+        ]);
+      }
+
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    renderChat();
+    submitPrompt('Create notes markdown');
+
+    await waitFor(() => expect(chatPostCount).toBe(2), { timeout: 5000 });
+    await screen.findByText('Wrote README.md.');
     await new Promise((resolve) => setTimeout(resolve, 100));
 
-    expect(mockFilesAtom.get()['/home/project/index.html']).toBeDefined();
     expect(mockCallProjectTool.mock.calls.filter(([name]) => name === 'project_run_command')).toHaveLength(0);
+  });
+
+  it('stops the static server and runs install + dev when package.json is later added', async () => {
+    let chatPostCount = 0;
+
+    mockFilesAtom.set({
+      '/home/project/index.html': { type: 'file', content: '<!doctype html><html></html>', isBinary: false },
+    });
+    mockPreviewsAtom.set([{ port: 3000, ready: true, baseUrl: 'http://localhost:3000' }]);
+
+    let processState = {
+      hasRunningInstall: false,
+      hasRunningDevServer: false,
+      hasRunningStaticServer: true,
+      runningStaticProcessIds: ['p-static-1'],
+      lastInstalledPackageJson: undefined as string | undefined,
+    };
+    mockGetProjectProcessSnapshot.mockImplementation(() => processState);
+
+    const defaultImpl = mockCallProjectTool.getMockImplementation()!;
+    mockCallProjectTool.mockImplementation(async (name: string, args: Record<string, unknown>, ...rest: unknown[]) => {
+      if (name === 'project_stop_process' && args.processId === 'p-static-1') {
+        processState = { ...processState, hasRunningStaticServer: false, runningStaticProcessIds: [] };
+        mockPreviewsAtom.set([]);
+
+        return { structuredContent: { processId: 'p-static-1', stopped: true } };
+      }
+
+      return defaultImpl(name, args, ...rest);
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.includes('/api/chat') && init?.method?.toUpperCase() === 'POST') {
+        chatPostCount += 1;
+
+        if (chatPostCount === 1) {
+          return sseResponse([
+            { type: 'start', messageId: 'msg-upgrade-vite' },
+            { type: 'data-turn', data: { turnId: 'turn-up', status: 'active' }, transient: true },
+            { type: 'start-step' },
+            {
+              type: 'tool-input-available',
+              toolCallId: 'tc_pkg_add',
+              toolName: 'project_write_file',
+              input: { path: 'package.json', content: PACKAGE_JSON },
+            },
+            { type: 'finish-step' },
+            { type: 'finish' },
+          ]);
+        }
+
+        return sseResponse([
+          { type: 'start', messageId: 'msg-upgrade-vite' },
+          { type: 'start-step' },
+          { type: 'text-start', id: 'txt-u' },
+          { type: 'text-delta', id: 'txt-u', delta: 'Added package.json.' },
+          { type: 'text-end', id: 'txt-u' },
+          { type: 'finish-step' },
+          { type: 'finish' },
+        ]);
+      }
+
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    renderChat();
+    submitPrompt('Upgrade to Vite');
+
+    await waitFor(() => expect(chatPostCount).toBe(2), { timeout: 5000 });
+
+    await waitFor(() => {
+      const stopCalls = mockCallProjectTool.mock.calls.filter(([name]) => name === 'project_stop_process');
+      expect(stopCalls).toHaveLength(1);
+      expect(stopCalls[0][1]).toEqual({ processId: 'p-static-1' });
+
+      const runCalls = mockCallProjectTool.mock.calls.filter(([name]) => name === 'project_run_command');
+      expect(runCalls).toHaveLength(2);
+      expect(runCalls[0][1]).toMatchObject({ command: 'npm install --no-audit --no-fund', purpose: 'install' });
+      expect(runCalls[1][1]).toMatchObject({ command: 'npm run dev', purpose: 'run' });
+    });
+  });
+
+  it('shows a clear error message if starting the static preview server fails', async () => {
+    let chatPostCount = 0;
+
+    mockFilesAtom.set({
+      '/home/project/index.html': { type: 'file', content: '<!doctype html><html></html>', isBinary: false },
+    });
+
+    mockCallProjectTool.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+      if (name === 'project_run_command') {
+        return {
+          isError: true,
+          structuredContent: {
+            processId: 'p-static-fail',
+            command: args.command,
+            purpose: 'run',
+            status: 'exited',
+            exitCode: 1,
+            isError: true,
+            error: 'Command exited with code 1.',
+            output: 'Error: listen EADDRINUSE: address already in use 0.0.0.0:3000',
+          },
+        };
+      }
+
+      return { structuredContent: {} };
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.includes('/api/chat') && init?.method?.toUpperCase() === 'POST') {
+        chatPostCount += 1;
+
+        return sseResponse([
+          { type: 'start', messageId: 'msg-static-fail' },
+          { type: 'start-step' },
+          { type: 'text-start', id: 'txt-sf' },
+          { type: 'text-delta', id: 'txt-sf', delta: 'Ready to preview.' },
+          { type: 'text-end', id: 'txt-sf' },
+          { type: 'finish-step' },
+          { type: 'finish' },
+        ]);
+      }
+
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    renderChat();
+    submitPrompt('Preview site');
+
+    await waitFor(() => expect(chatPostCount).toBe(1), { timeout: 5000 });
+
+    await waitFor(() => {
+      expect(screen.getByText(/EADDRINUSE: address already in use 0\.0\.0\.0:3000/)).toBeInTheDocument();
+    });
   });
 
   it('shows a clear error message with the last lines of output when install fails and does not start dev', async () => {
