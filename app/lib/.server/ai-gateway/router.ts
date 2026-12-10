@@ -463,6 +463,7 @@ export interface ExecuteGatewayStreamOptions<TResult extends StreamTextLike = St
     hasEmittedModelOutput: () => boolean;
   }) => Promise<TResult> | TResult;
   onUsage?: (metadata: GatewayUsageMetadata) => void;
+  onOutputChunk?: (chunk: unknown) => void;
 }
 
 export interface GatewayStreamExecutionResult<TResult extends StreamTextLike = StreamTextLike> {
@@ -606,6 +607,7 @@ export async function executeGatewayStream<TResult extends StreamTextLike = Stre
                           ].includes(String((value as { type?: unknown }).type ?? ''))
                         ) {
                           attemptEmittedModelOutput = true;
+                          options.onOutputChunk?.(value);
                         }
 
                         controller.enqueue(value);

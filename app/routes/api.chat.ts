@@ -158,6 +158,8 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
   let isAuthenticatedTurnContinuation = false;
   let finalizedTurnAccounting = false;
   let mainStreamErrored = false;
+  let sawGatewayOutputChunk = false;
+  let cleanupAbortListener: () => void = () => undefined;
 
   const continuationGatewayMeta = {
     provider: PUBLIC_GATEWAY_PROVIDER_LABEL as string,
@@ -387,6 +389,39 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
       return updatedTurn;
     };
 
+    const onClientAbort = () => {
+      if (finalizedTurnAccounting || isAuthenticatedTurnContinuation || !creditSession) {
+        return;
+      }
+
+      finalizedTurnAccounting = true;
+
+      const activeCreditSession = creditSession;
+
+      runInBackground(
+        context,
+        async () => {
+          await activeCreditSession.finalizeOnStreamEnd(true, mainStreamErrored ? 'error' : 'aborted');
+
+          await recordTurnUsageAndContinuationAudit({
+            terminalStatus: activeCreditSession.cancelled ? 'failed' : null,
+            statusCode: activeCreditSession.cancelled ? 499 : 200,
+          });
+        },
+        'chat.onClientAbort',
+      );
+    };
+
+    cleanupAbortListener = () => {
+      request.signal?.removeEventListener('abort', onClientAbort);
+    };
+
+    if (request.signal?.aborted) {
+      onClientAbort();
+    } else {
+      request.signal?.addEventListener('abort', onClientAbort, { once: true });
+    }
+
     const stepBudgets = resolveAgentStepBudgets({
       agentLoopEnabled,
       requestedMaxSteps: maxLLMSteps,
@@ -400,25 +435,6 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
       maxSteps: stepBudgets.effectiveMaxAgentSteps,
       projectInfo: initialProjectInfo,
     });
-
-    const onClientAbort = () => {
-      runInBackground(
-        context,
-        async () => {
-          if (!finalizedTurnAccounting && !isAuthenticatedTurnContinuation && creditSession) {
-            finalizedTurnAccounting = true;
-            await creditSession.finalizeOnStreamEnd(true, mainStreamErrored ? 'error' : 'aborted');
-
-            await recordTurnUsageAndContinuationAudit({
-              terminalStatus: creditSession.cancelled ? 'failed' : null,
-              statusCode: creditSession.cancelled ? 499 : 200,
-            });
-          }
-        },
-        'chat.onClientAbort',
-      );
-    };
-    request.signal?.addEventListener('abort', onClientAbort, { once: true });
 
     const mcpService = MCPService.getInstance();
     logger.debug(`Total message length: ${totalMessageContent.split(' ').length}, words`);
@@ -438,6 +454,10 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
      */
     const observeChunk = ({ chunk }: { chunk: unknown }) => {
       const part = chunk as { type?: string; error?: unknown };
+
+      if (!sawGatewayOutputChunk) {
+        creditSession?.recordStreamedOutputChunk(chunk);
+      }
 
       if (part.type === 'error') {
         mainStreamErrored = true;
@@ -465,6 +485,11 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
 
     const uiStream = createChatUIMessageStream(messages, {
       async execute({ writer }) {
+        if (request.signal?.aborted) {
+          onClientAbort();
+          return;
+        }
+
         if (activeTurnId) {
           writer.write({
             type: 'data-turn',
@@ -834,6 +859,8 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
             }
 
             if (finishReason === 'error' || mainStreamErrored) {
+              cleanupAbortListener();
+
               if (!finalizedTurnAccounting) {
                 finalizedTurnAccounting = true;
                 await creditSession?.finalizeOnStreamEnd(false, 'error');
@@ -849,6 +876,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
 
             const writeTerminalFooter = async (budgetExceeded: boolean) => {
               finalizedTurnAccounting = true;
+              cleanupAbortListener();
 
               const updatedTurn = await recordTurnUsageAndContinuationAudit({
                 terminalStatus: budgetExceeded ? 'budget_exceeded' : null,
@@ -1012,6 +1040,10 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
                       : {}),
                   });
                 },
+                onGatewayOutputChunk: (chunk) => {
+                  sawGatewayOutputChunk = true;
+                  creditSession?.recordStreamedOutputChunk(chunk);
+                },
 
                 /*
                  * Without this the continuation segment produces no activity, so a
@@ -1106,6 +1138,10 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
               cacheMissTokens: meta.cacheMissTokens,
             });
           },
+          onGatewayOutputChunk: (chunk) => {
+            sawGatewayOutputChunk = true;
+            creditSession?.recordStreamedOutputChunk(chunk);
+          },
         });
 
         writer.merge(
@@ -1131,21 +1167,28 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
        * fullStream loop. With a single consumer, onEnd is the reliable signal
        * that every merged stream has drained.
        */
-      onEnd: () => {
+      onEnd: (endEvent?: { isAborted?: boolean; isCancelled?: boolean; finishReason?: string }) => {
+        cleanupAbortListener();
+
         if (!finalizedTurnAccounting) {
           finalizedTurnAccounting = true;
+
+          const streamAborted = Boolean(request.signal?.aborted || endEvent?.isAborted || endEvent?.isCancelled);
+
+          const resolvedEndReason = mainStreamErrored
+            ? 'error'
+            : streamAborted
+              ? 'aborted'
+              : (endEvent?.finishReason ?? undefined);
 
           runInBackground(
             context,
             async () => {
-              await creditSession?.finalizeOnStreamEnd(
-                request.signal?.aborted ?? false,
-                mainStreamErrored ? 'error' : undefined,
-              );
+              await creditSession?.finalizeOnStreamEnd(streamAborted, resolvedEndReason);
 
               await recordTurnUsageAndContinuationAudit({
-                terminalStatus: creditSession?.cancelled || request.signal?.aborted ? 'failed' : null,
-                statusCode: creditSession?.cancelled ? 500 : 200,
+                terminalStatus: creditSession?.cancelled ? 'failed' : null,
+                statusCode: creditSession?.cancelled ? (streamAborted ? 499 : 500) : streamAborted ? 499 : 200,
               });
             },
             'chat.onEnd',
@@ -1153,7 +1196,13 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
         }
       },
       onError: (error: any) => {
+        cleanupAbortListener();
+
         const msg = toSafeStreamErrorMessage(error);
+
+        const hadMainOutput = Boolean(
+          creditSession && (creditSession.mainOutputTokens > 0 || creditSession.streamedOutputObserved),
+        );
 
         let cancelRan = false;
 
@@ -1162,7 +1211,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
           finalizedTurnAccounting = true;
           cancelRan = true;
 
-          const refundReason = activeCreditSession.mainOutputTokens > 0 ? 'mid_stream_error' : 'pre_stream_error';
+          const refundReason = hadMainOutput ? 'mid_stream_error' : 'pre_stream_error';
 
           runInBackground(
             context,
@@ -1186,8 +1235,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
 
         if (
           cancelRan &&
-          creditSession &&
-          creditSession.mainOutputTokens === 0 &&
+          !hadMainOutput &&
           error instanceof ApiError &&
           (error.status === 429 || error.status === 504 || error.status >= 500) &&
           !msg.toLowerCase().includes('not charged')
@@ -1210,6 +1258,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
       keepAliveMs: 15_000,
     });
   } catch (error: unknown) {
+    cleanupAbortListener();
     logger.error('Chat route error');
 
     const message = error instanceof Error ? error.message : String(error);

@@ -39,6 +39,8 @@ export type TurnEndReason =
 
 export interface TurnSettlementDecisionInput {
   mainOutputTokens: number;
+  streamedOutputTokens?: number;
+  streamedOutputObserved?: boolean;
   endReason: TurnEndReason;
   userAborted: boolean;
 }
@@ -51,9 +53,12 @@ export interface TurnSettlementDecision {
 /**
  * Pure policy decision for whether a turn/request should charge (settle) or refund (cancel).
  * Context-optimization and classifier calls are telemetry-only and never contribute to mainOutputTokens.
+ * Streamed main-model delta tokens/chunks prevent abort-before-final-usage bypasses.
  */
 export function decideTurnSettlement(input: TurnSettlementDecisionInput): TurnSettlementDecision {
-  const mainOutput = Math.max(0, Number(input.mainOutputTokens) || 0);
+  const finalOutput = Math.max(0, Number(input.mainOutputTokens) || 0);
+  const streamedOutput = Math.max(0, Number(input.streamedOutputTokens) || 0, input.streamedOutputObserved ? 1 : 0);
+  const mainOutput = Math.max(finalOutput, streamedOutput);
   const endReason = typeof input.endReason === 'string' ? input.endReason.toLowerCase() : input.endReason;
 
   if (endReason === 'throw') {
@@ -158,7 +163,10 @@ export interface CreditReservationSession {
   readonly settled: boolean;
   readonly cancelled: boolean;
   readonly mainOutputTokens: number;
+  readonly streamedOutputObserved: boolean;
+  readonly streamedOutputTokens: number;
   setTurnId: (turnId: string | null | undefined) => void;
+  recordStreamedOutputChunk: (chunk: unknown) => void;
   addUsage: (usage: {
     inputTokens?: number | null;
     outputTokens?: number | null;
@@ -1071,6 +1079,8 @@ export async function createCreditReservationSession(params: {
   let inputTokens = 0;
   let outputTokens = 0;
   let mainOutputTokens = 0;
+  let streamedOutputObserved = false;
+  let streamedDeltaChars = 0;
   let cacheReadTokens = 0;
   let cacheMissTokens = 0;
   let hasCacheReadMetrics = false;
@@ -1079,6 +1089,8 @@ export async function createCreditReservationSession(params: {
   let settled = false;
   let cancelled = false;
   let finalizationPromise: Promise<CreditSettlementResult | null> | null = null;
+
+  const getStreamedOutputTokens = () => (streamedOutputObserved ? Math.max(1, Math.ceil(streamedDeltaChars / 4)) : 0);
 
   const getAuditCacheBreakdown = (clf?: AutoPilotClassifierUsage) => {
     const genHit = hasCacheReadMetrics ? Math.min(inputTokens, Math.max(0, Math.round(cacheReadTokens))) : 0;
@@ -1143,8 +1155,64 @@ export async function createCreditReservationSession(params: {
     get mainOutputTokens() {
       return mainOutputTokens;
     },
+    get streamedOutputObserved() {
+      return streamedOutputObserved;
+    },
+    get streamedOutputTokens() {
+      return getStreamedOutputTokens();
+    },
     setTurnId(turnId) {
       activeTurnId = turnId ?? null;
+    },
+    recordStreamedOutputChunk(chunk) {
+      if (!chunk || typeof chunk !== 'object') {
+        return;
+      }
+
+      const part = chunk as {
+        type?: unknown;
+        text?: unknown;
+        delta?: unknown;
+        inputTextDelta?: unknown;
+        textDelta?: unknown;
+        input?: unknown;
+        args?: unknown;
+      };
+
+      if (part.type === 'text-delta' || part.type === 'reasoning-delta' || part.type === 'tool-input-delta') {
+        streamedOutputObserved = true;
+
+        const textPiece =
+          typeof part.text === 'string'
+            ? part.text
+            : typeof part.delta === 'string'
+              ? part.delta
+              : typeof part.inputTextDelta === 'string'
+                ? part.inputTextDelta
+                : typeof part.textDelta === 'string'
+                  ? part.textDelta
+                  : '';
+
+        streamedDeltaChars += textPiece.length;
+
+        return;
+      }
+
+      if (part.type === 'tool-call') {
+        streamedOutputObserved = true;
+
+        if (streamedDeltaChars === 0) {
+          const serialized =
+            typeof part.input === 'string'
+              ? part.input
+              : part.input && typeof part.input === 'object'
+                ? JSON.stringify(part.input)
+                : part.args && typeof part.args === 'object'
+                  ? JSON.stringify(part.args)
+                  : '';
+          streamedDeltaChars += serialized.length;
+        }
+      }
     },
     addUsage(usage) {
       inputTokens += Math.max(0, Number(usage.inputTokens ?? 0) || 0);
@@ -1198,9 +1266,14 @@ export async function createCreditReservationSession(params: {
       finalizationPromise = (async () => {
         settled = true;
 
+        const effectiveGenOutputTokens = outputTokens > 0 ? outputTokens : getStreamedOutputTokens();
+
         const actualChargeCredits =
           fixedTierCost ??
-          calculateCreditsFromTokenUsage({ inputTokens, outputTokens, cacheReadTokens, totalTokens }, params.context);
+          calculateCreditsFromTokenUsage(
+            { inputTokens, outputTokens: effectiveGenOutputTokens, cacheReadTokens, totalTokens },
+            params.context,
+          );
 
         let settlement: CreditSettlementResult | null = null;
 
@@ -1226,8 +1299,9 @@ export async function createCreditReservationSession(params: {
           provider: activeProvider,
           model: activeModel,
           promptTokens: inputTokens + (clf?.inputTokens ?? 0),
-          completionTokens: outputTokens + (clf?.outputTokens ?? 0),
-          totalTokens: totalTokens + (clf?.totalTokens ?? 0),
+          completionTokens: effectiveGenOutputTokens + (clf?.outputTokens ?? 0),
+          totalTokens:
+            (totalTokens > 0 ? totalTokens : inputTokens + effectiveGenOutputTokens) + (clf?.totalTokens ?? 0),
           cacheHitTokens: auditCache.cacheHitTokens,
           cacheMissTokens: auditCache.cacheMissTokens,
           creditsCharged: billedCredits,
@@ -1313,8 +1387,12 @@ export async function createCreditReservationSession(params: {
         return null;
       }
 
+      const streamedOutputTokens = getStreamedOutputTokens();
+
       const decision = decideTurnSettlement({
         mainOutputTokens,
+        streamedOutputTokens,
+        streamedOutputObserved,
         endReason: endReason ?? (wasAborted ? 'aborted' : 'stop'),
         userAborted: wasAborted,
       });

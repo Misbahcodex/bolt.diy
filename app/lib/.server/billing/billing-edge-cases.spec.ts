@@ -44,7 +44,7 @@ function makeMockBillingState(planTier: 'free' | 'pro' = 'free'): MockBillingSta
   };
 }
 
-function setupMockSupabase(state: MockBillingState) {
+function setupMockSupabase(state: MockBillingState, onRpcAfter?: (fn: string, args: Record<string, unknown>) => void) {
   let seq = 1;
 
   vi.spyOn(adminModule, 'createServiceRoleSupabaseClient').mockReturnValue({
@@ -202,6 +202,7 @@ function setupMockSupabase(state: MockBillingState) {
           expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
         };
         state.turns.set(turnId, row);
+        onRpcAfter?.(fn, args);
 
         return { data: row, error: null };
       }
@@ -370,7 +371,13 @@ describe('Billing edge cases: settlement policy, routes, background waitUntil, c
   describe('1. decideTurnSettlement pure decision matrix', () => {
     it('charges only on positive main output with normal/length/post-output abort, and refunds every error/pre-output case', () => {
       const cases: Array<{
-        input: { mainOutputTokens: number; endReason: string | null | undefined; userAborted: boolean };
+        input: {
+          mainOutputTokens: number;
+          streamedOutputTokens?: number;
+          streamedOutputObserved?: boolean;
+          endReason: string | null | undefined;
+          userAborted: boolean;
+        };
         expected: { action: 'settle' | 'cancel'; refundReason?: string };
       }> = [
         { input: { mainOutputTokens: 120, endReason: 'stop', userAborted: false }, expected: { action: 'settle' } },
@@ -381,6 +388,46 @@ describe('Billing edge cases: settlement policy, routes, background waitUntil, c
         },
         { input: { mainOutputTokens: 42, endReason: 'aborted', userAborted: true }, expected: { action: 'settle' } },
         { input: { mainOutputTokens: 42, endReason: 'stop', userAborted: true }, expected: { action: 'settle' } },
+        {
+          input: {
+            mainOutputTokens: 0,
+            streamedOutputTokens: 12,
+            streamedOutputObserved: true,
+            endReason: 'aborted',
+            userAborted: true,
+          },
+          expected: { action: 'settle' },
+        },
+        {
+          input: {
+            mainOutputTokens: 0,
+            streamedOutputTokens: 0,
+            streamedOutputObserved: true,
+            endReason: 'aborted',
+            userAborted: true,
+          },
+          expected: { action: 'settle' },
+        },
+        {
+          input: {
+            mainOutputTokens: 0,
+            streamedOutputTokens: 0,
+            streamedOutputObserved: false,
+            endReason: 'aborted',
+            userAborted: true,
+          },
+          expected: { action: 'cancel', refundReason: 'aborted_before_output' },
+        },
+        {
+          input: {
+            mainOutputTokens: 0,
+            streamedOutputTokens: 18,
+            streamedOutputObserved: true,
+            endReason: 'error',
+            userAborted: false,
+          },
+          expected: { action: 'cancel', refundReason: 'mid_stream_error' },
+        },
         {
           input: { mainOutputTokens: 0, endReason: 'error', userAborted: false },
           expected: { action: 'cancel', refundReason: 'pre_stream_error' },
@@ -547,6 +594,521 @@ describe('Billing edge cases: settlement policy, routes, background waitUntil, c
       await abortCtxB.flushBackground();
       expect(db.balance).toBe(100);
       expect(db.reserved).toBe(0);
+    });
+  });
+
+  describe('1b. streamed output abort & disconnect accounting', () => {
+    function makeControllableDeepSeekSse() {
+      const encoder = new TextEncoder();
+
+      let streamController!: ReadableStreamDefaultController<Uint8Array>;
+
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          streamController = controller;
+        },
+      });
+
+      return {
+        response: new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        }),
+        pushChunk(payload: Record<string, unknown>) {
+          streamController.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+        },
+        finish(usage = { prompt_tokens: 150, completion_tokens: 25, prompt_cache_hit_tokens: 0, total_tokens: 175 }) {
+          streamController.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({
+                id: 'chatcmpl-ctrl',
+                object: 'chat.completion.chunk',
+                model: 'deepseek-flash',
+                choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+                usage,
+              })}\n\n`,
+            ),
+          );
+          streamController.enqueue(encoder.encode('data: [DONE]\n\n'));
+          streamController.close();
+        },
+      };
+    }
+
+    async function readStreamUntil(
+      response: Response,
+      predicate: (accumulatedText: string) => boolean,
+    ): Promise<string> {
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+
+      let acc = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+
+        if (value) {
+          acc += decoder.decode(value, { stream: true });
+
+          if (predicate(acc)) {
+            void reader.cancel().catch(() => undefined);
+            return acc;
+          }
+        }
+
+        if (done) {
+          return acc;
+        }
+      }
+    }
+
+    it('abort after one text-delta settles the fixed tier cost once (no refund)', async () => {
+      const db = makeMockBillingState('free');
+      setupMockSupabase(db);
+
+      const sse = makeControllableDeepSeekSse();
+      const abortController = new AbortController();
+
+      fetchMock.mockImplementationOnce(async () => {
+        setTimeout(() => {
+          sse.pushChunk({
+            id: 'chatcmpl-delta-1',
+            object: 'chat.completion.chunk',
+            model: 'deepseek-flash',
+            choices: [
+              { index: 0, delta: { role: 'assistant', content: 'Here is your full app code...' }, finish_reason: null },
+            ],
+          });
+        }, 5);
+
+        return sse.response;
+      });
+
+      const { context, flushBackground } = createContextWithWaitUntil();
+      const { queryRoute } = createStaticHandler([{ path: '/api/chat', action: chatRoute.action }]);
+
+      const res = (await queryRoute(
+        new Request('https://orix.dev/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          signal: abortController.signal,
+          body: JSON.stringify({
+            chatMode: 'discuss',
+            messages: [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Write an essay on TypeScript' }] }],
+          }),
+        }),
+        { requestContext: context },
+      )) as Response;
+
+      await readStreamUntil(res, (txt) => txt.includes('Here is your full app code...'));
+      abortController.abort();
+      await flushBackground();
+
+      expect(db.rpcCalls.filter((c) => c.fn === 'settle_credit_reservation')).toHaveLength(1);
+      expect(db.rpcCalls.filter((c) => c.fn === 'cancel_credit_reservation')).toHaveLength(0);
+      expect(db.reserved).toBe(0);
+      expect(db.balance).toBeLessThan(100);
+    });
+
+    it('abort after only a tool-input-delta settles the fixed tier cost once', async () => {
+      const db = makeMockBillingState('free');
+      setupMockSupabase(db);
+
+      const sse = makeControllableDeepSeekSse();
+      const abortController = new AbortController();
+
+      let resolveDeltaPushed!: () => void;
+
+      const deltaPushed = new Promise<void>((resolve) => {
+        resolveDeltaPushed = resolve;
+      });
+
+      fetchMock.mockImplementationOnce(async () => {
+        setTimeout(() => {
+          sse.pushChunk({
+            id: 'chatcmpl-tool-1',
+            object: 'chat.completion.chunk',
+            model: 'deepseek-flash',
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  role: 'assistant',
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_write_1',
+                      type: 'function',
+                      function: {
+                        name: 'project_write_file',
+                        arguments: '{"path":"src/App.tsx","content":"Build landing',
+                      },
+                    },
+                  ],
+                },
+                finish_reason: null,
+              },
+            ],
+          });
+          resolveDeltaPushed();
+        }, 5);
+
+        return sse.response;
+      });
+
+      const { context, flushBackground } = createContextWithWaitUntil({ ORIX_DEEPSEEK_THINKING: 'enabled' });
+      const { queryRoute } = createStaticHandler([{ path: '/api/chat', action: chatRoute.action }]);
+
+      const res = (await queryRoute(
+        new Request('https://orix.dev/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          signal: abortController.signal,
+          body: JSON.stringify({
+            chatMode: 'build',
+            agentMode: true,
+            files: {
+              '/home/project/package.json': {
+                type: 'file',
+                content: '{"name":"app","scripts":{"dev":"vite","build":"vite build"}}',
+              },
+            },
+            messages: [
+              { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Build a landing page' }] },
+              {
+                id: 'a1',
+                role: 'assistant',
+                parts: [
+                  {
+                    type: 'tool-agent_plan',
+                    toolCallId: 'call_plan_0',
+                    state: 'output-available',
+                    input: {
+                      goal: 'Landing page',
+                      steps: ['Write App'],
+                      criteria: [{ id: 'ui', description: 'App renders' }],
+                      requiresPreview: true,
+                    },
+                    output: {
+                      plan: {
+                        goal: 'Landing page',
+                        steps: ['Write App'],
+                        criteria: [{ id: 'ui', description: 'App renders' }],
+                        requiresPreview: true,
+                      },
+                    },
+                  },
+                ],
+              },
+            ],
+          }),
+        }),
+        { requestContext: context },
+      )) as Response;
+
+      await deltaPushed;
+
+      // Allow stream reader to process the tool-input-delta chunk through the gateway before aborting
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      abortController.abort();
+      await res.body?.cancel().catch(() => undefined);
+      await flushBackground();
+
+      expect(db.rpcCalls.filter((c) => c.fn === 'settle_credit_reservation')).toHaveLength(1);
+      expect(db.rpcCalls.filter((c) => c.fn === 'cancel_credit_reservation')).toHaveLength(0);
+      expect(db.reserved).toBe(0);
+      expect(db.balance).toBeLessThan(100);
+    });
+
+    it('abort before any chunk cancels with aborted_before_output and refunds in full', async () => {
+      const db = makeMockBillingState('free');
+      setupMockSupabase(db);
+
+      const sse = makeControllableDeepSeekSse();
+      const abortController = new AbortController();
+
+      fetchMock.mockImplementationOnce(async () => {
+        setTimeout(() => {
+          abortController.abort();
+        }, 5);
+
+        return sse.response;
+      });
+
+      const { context, flushBackground } = createContextWithWaitUntil();
+      const { queryRoute } = createStaticHandler([{ path: '/api/chat', action: chatRoute.action }]);
+
+      const res = (await queryRoute(
+        new Request('https://orix.dev/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          signal: abortController.signal,
+          body: JSON.stringify({
+            chatMode: 'discuss',
+            messages: [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Hi' }] }],
+          }),
+        }),
+        { requestContext: context },
+      )) as Response;
+
+      await res.text();
+      await flushBackground();
+
+      expect(db.rpcCalls.filter((c) => c.fn === 'cancel_credit_reservation')).toHaveLength(1);
+      expect(db.rpcCalls.filter((c) => c.fn === 'settle_credit_reservation')).toHaveLength(0);
+      expect(db.auditInserts.at(-1)?.refund_reason).toBe('aborted_before_output');
+      expect(db.balance).toBe(100);
+      expect(db.reserved).toBe(0);
+    });
+
+    it('abort during classifier or telemetry-only summary/selectContext cancels without counting telemetry tokens as output', async () => {
+      // A: Abort during AutoPilot classifier -> rejected before reservation (0 reserve, 0 settle, 0 cancel)
+      const dbClf = makeMockBillingState('free');
+      setupMockSupabase(dbClf);
+
+      const abortClf = new AbortController();
+
+      fetchMock.mockImplementationOnce(async (_url, init) => {
+        abortClf.abort();
+
+        if (init?.signal?.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+
+        return makeJsonCompletion('TIER: 2');
+      });
+
+      const { context: ctxClf, flushBackground: flushClf } = createContextWithWaitUntil({
+        ORIX_AUTOPILOT_CLASSIFIER: 'enabled',
+        ZAI_API_KEY: 'sk-zai-test',
+      });
+
+      const { queryRoute } = createStaticHandler([{ path: '/api/chat', action: chatRoute.action }]);
+
+      const resClf = (await queryRoute(
+        new Request('https://orix.dev/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          signal: abortClf.signal,
+          body: JSON.stringify({
+            chatMode: 'build',
+            messages: [
+              { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Create a custom interactive store' }] },
+            ],
+          }),
+        }),
+        { requestContext: ctxClf },
+      ).catch((err: unknown) => {
+        if (err instanceof Error && err.name === 'AbortError') {
+          return null;
+        }
+
+        throw err;
+      })) as Response | null;
+
+      if (resClf) {
+        await resClf.text().catch(() => undefined);
+      }
+
+      await flushClf();
+
+      expect(dbClf.rpcCalls.filter((c) => c.fn === 'reserve_credits')).toHaveLength(0);
+      expect(dbClf.rpcCalls.filter((c) => c.fn === 'settle_credit_reservation')).toHaveLength(0);
+      expect(dbClf.balance).toBe(100);
+
+      // B: Abort right after telemetry-only createSummary/selectContext BEFORE main stream emits any delta -> cancelled & refunded
+      const dbSum = makeMockBillingState('free');
+      setupMockSupabase(dbSum);
+
+      const abortSum = new AbortController();
+      const sse = makeControllableDeepSeekSse();
+
+      fetchMock
+        .mockResolvedValueOnce(
+          makeJsonCompletion('Chat summary', { prompt_tokens: 140, completion_tokens: 75, total_tokens: 215 }),
+        )
+        .mockResolvedValueOnce(
+          makeJsonCompletion(
+            '<updateContextBuffer><includeFile path="/home/project/index.html"/></updateContextBuffer>',
+            {
+              prompt_tokens: 160,
+              completion_tokens: 55,
+              total_tokens: 215,
+            },
+          ),
+        )
+        .mockImplementationOnce(async () => {
+          abortSum.abort();
+          return sse.response;
+        });
+
+      const { context: ctxSum, flushBackground: flushSum } = createContextWithWaitUntil();
+
+      const resSum = (await queryRoute(
+        new Request('https://orix.dev/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          signal: abortSum.signal,
+          body: JSON.stringify({
+            chatMode: 'build',
+            agentMode: false,
+            contextOptimization: true,
+            files: { '/home/project/index.html': { type: 'file', content: '<h1>Hi</h1>' } },
+            messages: [{ id: 'u2', role: 'user', parts: [{ type: 'text', text: 'Update heading' }] }],
+          }),
+        }),
+        { requestContext: ctxSum },
+      )) as Response;
+
+      await resSum.text();
+      await flushSum();
+
+      expect(dbSum.rpcCalls.filter((c) => c.fn === 'cancel_credit_reservation')).toHaveLength(1);
+      expect(dbSum.rpcCalls.filter((c) => c.fn === 'settle_credit_reservation')).toHaveLength(0);
+      expect(dbSum.auditInserts.at(-1)?.refund_reason).toBe('aborted_before_output');
+      expect(dbSum.balance).toBe(100);
+      expect(dbSum.reserved).toBe(0);
+    });
+
+    it('abort followed by onEnd settles strictly once with fixed tier cost and never double-charges or cancels', async () => {
+      const db = makeMockBillingState('pro');
+      setupMockSupabase(db);
+
+      const sse = makeControllableDeepSeekSse();
+      const abortController = new AbortController();
+
+      fetchMock.mockImplementationOnce(async () => {
+        setTimeout(() => {
+          sse.pushChunk({
+            id: 'chatcmpl-race',
+            object: 'chat.completion.chunk',
+            model: 'deepseek-flash',
+            choices: [
+              { index: 0, delta: { role: 'assistant', content: 'Partial answer before stop' }, finish_reason: null },
+            ],
+          });
+        }, 5);
+
+        return sse.response;
+      });
+
+      const { context, flushBackground } = createContextWithWaitUntil();
+      const { queryRoute } = createStaticHandler([{ path: '/api/chat', action: chatRoute.action }]);
+
+      const res = (await queryRoute(
+        new Request('https://orix.dev/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          signal: abortController.signal,
+          body: JSON.stringify({
+            chatMode: 'discuss',
+            requestedTier: 3,
+            messages: [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Architect a SaaS backend' }] }],
+          }),
+        }),
+        { requestContext: context },
+      )) as Response;
+
+      await readStreamUntil(res, (txt) => txt.includes('Partial answer before stop'));
+      abortController.abort();
+
+      // Upstream still finishes cleanly right after client abort, causing stream onEnd to fire too.
+      sse.finish({ prompt_tokens: 200, completion_tokens: 45, prompt_cache_hit_tokens: 0, total_tokens: 245 });
+      await flushBackground();
+
+      const settleCalls = db.rpcCalls.filter((c) => c.fn === 'settle_credit_reservation');
+      expect(settleCalls).toHaveLength(1);
+      expect(Number(settleCalls[0].args.p_actual_usage)).toBe(5);
+      expect(db.rpcCalls.filter((c) => c.fn === 'cancel_credit_reservation')).toHaveLength(0);
+      expect(db.balance).toBe(95);
+      expect(db.reserved).toBe(0);
+    });
+
+    it('disconnect (signal aborted with no onEnd, including early abort before stream attaches) finalizes once and never sticks reserved credits', async () => {
+      // A: Disconnect after output with no upstream close/onEnd -> settled strictly once
+      const dbOut = makeMockBillingState('free');
+      setupMockSupabase(dbOut);
+
+      const sseOut = makeControllableDeepSeekSse();
+      const abortOut = new AbortController();
+
+      fetchMock.mockImplementationOnce(async () => {
+        setTimeout(() => {
+          sseOut.pushChunk({
+            id: 'chatcmpl-disc-1',
+            object: 'chat.completion.chunk',
+            model: 'deepseek-flash',
+            choices: [
+              { index: 0, delta: { role: 'assistant', content: 'Streamed output token' }, finish_reason: null },
+            ],
+          });
+        }, 5);
+
+        return sseOut.response;
+      });
+
+      const { context: ctxOut, flushBackground: flushOut } = createContextWithWaitUntil();
+      const { queryRoute } = createStaticHandler([{ path: '/api/chat', action: chatRoute.action }]);
+
+      const resOut = (await queryRoute(
+        new Request('https://orix.dev/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          signal: abortOut.signal,
+          body: JSON.stringify({
+            chatMode: 'discuss',
+            messages: [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Write utility' }] }],
+          }),
+        }),
+        { requestContext: ctxOut },
+      )) as Response;
+
+      await readStreamUntil(resOut, (txt) => txt.includes('Streamed output token'));
+      abortOut.abort();
+      await flushOut();
+
+      expect(dbOut.rpcCalls.filter((c) => c.fn === 'settle_credit_reservation')).toHaveLength(1);
+      expect(dbOut.rpcCalls.filter((c) => c.fn === 'cancel_credit_reservation')).toHaveLength(0);
+      expect(dbOut.reserved).toBe(0);
+
+      // B: Disconnect right during create_chat_turn (already-aborted signal before stream listener setup) -> cancelled strictly once
+      const dbEarly = makeMockBillingState('free');
+      const abortEarly = new AbortController();
+      setupMockSupabase(dbEarly, (fn) => {
+        if (fn === 'create_chat_turn') {
+          abortEarly.abort();
+        }
+      });
+
+      const { context: ctxEarly, flushBackground: flushEarly } = createContextWithWaitUntil();
+
+      const resEarly = (await queryRoute(
+        new Request('https://orix.dev/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          signal: abortEarly.signal,
+          body: JSON.stringify({
+            chatMode: 'discuss',
+            messages: [{ id: 'u2', role: 'user', parts: [{ type: 'text', text: 'Early disconnect' }] }],
+          }),
+        }),
+        { requestContext: ctxEarly },
+      ).catch((err: unknown) => {
+        if (err instanceof Error && err.name === 'AbortError') {
+          return null;
+        }
+
+        throw err;
+      })) as Response | null;
+
+      // Simulate client closing the HTTP body if a response stream was returned
+      await resEarly?.body?.cancel();
+      await flushEarly();
+
+      expect(dbEarly.rpcCalls.filter((c) => c.fn === 'cancel_credit_reservation')).toHaveLength(1);
+      expect(dbEarly.rpcCalls.filter((c) => c.fn === 'settle_credit_reservation')).toHaveLength(0);
+      expect(dbEarly.balance).toBe(100);
+      expect(dbEarly.reserved).toBe(0);
     });
   });
 

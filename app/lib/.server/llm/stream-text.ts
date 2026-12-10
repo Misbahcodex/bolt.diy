@@ -119,6 +119,7 @@ export async function streamText(props: {
   routingSource?: string;
   skipRateLimit?: boolean;
   onGatewayUsage?: (metadata: GatewayUsageMetadata) => void;
+  onGatewayOutputChunk?: (chunk: unknown) => void;
 }) {
   const {
     messages,
@@ -138,11 +139,13 @@ export async function streamText(props: {
   } = props;
 
   const managedMode = isManagedAiMode(serverEnv);
+
   let currentModel = props.model ?? DEFAULT_MODEL;
   let currentProvider = props.provider ?? DEFAULT_PROVIDER.name;
 
   let processedMessages = messages.map((message) => {
     const newMessage = { ...message } as Record<string, any>;
+
     let sourceParts = Array.isArray(message.parts) ? message.parts : undefined;
     let fallbackText: string | undefined;
 
@@ -205,6 +208,7 @@ export async function streamText(props: {
 
   if (!managedMode) {
     provider = PROVIDER_LIST.find((p) => p.name === currentProvider) || DEFAULT_PROVIDER;
+
     const staticModels = LLMManager.getInstance().getStaticModelListFromProvider(provider);
 
     modelDetails = staticModels.find((m) => m.name === currentModel);
@@ -331,6 +335,7 @@ export async function streamText(props: {
 
   if (managedMode) {
     const effectiveOptions = options || {};
+
     const {
       supabaseConnection: _supabaseConnection,
       messages: _messages,
@@ -340,6 +345,7 @@ export async function streamText(props: {
     } = effectiveOptions as StreamingOptions & Record<string, unknown>;
 
     const preparedMessages = await prepareModelMessages(processedMessages as UIMessage[]);
+
     const resolvedSystem = [chatMode === 'build' ? systemPrompt : discussPrompt(), additionalSystemInstructions]
       .filter((instruction): instruction is string => typeof instruction === 'string' && instruction.length > 0)
       .join('\n\n');
@@ -357,15 +363,11 @@ export async function streamText(props: {
       abortSignal: baseForwardedOptions.abortSignal as AbortSignal | undefined,
       sameProviderRetries: typeof baseForwardedOptions.onError === 'function' ? 0 : 1,
       onUsage: props.onGatewayUsage,
-      createAttempt: async ({
-        model: gatewayModel,
-        target,
-        abortSignal,
-        hasFallbackTarget,
-        hasEmittedModelOutput,
-      }) => {
+      onOutputChunk: props.onGatewayOutputChunk,
+      createAttempt: async ({ model: gatewayModel, target, abortSignal, hasFallbackTarget, hasEmittedModelOutput }) => {
         const targetMaxTokens = Math.min(target.maxOutputTokens, MAX_TOKENS);
         const isTargetReasoning = isReasoningModel(target.modelId);
+
         const targetOptions = isTargetReasoning
           ? Object.fromEntries(
               Object.entries(baseForwardedOptions).filter(
@@ -384,17 +386,21 @@ export async function streamText(props: {
           : baseForwardedOptions;
 
         let hasCompletedStep = false;
+
         const originalOnStepEnd = targetOptions.onStepEnd as ((event: any) => void | PromiseLike<void>) | undefined;
+
         const originalOnError = targetOptions.onError as
-          | ((event: any) => { retry?: boolean } | Promise<{ retry?: boolean } | undefined> | undefined)
-          | undefined;
+          ((event: any) => { retry?: boolean } | Promise<{ retry?: boolean } | undefined> | undefined) | undefined;
+
         const originalOnEnd = targetOptions.onEnd as ((event: any) => Promise<void> | void) | undefined;
+
         const wrappedOptions = {
           ...targetOptions,
           onStepEnd: (event: any) => {
             if (event?.finishReason !== 'error') {
               hasCompletedStep = true;
             }
+
             return originalOnStepEnd?.(event);
           },
           ...(typeof originalOnEnd === 'function'
@@ -403,7 +409,8 @@ export async function streamText(props: {
                   if (event?.finishReason === 'error' && hasFallbackTarget && !hasEmittedModelOutput()) {
                     return;
                   }
-                  return originalOnEnd(event);
+
+                  await originalOnEnd(event);
                 },
               }
             : {}),
@@ -413,6 +420,7 @@ export async function streamText(props: {
                   if (hasFallbackTarget && !hasCompletedStep && !hasEmittedModelOutput()) {
                     return undefined;
                   }
+
                   return originalOnError(event);
                 },
               }
@@ -421,7 +429,9 @@ export async function streamText(props: {
 
         const boundedGatewayModel =
           wrappedOptions.streamRetries !== undefined ? withAgentStreamDeadlines(gatewayModel) : gatewayModel;
+
         const gatewayProviderOptions = getGatewayProviderOptions(target, serverEnv, props.tier);
+
         const existingProviderOptions =
           typeof wrappedOptions.providerOptions === 'object' && wrappedOptions.providerOptions !== null
             ? (wrappedOptions.providerOptions as Record<string, Record<string, unknown>>)
@@ -438,7 +448,9 @@ export async function streamText(props: {
         logger.info(`Sending managed gateway call via ${target.providerId} (${target.modelId})`);
 
         return await _streamText({
-          model: onToolCallRetry ? withAgentToolCallRecovery(boundedGatewayModel, onToolCallRetry) : boundedGatewayModel,
+          model: onToolCallRetry
+            ? withAgentToolCallRecovery(boundedGatewayModel, onToolCallRetry)
+            : boundedGatewayModel,
           system: resolvedSystem,
           maxOutputTokens: targetMaxTokens,
           maxRetries: 0,
