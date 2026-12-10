@@ -1,5 +1,4 @@
 import { createMCPClient } from '@ai-sdk/mcp';
-import { Experimental_StdioMCPTransport } from '@ai-sdk/mcp/mcp-stdio';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { convertToModelMessages, type ToolSet, type UIMessage, type UIMessageStreamWriter } from 'ai';
 import { z } from 'zod';
@@ -12,6 +11,7 @@ import {
   isToolPart,
   migrateLegacyMessages,
 } from '~/lib/persistence/messageMigration';
+import { validatePublicHttpUrl } from '~/lib/services/webTools.server';
 import type { ToolCallAnnotation } from '~/types/context';
 import {
   TOOL_EXECUTION_APPROVAL,
@@ -152,7 +152,13 @@ export class MCPService {
     }
 
     try {
-      return mcpServerConfigSchema.parse(config);
+      const parsed = mcpServerConfigSchema.parse(config);
+
+      if (parsed.type === 'sse' || parsed.type === 'streamable-http') {
+        validatePublicHttpUrl(parsed.url);
+      }
+
+      return parsed;
     } catch (validationError) {
       if (validationError instanceof z.ZodError) {
         const errorMessages = validationError.issues.map((err) => `${err.path.join('.')}: ${err.message}`).join('; ');
@@ -203,7 +209,8 @@ export class MCPService {
       `Creating STDIO client for '${serverName}' with command: '${config.command}' ${config.args?.join(' ') || ''}`,
     );
 
-    const client = await createMCPClient({ transport: new Experimental_StdioMCPTransport(config) });
+    const { Experimental_StdioMCPTransport: stdioTransport } = await import('@ai-sdk/mcp/mcp-stdio');
+    const client = await createMCPClient({ transport: new stdioTransport(config) });
 
     return Object.assign(client, { serverName });
   }

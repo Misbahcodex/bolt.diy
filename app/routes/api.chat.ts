@@ -17,6 +17,7 @@ import {
   toMissingCredentialError,
   toSafeStreamErrorMessage,
 } from '~/lib/.server/api/errors';
+import { validateByokProviderSettingsBaseUrls } from '~/lib/.server/api/proxy-helpers';
 import { readJsonBody } from '~/lib/.server/api/read-body';
 import {
   REQUEST_LIMITS,
@@ -129,6 +130,20 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
   const providerSettings: Record<string, IProviderSetting> = managedMode
     ? {}
     : getProviderSettingsFromCookie(cookieHeader);
+
+  if (!managedMode) {
+    try {
+      validateByokProviderSettingsBaseUrls(providerSettings);
+    } catch (error) {
+      return toApiErrorResponse(
+        new ApiError(error instanceof Error ? error.message : 'Invalid provider baseUrl', {
+          status: 400,
+          code: 'invalid_request',
+          isRetryable: false,
+        }),
+      );
+    }
+  }
 
   /*
    * SwitchableStream is no longer used: its .switches counter was the only
@@ -436,7 +451,8 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
       projectInfo: initialProjectInfo,
     });
 
-    const mcpService = MCPService.getInstance();
+    // Managed mode: disable user MCP and Browser Use Cloud connectors until per-request connector architecture is implemented.
+    const mcpService = !managedMode ? MCPService.getInstance() : null;
     logger.debug(`Total message length: ${totalMessageContent.split(' ').length}, words`);
 
     /*
@@ -510,7 +526,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
         );
 
         const processedMessages =
-          chatMode === 'build'
+          chatMode === 'build' && mcpService
             ? await mcpService.processToolInvocations(messages, writer, {
                 browserUseCloudEnabled: connectorEnabled?.browserUseCloud === true,
                 disabledTools: Object.entries(body.toolEnabled ?? {})
@@ -668,7 +684,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
         }
 
         const mcpTools =
-          chatMode === 'build'
+          mcpService && chatMode === 'build'
             ? mcpService.getToolsWithoutExecute({
                 disabledServers: connectorEnabled?.browserUseCloud === true ? [] : ['browser-use-cloud'],
                 disabledTools: Object.entries(body.toolEnabled ?? {})
@@ -686,9 +702,9 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
             .map(([toolName]) => toolName),
         );
 
-        const browserUseToolNames = Object.keys(mcpTools).filter(
-          (toolName) => mcpService.getToolServerName(toolName) === 'browser-use-cloud',
-        );
+        const browserUseToolNames = mcpService
+          ? Object.keys(mcpTools).filter((toolName) => mcpService.getToolServerName(toolName) === 'browser-use-cloud')
+          : [];
 
         const proseStepsInTurn = agentLoopEnabled
           ? countProseStepsInCurrentTurn(processedMessages, agentLoopEnabled)
@@ -799,7 +815,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
             }
 
             toolCalls.forEach((toolCall) => {
-              mcpService.processToolCall(toolCall, writer);
+              mcpService?.processToolCall(toolCall, writer);
 
               const toolName = toolCall.toolName;
 

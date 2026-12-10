@@ -46,7 +46,6 @@ const fixtureFiles = [...projectFiles, ...metadataFiles];
 beforeEach(() => {
   vi.stubEnv('NODE_ENV', 'test');
   vi.stubEnv('GITHUB_TOKEN', '');
-  vi.stubEnv('VITE_GITHUB_ACCESS_TOKEN', '');
   vi.stubGlobal('caches', undefined);
   vi.spyOn(serverModule, 'createServerSupabaseClient').mockImplementation((request: Request) => {
     const cookieAdapter = createSupabaseCookieAdapter(request);

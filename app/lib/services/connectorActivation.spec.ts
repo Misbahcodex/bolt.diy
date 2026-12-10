@@ -104,9 +104,13 @@ describe('connector activation', () => {
     expect(supabaseServerCredentialAvailable.get()).toBe(false);
   });
 
-  it('rolls back Browser Use configuration when validation fails', async () => {
+  it('rolls back Browser Use configuration when validation fails in BYOK mode and blocks it in managed mode', async () => {
+    await expect(activateConnector('browserUseCloud', 'bu_invalid-test-token')).rejects.toThrow(/unavailable/i);
+
+    vi.stubEnv('VITE_ORIX_AI_MODE', 'byok');
     await expect(activateConnector('browserUseCloud', 'bu_invalid-test-token')).rejects.toThrow('still off');
     expect(mocks.updateSettings).toHaveBeenCalledTimes(2);
     expect(mocks.updateSettings).toHaveBeenLastCalledWith({ mcpConfig: { mcpServers: {} } });
+    vi.unstubAllEnvs();
   });
 });

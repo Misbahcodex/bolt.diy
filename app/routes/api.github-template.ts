@@ -460,8 +460,7 @@ async function githubTemplateLoader({ request, context }: { request: Request; co
   }
 
   try {
-    const githubToken =
-      context?.cloudflare?.env?.GITHUB_TOKEN || process.env.GITHUB_TOKEN || process.env.VITE_GITHUB_ACCESS_TOKEN;
+    const githubToken = context?.cloudflare?.env?.GITHUB_TOKEN || process.env.GITHUB_TOKEN;
 
     const { files: extractedFiles } = await loadGitHubTemplateArchive(repo, githubToken);
     const serialized = JSON.stringify(extractedFiles);

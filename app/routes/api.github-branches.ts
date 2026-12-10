@@ -1,5 +1,13 @@
+import { z } from 'zod';
+import { extractBearerToken, readValidatedJsonBody } from '~/lib/.server/api/proxy-helpers';
 import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import { getApiKeysFromCookie } from '~/lib/api/cookies';
+
+const githubBranchesBodySchema = z.object({
+  owner: z.string().trim().min(1).max(200),
+  repo: z.string().trim().min(1).max(200),
+  token: z.string().trim().min(1).optional(),
+});
 
 interface GitHubBranch {
   name: string;
@@ -17,57 +25,63 @@ interface BranchInfo {
   isDefault: boolean;
 }
 
-async function githubBranchesLoader({ request, context }: { request: Request; context: any }) {
+function isTraversalSegment(segment: string): boolean {
+  return segment === '.' || segment === '..';
+}
+
+async function githubBranchesLoader({ request }: { request: Request }) {
   try {
     let owner: string;
     let repo: string;
     let githubToken: string;
 
-    if (request.method === 'POST') {
-      // Handle POST request with token in body (from BranchSelector)
-      const body: any = await request.json();
-      owner = body.owner;
-      repo = body.repo;
-      githubToken = body.token;
+    const cookieHeader = request.headers.get('Cookie');
+    const apiKeys = getApiKeysFromCookie(cookieHeader);
+    const callerCookieOrHeaderToken = extractBearerToken(request) || apiKeys.GITHUB_API_KEY || '';
 
-      if (!owner || !repo) {
-        return Response.json({ error: 'Owner and repo parameters are required' }, { status: 400 });
+    if (request.method === 'POST') {
+      // Handle POST request with validated body (from BranchSelector)
+      const parsedBody = await readValidatedJsonBody(request, githubBranchesBodySchema, {
+        invalidMessage: 'Owner and repo parameters are required',
+      });
+
+      if (!parsedBody.ok) {
+        return parsedBody.response;
       }
+
+      owner = parsedBody.data.owner;
+      repo = parsedBody.data.repo;
+      githubToken = parsedBody.data.token || callerCookieOrHeaderToken;
 
       if (!githubToken) {
         return Response.json({ error: 'GitHub token is required' }, { status: 400 });
       }
     } else {
-      // Handle GET request with params and cookie token (backwards compatibility)
+      // Handle GET request with params and caller cookie/header token
       const url = new URL(request.url);
-      owner = url.searchParams.get('owner') || '';
-      repo = url.searchParams.get('repo') || '';
+      owner = (url.searchParams.get('owner') || '').trim();
+      repo = (url.searchParams.get('repo') || '').trim();
 
       if (!owner || !repo) {
         return Response.json({ error: 'Owner and repo parameters are required' }, { status: 400 });
       }
 
-      // Get API keys from cookies (server-side only)
-      const cookieHeader = request.headers.get('Cookie');
-      const apiKeys = getApiKeysFromCookie(cookieHeader);
+      githubToken = callerCookieOrHeaderToken;
+    }
 
-      // Try to get GitHub token from various sources
-      githubToken =
-        apiKeys.GITHUB_API_KEY ||
-        apiKeys.VITE_GITHUB_ACCESS_TOKEN ||
-        context?.cloudflare?.env?.GITHUB_TOKEN ||
-        context?.cloudflare?.env?.VITE_GITHUB_ACCESS_TOKEN ||
-        process.env.GITHUB_TOKEN ||
-        process.env.VITE_GITHUB_ACCESS_TOKEN ||
-        '';
+    if (isTraversalSegment(owner) || isTraversalSegment(repo)) {
+      return Response.json({ error: 'Invalid owner or repo parameter' }, { status: 400 });
     }
 
     if (!githubToken) {
       return Response.json({ error: 'GitHub token not found' }, { status: 401 });
     }
 
+    const encodedOwner = encodeURIComponent(owner);
+    const encodedRepo = encodeURIComponent(repo);
+
     // First, get repository info to know the default branch
-    const repoResponse = await fetch(`https://api.github.com/repos/${owner}/${repo}`, {
+    const repoResponse = await fetch(`https://api.github.com/repos/${encodedOwner}/${encodedRepo}`, {
       headers: {
         Accept: 'application/vnd.github.v3+json',
         Authorization: `Bearer ${githubToken}`,
@@ -91,13 +105,16 @@ async function githubBranchesLoader({ request, context }: { request: Request; co
     const defaultBranch = repoInfo.default_branch;
 
     // Fetch branches
-    const branchesResponse = await fetch(`https://api.github.com/repos/${owner}/${repo}/branches?per_page=100`, {
-      headers: {
-        Accept: 'application/vnd.github.v3+json',
-        Authorization: `Bearer ${githubToken}`,
-        'User-Agent': 'bolt.diy-app',
+    const branchesResponse = await fetch(
+      `https://api.github.com/repos/${encodedOwner}/${encodedRepo}/branches?per_page=100`,
+      {
+        headers: {
+          Accept: 'application/vnd.github.v3+json',
+          Authorization: `Bearer ${githubToken}`,
+          'User-Agent': 'bolt.diy-app',
+        },
       },
-    });
+    );
 
     if (!branchesResponse.ok) {
       throw new Error(`Failed to fetch branches: ${branchesResponse.status}`);
@@ -163,7 +180,9 @@ async function githubBranchesLoader({ request, context }: { request: Request; co
 
 export const loader = withAuthenticatedApi(githubBranchesLoader, {
   allowedMethods: ['GET'],
+  authSource: 'cookie',
 });
 export const action = withAuthenticatedApi(githubBranchesLoader, {
   allowedMethods: ['POST'],
+  authSource: 'cookie',
 });

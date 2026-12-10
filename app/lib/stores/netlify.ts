@@ -1,19 +1,16 @@
 import { atom } from 'nanostores';
 import { toast } from 'react-toastify';
 import { logStore } from './logs';
-import type { NetlifyConnection, NetlifyConnectionState, NetlifyUser } from '~/types/netlify';
+import type { NetlifyConnectionState } from '~/types/netlify';
 
-// Initialize with stored connection or environment variable
+// Initialize with stored connection
 const storedConnection = typeof window !== 'undefined' ? localStorage.getItem('netlify_connection') : null;
-const envToken = import.meta.env.VITE_NETLIFY_ACCESS_TOKEN;
-console.log('Netlify store: envToken loaded:', envToken ? '[TOKEN_EXISTS]' : '[NO_TOKEN]');
 
-// If we have an environment token but no stored connection, initialize with the env token
 const initialConnection: NetlifyConnectionState = storedConnection
   ? JSON.parse(storedConnection)
   : {
       user: null,
-      token: envToken || '',
+      token: '',
       stats: undefined,
     };
 
@@ -21,53 +18,8 @@ export const netlifyConnection = atom<NetlifyConnectionState>(initialConnection)
 export const isConnecting = atom<boolean>(false);
 export const isFetchingStats = atom<boolean>(false);
 
-// Function to initialize Netlify connection with environment token
 export async function initializeNetlifyConnection() {
-  const currentState = netlifyConnection.get();
-
-  // If we already have a connection or no token, don't try to connect
-  if (currentState.user || !envToken) {
-    console.log('Netlify: Skipping auto-connect - user exists or no env token');
-    return;
-  }
-
-  console.log('Netlify: Attempting auto-connection with env token');
-
-  try {
-    isConnecting.set(true);
-
-    const response = await fetch('https://api.netlify.com/api/v1/user', {
-      headers: {
-        Authorization: `Bearer ${envToken}`,
-      },
-    });
-
-    if (!response.ok) {
-      throw new Error(`Failed to connect to Netlify: ${response.statusText}`);
-    }
-
-    const userData = await response.json();
-
-    // Update the connection state
-    const connectionData: Partial<NetlifyConnection> = {
-      user: userData as NetlifyUser,
-      token: envToken,
-    };
-
-    // Store in localStorage for persistence
-    localStorage.setItem('netlify_connection', JSON.stringify(connectionData));
-
-    // Update the store
-    updateNetlifyConnection(connectionData);
-
-    // Fetch initial stats
-    await fetchNetlifyStats(envToken);
-  } catch (error) {
-    console.error('Error initializing Netlify connection:', error);
-    logStore.logError('Failed to initialize Netlify connection', { error });
-  } finally {
-    isConnecting.set(false);
-  }
+  // User-supplied connector tokens are loaded from local storage only (no client env tokens).
 }
 
 export const updateNetlifyConnection = (updates: Partial<NetlifyConnectionState>) => {

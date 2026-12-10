@@ -1,7 +1,7 @@
 import type { ActionFunctionArgs } from 'react-router';
 import { z } from 'zod';
-import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
-import { consumeSecurityRateLimit, getTrustedClientIP } from '~/lib/security';
+import { withAuthenticatedApi, type AuthenticatedRouteArgs } from '~/lib/.server/auth/guard';
+import { consumeSecurityRateLimit } from '~/lib/security';
 import { validatePublicHttpUrl, webFetch, webSearch } from '~/lib/services/webTools.server';
 
 const MAX_BODY_BYTES = 4_096;
@@ -83,22 +83,15 @@ async function readJsonBody(request: Request): Promise<unknown> {
   }
 }
 
-async function applyRateLimit(
-  request: Request,
-  context: ActionFunctionArgs['context'],
-  operation: keyof typeof RATE_LIMITS,
-) {
-  const clientIp = getTrustedClientIP(request, context) ?? 'unidentified-client';
+async function applyRateLimit(userId: string, operation: keyof typeof RATE_LIMITS) {
   const result = await consumeSecurityRateLimit({
-    key: `web-search:${operation}:${clientIp}`,
+    key: `web-search:${operation}:user:${userId}`,
     limit: RATE_LIMITS[operation],
     windowMs: RATE_LIMIT_WINDOW_MS,
   });
 
   if (!result.allowed) {
-    const retryAfter = result.resetTime
-      ? String(Math.max(1, Math.ceil((result.resetTime - Date.now()) / 1000)))
-      : '60';
+    const retryAfter = result.resetTime ? String(Math.max(1, Math.ceil((result.resetTime - Date.now()) / 1000))) : '60';
     return Response.json(
       { error: 'Rate limit exceeded. Try again later.' },
       { status: 429, headers: { 'Retry-After': retryAfter } },
@@ -120,7 +113,7 @@ function errorResponse(error: unknown): Response {
   return Response.json({ error: message }, { status });
 }
 
-async function webSearchAction({ request, context }: ActionFunctionArgs) {
+async function webSearchAction({ request, auth }: ActionFunctionArgs & AuthenticatedRouteArgs) {
   if (request.method !== 'POST') {
     return Response.json({ error: 'Method not allowed' }, { status: 405, headers: { Allow: 'POST' } });
   }
@@ -135,7 +128,7 @@ async function webSearchAction({ request, context }: ActionFunctionArgs) {
         return Response.json({ error: parsed.error.issues[0]?.message ?? 'Invalid search request' }, { status: 400 });
       }
 
-      const rateLimitResponse = await applyRateLimit(request, context, 'search');
+      const rateLimitResponse = await applyRateLimit(auth.user.id, 'search');
 
       if (rateLimitResponse) {
         return rateLimitResponse;
@@ -158,7 +151,7 @@ async function webSearchAction({ request, context }: ActionFunctionArgs) {
       return Response.json({ error: error instanceof Error ? error.message : 'URL is not allowed' }, { status: 400 });
     }
 
-    const rateLimitResponse = await applyRateLimit(request, context, 'fetch');
+    const rateLimitResponse = await applyRateLimit(auth.user.id, 'fetch');
 
     if (rateLimitResponse) {
       return rateLimitResponse;

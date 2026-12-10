@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { isManagedAiUiEnabled } from '~/lib/ai/managed-mode';
 import type { MCPConfig, MCPServerTools } from '~/lib/services/mcpService';
 
 const MCP_SETTINGS_KEY = 'mcp_settings';
@@ -61,6 +62,17 @@ export const useMCPStore = create<Store & Actions>((set, get) => ({
       return;
     }
 
+    // Managed mode: skip MCP backend sync until per-request connector architecture is implemented.
+    if (isManagedAiUiEnabled()) {
+      set(() => ({
+        settings: defaultSettings,
+        serverTools: {},
+        isInitialized: true,
+      }));
+
+      return;
+    }
+
     if (isBrowser) {
       const savedConfig = localStorage.getItem(MCP_SETTINGS_KEY);
 
@@ -91,6 +103,10 @@ export const useMCPStore = create<Store & Actions>((set, get) => ({
     set(() => ({ isInitialized: true }));
   },
   updateSettings: async (newSettings: MCPSettings) => {
+    if (isManagedAiUiEnabled()) {
+      return;
+    }
+
     if (get().isUpdatingConfig) {
       return;
     }

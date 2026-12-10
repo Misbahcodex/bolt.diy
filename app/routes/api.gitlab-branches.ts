@@ -1,5 +1,13 @@
+import { z } from 'zod';
+import { readValidatedJsonBody } from '~/lib/.server/api/proxy-helpers';
 import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import { validatePublicHttpUrl } from '~/lib/services/webTools.server';
+
+const gitlabBranchesBodySchema = z.object({
+  token: z.string().trim().min(1).max(4096),
+  gitlabUrl: z.string().trim().min(1).max(512).optional().default('https://gitlab.com'),
+  projectId: z.union([z.string().trim().min(1).max(300), z.number().int().positive()]),
+});
 
 interface GitLabBranch {
   name: string;
@@ -22,16 +30,15 @@ interface BranchInfo {
 
 async function gitlabBranchesLoader({ request }: { request: Request }) {
   try {
-    const body: any = await request.json();
-    const { token, gitlabUrl = 'https://gitlab.com', projectId } = body;
+    const parsed = await readValidatedJsonBody(request, gitlabBranchesBodySchema, {
+      invalidMessage: 'Invalid GitLab branches request',
+    });
 
-    if (!token) {
-      return Response.json({ error: 'GitLab token is required' }, { status: 400 });
+    if (!parsed.ok) {
+      return parsed.response;
     }
 
-    if (!projectId) {
-      return Response.json({ error: 'Project ID is required' }, { status: 400 });
-    }
+    const { token, gitlabUrl, projectId } = parsed.data;
 
     let safeGitlabUrl: string;
 
@@ -44,10 +51,7 @@ async function gitlabBranchesLoader({ request }: { request: Request }) {
 
       safeGitlabUrl = parsedGitlabUrl.origin;
     } catch (error) {
-      return Response.json(
-        { error: error instanceof Error ? error.message : 'Invalid GitLab URL' },
-        { status: 400 },
-      );
+      return Response.json({ error: error instanceof Error ? error.message : 'Invalid GitLab URL' }, { status: 400 });
     }
 
     const normalizedProjectId = String(projectId);
@@ -166,4 +170,5 @@ async function gitlabBranchesLoader({ request }: { request: Request }) {
 
 export const action = withAuthenticatedApi(gitlabBranchesLoader, {
   allowedMethods: ['POST'],
+  authSource: 'cookie',
 });

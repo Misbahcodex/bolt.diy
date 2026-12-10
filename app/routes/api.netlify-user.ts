@@ -1,17 +1,23 @@
+import { z } from 'zod';
+import { extractBearerToken, readValidatedJsonBody } from '~/lib/.server/api/proxy-helpers';
 import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import { getApiKeysFromCookie } from '~/lib/api/cookies';
 
-async function netlifyUserLoader({ request, context }: { request: Request; context: any }) {
-  try {
-    // Get API keys from cookies (server-side only)
-    const cookieHeader = request.headers.get('Cookie');
-    const apiKeys = getApiKeysFromCookie(cookieHeader);
+const netlifyUserActionSchema = z.object({
+  action: z.enum(['get_sites']),
+  token: z.string().trim().min(1).optional(),
+});
 
-    // Try to get Netlify token from various sources
-    const netlifyToken =
-      apiKeys.VITE_NETLIFY_ACCESS_TOKEN ||
-      context?.cloudflare?.env?.VITE_NETLIFY_ACCESS_TOKEN ||
-      process.env.VITE_NETLIFY_ACCESS_TOKEN;
+function resolveCallerNetlifyToken(request: Request, explicitToken?: string): string | undefined {
+  const cookieHeader = request.headers.get('Cookie');
+  const apiKeys = getApiKeysFromCookie(cookieHeader);
+
+  return explicitToken || extractBearerToken(request) || apiKeys.NETLIFY_API_KEY;
+}
+
+async function netlifyUserLoader({ request }: { request: Request }) {
+  try {
+    const netlifyToken = resolveCallerNetlifyToken(request);
 
     if (!netlifyToken) {
       return Response.json({ error: 'Netlify token not found' }, { status: 401 });
@@ -63,22 +69,45 @@ async function netlifyUserLoader({ request, context }: { request: Request; conte
 export const loader = withAuthenticatedApi(netlifyUserLoader, {
   rateLimit: true,
   allowedMethods: ['GET'],
+  authSource: 'cookie',
 });
 
-async function netlifyUserAction({ request, context }: { request: Request; context: any }) {
+async function netlifyUserAction({ request }: { request: Request }) {
   try {
-    const formData = await request.formData();
-    const action = formData.get('action');
+    let parsedAction: z.infer<typeof netlifyUserActionSchema>;
 
-    // Get API keys from cookies (server-side only)
-    const cookieHeader = request.headers.get('Cookie');
-    const apiKeys = getApiKeysFromCookie(cookieHeader);
+    const contentType = request.headers.get('Content-Type') || '';
 
-    // Try to get Netlify token from various sources
-    const netlifyToken =
-      apiKeys.VITE_NETLIFY_ACCESS_TOKEN ||
-      context?.cloudflare?.env?.VITE_NETLIFY_ACCESS_TOKEN ||
-      process.env.VITE_NETLIFY_ACCESS_TOKEN;
+    if (contentType.includes('application/json')) {
+      const parsedBody = await readValidatedJsonBody(request, netlifyUserActionSchema, {
+        invalidMessage: 'Invalid Netlify action request',
+      });
+
+      if (!parsedBody.ok) {
+        return parsedBody.response;
+      }
+
+      parsedAction = parsedBody.data;
+    } else {
+      const formData = await request.formData();
+
+      const parsedForm = netlifyUserActionSchema.safeParse({
+        action: formData.get('action'),
+        token: formData.get('token') ?? undefined,
+      });
+
+      if (!parsedForm.success) {
+        return Response.json(
+          { error: 'Invalid action', details: parsedForm.error.issues[0]?.message },
+          { status: 400 },
+        );
+      }
+
+      parsedAction = parsedForm.data;
+    }
+
+    const { action, token: explicitToken } = parsedAction;
+    const netlifyToken = resolveCallerNetlifyToken(request, explicitToken);
 
     if (!netlifyToken) {
       return Response.json({ error: 'Netlify token not found' }, { status: 401 });
@@ -138,4 +167,5 @@ async function netlifyUserAction({ request, context }: { request: Request; conte
 export const action = withAuthenticatedApi(netlifyUserAction, {
   rateLimit: true,
   allowedMethods: ['POST'],
+  authSource: 'cookie',
 });

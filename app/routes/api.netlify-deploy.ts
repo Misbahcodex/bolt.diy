@@ -1,13 +1,20 @@
 import crypto from 'node:crypto';
 import type { ActionFunctionArgs } from 'react-router';
+import { z } from 'zod';
+import { extractBearerToken, readValidatedJsonBody } from '~/lib/.server/api/proxy-helpers';
 import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import type { NetlifySiteInfo } from '~/types/netlify';
 
-interface DeployRequestBody {
-  siteId?: string;
-  files: Record<string, string>;
-  chatId: string;
-}
+const NETLIFY_WAIT_CAP_MS = 24_000;
+const NETLIFY_POLL_INTERVAL_MS = 1_000;
+const NETLIFY_DEPLOY_MAX_BODY_BYTES = 10 * 1024 * 1024;
+
+const netlifyDeployBodySchema = z.object({
+  siteId: z.string().trim().min(1).max(200).optional(),
+  files: z.record(z.string(), z.string()),
+  chatId: z.string().trim().min(1).max(128),
+  token: z.string().trim().min(1).optional(),
+});
 
 async function readNetlifyError(response: Response) {
   try {
@@ -27,8 +34,18 @@ async function readNetlifyError(response: Response) {
 }
 
 async function netlifyDeployAction({ request }: ActionFunctionArgs) {
+  const parsed = await readValidatedJsonBody(request, netlifyDeployBodySchema, {
+    maxBytes: NETLIFY_DEPLOY_MAX_BODY_BYTES,
+    invalidMessage: 'Invalid Netlify deploy request',
+  });
+
+  if (!parsed.ok) {
+    return parsed.response;
+  }
+
   try {
-    const { siteId, files, token, chatId } = (await request.json()) as DeployRequestBody & { token: string };
+    const { siteId, files, chatId } = parsed.data;
+    const token = parsed.data.token || extractBearerToken(request);
 
     if (!token) {
       return Response.json({ error: 'Not connected to Netlify' }, { status: 401 });
@@ -72,7 +89,7 @@ async function netlifyDeployAction({ request }: ActionFunctionArgs) {
     } else {
       // Get existing site info
       if (targetSiteId) {
-        const siteResponse = await fetch(`https://api.netlify.com/api/v1/sites/${targetSiteId}`, {
+        const siteResponse = await fetch(`https://api.netlify.com/api/v1/sites/${encodeURIComponent(targetSiteId)}`, {
           headers: {
             Authorization: `Bearer ${token}`,
           },
@@ -126,6 +143,10 @@ async function netlifyDeployAction({ request }: ActionFunctionArgs) {
       }
     }
 
+    if (!targetSiteId) {
+      return Response.json({ error: 'Failed to resolve Netlify site ID' }, { status: 500 });
+    }
+
     // Create file digests
     const fileDigests: Record<string, string> = {};
 
@@ -137,21 +158,24 @@ async function netlifyDeployAction({ request }: ActionFunctionArgs) {
     }
 
     // Create a new deploy with digests
-    const deployResponse = await fetch(`https://api.netlify.com/api/v1/sites/${targetSiteId}/deploys`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
+    const deployResponse = await fetch(
+      `https://api.netlify.com/api/v1/sites/${encodeURIComponent(targetSiteId)}/deploys`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          files: fileDigests,
+          async: true,
+          skip_processing: false,
+          draft: false, // Change this to false for production deployments
+          function_schedules: [],
+          framework: null,
+        }),
       },
-      body: JSON.stringify({
-        files: fileDigests,
-        async: true,
-        skip_processing: false,
-        draft: false, // Change this to false for production deployments
-        function_schedules: [],
-        framework: null,
-      }),
-    });
+    );
 
     if (!deployResponse.ok) {
       const errorDetail = await readNetlifyError(deployResponse);
@@ -163,19 +187,21 @@ async function netlifyDeployAction({ request }: ActionFunctionArgs) {
 
     const deploy = (await deployResponse.json()) as any;
 
-    let retryCount = 0;
-
-    const maxRetries = 60;
+    const deadline = Date.now() + NETLIFY_WAIT_CAP_MS;
 
     let filesUploaded = false;
+    let latestState = deploy.state as string | undefined;
 
-    // Poll until deploy is ready for file uploads
-    while (retryCount < maxRetries) {
-      const statusResponse = await fetch(`https://api.netlify.com/api/v1/sites/${targetSiteId}/deploys/${deploy.id}`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
+    // Poll within the ~24s Worker budget until files are uploaded / ready, otherwise return pending for client polling
+    while (Date.now() < deadline) {
+      const statusResponse = await fetch(
+        `https://api.netlify.com/api/v1/sites/${encodeURIComponent(targetSiteId)}/deploys/${encodeURIComponent(deploy.id)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
         },
-      });
+      );
 
       if (!statusResponse.ok) {
         const errorDetail = await readNetlifyError(statusResponse);
@@ -186,6 +212,7 @@ async function netlifyDeployAction({ request }: ActionFunctionArgs) {
       }
 
       const status = (await statusResponse.json()) as any;
+      latestState = status.state || latestState;
 
       if (!filesUploaded && (status.state === 'prepared' || status.state === 'uploaded')) {
         // Upload all files regardless of required array
@@ -203,7 +230,7 @@ async function netlifyDeployAction({ request }: ActionFunctionArgs) {
           while (!uploadSuccess && uploadRetries < 3) {
             try {
               const uploadResponse = await fetch(
-                `https://api.netlify.com/api/v1/deploys/${deploy.id}/files${encodedPath}`,
+                `https://api.netlify.com/api/v1/deploys/${encodeURIComponent(deploy.id)}/files${encodedPath}`,
                 {
                   method: 'PUT',
                   headers: {
@@ -240,6 +267,7 @@ async function netlifyDeployAction({ request }: ActionFunctionArgs) {
         // Only return after files are uploaded
         return Response.json({
           success: true,
+          status: 'ready',
           deploy: {
             id: status.id,
             state: status.state,
@@ -253,20 +281,22 @@ async function netlifyDeployAction({ request }: ActionFunctionArgs) {
         return Response.json({ error: status.error_message || 'Deploy preparation failed' }, { status: 500 });
       }
 
-      retryCount++;
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      const remainingMs = deadline - Date.now();
+
+      if (remainingMs <= 0) {
+        break;
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, Math.min(NETLIFY_POLL_INTERVAL_MS, remainingMs)));
     }
 
-    if (retryCount >= maxRetries) {
-      return Response.json({ error: 'Deploy preparation timed out' }, { status: 500 });
-    }
-
-    // Make sure we're returning the deploy ID and site info
+    // Return pending within the server cap so existing client polling can complete smoothly
     return Response.json({
       success: true,
+      status: 'pending',
       deploy: {
         id: deploy.id,
-        state: deploy.state,
+        state: latestState || deploy.state,
       },
       site: siteInfo,
     });
@@ -278,5 +308,6 @@ async function netlifyDeployAction({ request }: ActionFunctionArgs) {
 
 export const action = withAuthenticatedApi(netlifyDeployAction, {
   allowedMethods: ['POST'],
+  authSource: 'cookie',
   rateLimit: false,
 });

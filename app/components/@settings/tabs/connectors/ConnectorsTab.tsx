@@ -9,6 +9,7 @@ import SupabaseTab from '~/components/@settings/tabs/supabase/SupabaseTab';
 import VercelTab from '~/components/@settings/tabs/vercel/VercelTab';
 import { Dialog, DialogDescription, DialogRoot, DialogTitle, DialogButton } from '~/components/ui/Dialog';
 import { Switch } from '~/components/ui/Switch';
+import { isManagedAiUiEnabled } from '~/lib/ai/managed-mode';
 import { activateConnector, type ConnectorActivationId } from '~/lib/services/connectorActivation';
 import { useMCPStore, type ConnectorId } from '~/lib/stores/mcp';
 import { classNames } from '~/utils/classNames';
@@ -215,8 +216,15 @@ export default function ConnectorsTab() {
     }
   };
 
+  const managedAiUi = isManagedAiUiEnabled();
+
+  // Managed mode: hide Browser Use Cloud connector until per-request connector architecture is implemented.
+  const visibleConnectors = managedAiUi
+    ? CONNECTORS.filter((connector) => connector.id !== 'browser-use-cloud')
+    : CONNECTORS;
+
   // Group connectors by category
-  const connectorsByCategory = CONNECTORS.reduce(
+  const connectorsByCategory = visibleConnectors.reduce(
     (acc, connector) => {
       if (!acc[connector.category]) {
         acc[connector.category] = [];
@@ -246,7 +254,7 @@ export default function ConnectorsTab() {
       case 'supabase':
         return <SupabaseTab />;
       case 'browser-use-cloud':
-        return <BrowserUseCloudTab />;
+        return managedAiUi ? null : <BrowserUseCloudTab />;
       default:
         return null;
     }

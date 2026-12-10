@@ -2,6 +2,7 @@ import type { UIMessage } from 'ai';
 import { isManagedAiMode, PUBLIC_GATEWAY_PROVIDER_LABEL } from '~/lib/.server/ai-gateway';
 import { runInBackground } from '~/lib/.server/api/background';
 import { ApiError, toApiErrorResponse, toMissingCredentialError } from '~/lib/.server/api/errors';
+import { validateByokProviderSettingsBaseUrls } from '~/lib/.server/api/proxy-helpers';
 import { readJsonBody } from '~/lib/.server/api/read-body';
 import { REQUEST_LIMITS, enhancerRequestSchema, parseBody } from '~/lib/.server/api/schemas';
 import { withAuthenticatedApi, type AuthenticatedRouteArgs } from '~/lib/.server/auth/guard';
@@ -49,6 +50,21 @@ async function enhancerAction({ auth, context, request }: AuthenticatedRouteArgs
   const cookieHeader = request.headers.get('Cookie');
   const apiKeys = managedMode ? {} : getApiKeysFromCookie(cookieHeader);
   const providerSettings = managedMode ? {} : getProviderSettingsFromCookie(cookieHeader);
+
+  if (!managedMode) {
+    try {
+      validateByokProviderSettingsBaseUrls(providerSettings);
+    } catch (error) {
+      return toApiErrorResponse(
+        new ApiError(error instanceof Error ? error.message : 'Invalid provider baseUrl', {
+          status: 400,
+          code: 'invalid_request',
+          isRetryable: false,
+        }),
+      );
+    }
+  }
+
   const requestId = crypto.randomUUID();
   const idempotencyKey = request.headers.get('X-Idempotency-Key')?.trim() || `enhancer:${auth.user.id}:${requestId}`;
 

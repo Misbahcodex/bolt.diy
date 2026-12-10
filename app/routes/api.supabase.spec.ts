@@ -82,38 +82,36 @@ describe('Supabase API route', () => {
     expect(upstream).not.toHaveBeenCalled();
   });
 
-  it('validates a server credential and returns status without project data', async () => {
-    upstream.mockResolvedValueOnce(Response.json([{ id: 'private-project' }]));
+  it('ignores server env tokens and returns 401 when caller provides no token', async () => {
+    vi.stubEnv('VITE_SUPABASE_ACCESS_TOKEN', 'process-token');
 
     const response = await requestSupabase(undefined, 'worker-token');
 
-    expect(response.status).toBe(204);
-    expect(response.headers.get('Cache-Control')).toBe('no-store');
-    expect(await response.text()).toBe('');
-    expect(upstream).toHaveBeenCalledExactlyOnceWith(
-      'https://api.supabase.com/v1/projects',
-      expect.objectContaining({ headers: { Authorization: 'Bearer worker-token' } }),
-    );
+    expect(response.status).toBe(401);
+    expect(upstream).not.toHaveBeenCalled();
   });
 
-  it('honors cookie, worker, then process credential precedence', async () => {
+  it('validates caller cookie or Authorization Bearer token and returns 204 without project data', async () => {
     vi.stubEnv('VITE_SUPABASE_ACCESS_TOKEN', 'process-token');
 
-    const cookie = encodeURIComponent(JSON.stringify({ VITE_SUPABASE_ACCESS_TOKEN: 'cookie-token' }));
-    upstream.mockImplementation(async () => Response.json([]));
+    const cookie = encodeURIComponent(JSON.stringify({ SUPABASE_API_KEY: 'cookie-token' }));
+    upstream.mockImplementation(async () => Response.json([{ id: 'private-project' }]));
 
-    await requestSupabase({ headers: { Cookie: `apiKeys=${cookie}` } }, 'worker-token');
-    await requestSupabase(undefined, 'worker-token');
-    await requestSupabase();
+    const cookieRes = await requestSupabase({ headers: { Cookie: `apiKeys=${cookie}` } }, 'worker-token');
+    expect(cookieRes.status).toBe(204);
+    expect(cookieRes.headers.get('Cache-Control')).toBe('no-store');
+    expect(await cookieRes.text()).toBe('');
+
+    const bearerRes = await requestSupabase({ headers: { Authorization: 'Bearer header-token' } }, 'worker-token');
+    expect(bearerRes.status).toBe(204);
 
     expect(upstream.mock.calls.map(([, options]) => new Headers(options?.headers).get('Authorization'))).toEqual([
       'Bearer cookie-token',
-      'Bearer worker-token',
-      'Bearer process-token',
+      'Bearer header-token',
     ]);
   });
 
-  it('rejects missing and rejected credentials', async () => {
+  it('rejects missing and rejected caller credentials', async () => {
     const missing = await requestSupabase();
 
     expect(missing.status).toBe(401);
@@ -121,7 +119,7 @@ describe('Supabase API route', () => {
 
     upstream.mockResolvedValueOnce(new Response('Private upstream response', { status: 403 }));
 
-    const rejected = await requestSupabase(undefined, 'invalid-worker-token');
+    const rejected = await requestSupabase({ headers: { Authorization: 'Bearer invalid-caller-token' } });
 
     expect(rejected.status).toBe(401);
     await expect(rejected.json()).resolves.toEqual({ error: 'Invalid Supabase token' });
@@ -130,7 +128,7 @@ describe('Supabase API route', () => {
   it('keeps upstream error details out of the response', async () => {
     upstream.mockRejectedValueOnce(new Error('Upstream transport error with private details'));
 
-    const response = await requestSupabase(undefined, 'worker-token');
+    const response = await requestSupabase({ headers: { Authorization: 'Bearer caller-token' } });
 
     expect(response.status).toBe(502);
     await expect(response.json()).resolves.toEqual({ error: 'Unable to validate the Supabase token' });

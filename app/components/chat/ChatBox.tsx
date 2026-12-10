@@ -108,7 +108,7 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
   const canSubmit =
     !creditsLocked && !props.isStreaming && (managedUi || Boolean(props.providerList && props.providerList.length > 0));
 
-  const browserUseCloudAvailable = serverTools['browser-use-cloud']?.status === 'available';
+  const browserUseCloudAvailable = !managedUi && serverTools['browser-use-cloud']?.status === 'available';
 
   const connectors = (
     [
@@ -137,12 +137,18 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
         icon: <img className="w-4 h-4" height="16" width="16" src="https://cdn.simpleicons.org/supabase" alt="" />,
         available: supabaseConnected || supabaseServerAvailable === true,
       },
-      {
-        id: 'browserUseCloud',
-        name: 'Browser Use Cloud',
-        icon: <div className="i-ph:browser text-lg" />,
-        available: browserUseCloudAvailable,
-      },
+
+      // Managed mode: disable Browser Use Cloud MCP connector until per-request connector architecture is implemented.
+      ...(!managedUi
+        ? [
+            {
+              id: 'browserUseCloud' as ConnectorId,
+              name: 'Browser Use Cloud',
+              icon: <div className="i-ph:browser text-lg" />,
+              available: browserUseCloudAvailable,
+            },
+          ]
+        : []),
     ] as { id: ConnectorId; name: string; icon: React.ReactNode; available: boolean }[]
   )
     .filter((connector) => connector.available)
@@ -470,7 +476,7 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
               <ColorSchemeDialog designScheme={props.designScheme} setDesignScheme={props.setDesignScheme} />
               <SupabaseConnection />
             </div>
-            <McpTools open={isMcpToolsOpen} onOpenChange={setIsMcpToolsOpen} />
+            {!managedUi && <McpTools open={isMcpToolsOpen} onOpenChange={setIsMcpToolsOpen} />}
             <DropdownMenu.Root>
               <DropdownMenu.Trigger asChild>
                 <button

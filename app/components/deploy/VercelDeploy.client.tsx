@@ -211,9 +211,78 @@ export function useVercelDeploy() {
         localStorage.setItem(`vercel-project-${currentChatId}`, data.project.id);
       }
 
+      let finalDeployUrl = data.deploy.url;
+      let finalStatus = data.status ?? (data.deploy.state === 'READY' ? 'ready' : 'pending');
+
+      if (finalStatus === 'pending') {
+        const deploymentId = data.deploymentId || data.deploy.id;
+        const resolvedProjectId = data.projectId || data.project.id;
+        const maxPollAttempts = 60;
+
+        for (let attempt = 0; attempt < maxPollAttempts; attempt++) {
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+
+          const queryParams = new URLSearchParams();
+
+          if (resolvedProjectId) {
+            queryParams.set('projectId', resolvedProjectId);
+          }
+
+          if (deploymentId) {
+            queryParams.set('deploymentId', deploymentId);
+          }
+
+          const statusResponse = await fetch(`/api/vercel-deploy?${queryParams.toString()}`, {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${vercelConn.token}`,
+            },
+          });
+
+          const statusData = (await statusResponse.json()) as {
+            status?: string;
+            error?: string;
+            deploy?: { state?: string; url?: string };
+            project?: { url?: string };
+          };
+
+          if (!statusResponse.ok) {
+            deployArtifact.runner.handleDeployAction('deploying', 'failed', {
+              error: statusData.error || 'Failed to check Vercel deployment status',
+              source: 'vercel',
+            });
+            throw new Error(statusData.error || 'Failed to check Vercel deployment status');
+          }
+
+          const deployState = statusData.deploy?.state;
+
+          if (statusData.status === 'ready' || deployState === 'READY') {
+            finalStatus = 'ready';
+            finalDeployUrl = statusData.deploy?.url || statusData.project?.url || finalDeployUrl;
+            break;
+          }
+
+          if (statusData.status === 'error' || deployState === 'ERROR' || deployState === 'CANCELED') {
+            deployArtifact.runner.handleDeployAction('deploying', 'failed', {
+              error: 'Vercel deployment failed',
+              source: 'vercel',
+            });
+            throw new Error('Vercel deployment failed');
+          }
+        }
+
+        if (finalStatus !== 'ready') {
+          deployArtifact.runner.handleDeployAction('deploying', 'failed', {
+            error: 'Vercel deployment timed out',
+            source: 'vercel',
+          });
+          throw new Error('Vercel deployment timed out');
+        }
+      }
+
       // Notify that deployment completed successfully
       deployArtifact.runner.handleDeployAction('complete', 'complete', {
-        url: data.deploy.url,
+        url: finalDeployUrl,
         source: 'vercel',
       });
 

@@ -14,6 +14,7 @@ import {
   toSafeTextStream,
   toTokenLimitError,
 } from '~/lib/.server/api/errors';
+import { validateByokProviderSettingsBaseUrls } from '~/lib/.server/api/proxy-helpers';
 import { readJsonBody } from '~/lib/.server/api/read-body';
 import { REQUEST_LIMITS, asProviderInfo, llmCallRequestSchema, parseBody } from '~/lib/.server/api/schemas';
 import { withAuthenticatedApi, type AuthenticatedRouteArgs } from '~/lib/.server/auth/guard';
@@ -259,6 +260,18 @@ async function llmCallAction({ auth, context, request }: AuthenticatedRouteArgs)
   const cookieHeader = request.headers.get('Cookie');
   const apiKeys = getApiKeysFromCookie(cookieHeader);
   const providerSettings = getProviderSettingsFromCookie(cookieHeader);
+
+  try {
+    validateByokProviderSettingsBaseUrls(providerSettings);
+  } catch (error) {
+    return toApiErrorResponse(
+      new ApiError(error instanceof Error ? error.message : 'Invalid provider baseUrl', {
+        status: 400,
+        code: 'invalid_request',
+        isRetryable: false,
+      }),
+    );
+  }
 
   if (streamOutput) {
     try {

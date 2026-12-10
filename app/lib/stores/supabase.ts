@@ -160,13 +160,7 @@ export function updateSupabaseConnection(connection: Partial<SupabaseConnectionS
 }
 
 export function initializeSupabaseConnection() {
-  // Auto-connect using environment variable if available
-  const envToken = import.meta.env?.VITE_SUPABASE_ACCESS_TOKEN;
-
-  if (envToken && !supabaseConnection.get().token) {
-    updateSupabaseConnection({ token: envToken });
-    fetchSupabaseStats(envToken).catch(console.error);
-  }
+  // User-supplied connector tokens are loaded from local storage only (no client env tokens).
 }
 
 export async function fetchSupabaseStats(token: string) {

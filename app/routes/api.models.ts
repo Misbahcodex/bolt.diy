@@ -1,5 +1,6 @@
 import type { LoaderFunctionArgs } from 'react-router';
 import { isManagedAiMode, PUBLIC_GATEWAY_PROVIDER_LABEL } from '~/lib/.server/ai-gateway';
+import { validateByokProviderSettingsBaseUrls } from '~/lib/.server/api/proxy-helpers';
 import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import { getApiKeysFromCookie, getProviderSettingsFromCookie } from '~/lib/api/cookies';
 import { LLMManager } from '~/lib/modules/llm/manager';
@@ -34,11 +35,7 @@ function getProviderInfo(llmManager: LLMManager) {
   return { providers: cachedProviders, defaultProvider: cachedDefaultProvider };
 }
 
-async function modelsLoader({
-  request,
-  params,
-  context,
-}: LoaderFunctionArgs): Promise<Response> {
+async function modelsLoader({ request, params, context }: LoaderFunctionArgs): Promise<Response> {
   const cloudflareEnv = (context as unknown as { cloudflare?: { env?: Record<string, string> } })?.cloudflare?.env;
 
   /*
@@ -56,12 +53,23 @@ async function modelsLoader({
       },
     });
   }
+
   const llmManager = LLMManager.getInstance(cloudflareEnv);
 
   // Get client side maintained API keys and provider settings from cookies
   const cookieHeader = request.headers.get('Cookie');
   const apiKeys = getApiKeysFromCookie(cookieHeader);
   const providerSettings = getProviderSettingsFromCookie(cookieHeader);
+
+  try {
+    validateByokProviderSettingsBaseUrls(providerSettings);
+  } catch (error) {
+    return Response.json(
+      { error: error instanceof Error ? error.message : 'Invalid provider baseUrl' },
+      { status: 400 },
+    );
+  }
+
   const enabledProviderNames = new URL(request.url).searchParams.get('providers')?.split(',').filter(Boolean);
 
   const { providers, defaultProvider } = getProviderInfo(llmManager);

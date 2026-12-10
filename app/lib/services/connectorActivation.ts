@@ -1,3 +1,4 @@
+import { isManagedAiUiEnabled } from '~/lib/ai/managed-mode';
 import { githubConnectionStore } from '~/lib/stores/githubConnection';
 import { gitlabConnection, gitlabConnectionStore } from '~/lib/stores/gitlabConnection';
 import { useMCPStore } from '~/lib/stores/mcp';
@@ -123,7 +124,7 @@ export async function activateConnector(connector: ConnectorActivationId, entere
     }
 
     case 'supabase': {
-      const token = apiKey || supabaseConnection.get().token || import.meta.env?.VITE_SUPABASE_ACCESS_TOKEN;
+      const token = apiKey || supabaseConnection.get().token;
 
       if (!token) {
         if (!(await checkSupabaseServerCredential())) {
@@ -151,6 +152,11 @@ export async function activateConnector(connector: ConnectorActivationId, entere
     }
 
     case 'browserUseCloud': {
+      // Managed mode: disable Browser Use Cloud MCP connector until per-request connector architecture is implemented.
+      if (isManagedAiUiEnabled()) {
+        throw new Error('Browser Use Cloud is unavailable in Managed AI mode.');
+      }
+
       const store = useMCPStore.getState();
       const currentServer = store.settings.mcpConfig.mcpServers[BROWSER_USE_SERVER];
 

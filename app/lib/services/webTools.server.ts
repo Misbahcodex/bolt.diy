@@ -61,8 +61,7 @@ function isBlockedHostname(hostname: string): boolean {
       (a === 192 && b === 0) ||
       (a === 192 && b === 168) ||
       (a === 198 && (b === 18 || b === 19)) ||
-      a === 224 ||
-      a >= 240
+      a >= 224
     );
   }
 

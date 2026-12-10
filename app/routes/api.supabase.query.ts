@@ -1,12 +1,33 @@
 import type { ActionFunctionArgs } from 'react-router';
+import { z } from 'zod';
+import { readValidatedJsonBody } from '~/lib/.server/api/proxy-helpers';
 import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('api.supabase.query');
 
+const supabaseQueryBodySchema = z.object({
+  projectId: z
+    .string()
+    .trim()
+    .regex(/^[a-z0-9-]+$/i, 'Invalid project ID format'),
+  query: z
+    .string()
+    .min(1)
+    .max(256 * 1024),
+});
+
 async function supabaseQueryAction({ request }: ActionFunctionArgs) {
   if (request.method !== 'POST') {
     return new Response('Method not allowed', { status: 405 });
+  }
+
+  const parsed = await readValidatedJsonBody(request, supabaseQueryBodySchema, {
+    invalidMessage: 'Invalid query request',
+  });
+
+  if (!parsed.ok) {
+    return parsed.response;
   }
 
   const authHeader = request.headers.get('Authorization');
@@ -16,22 +37,21 @@ async function supabaseQueryAction({ request }: ActionFunctionArgs) {
   }
 
   try {
-    const { projectId, query } = (await request.json()) as any;
+    const { projectId, query } = parsed.data;
 
-    if (typeof projectId !== 'string' || !/^[a-z0-9-]+$/i.test(projectId)) {
-      return Response.json({ error: { message: 'Invalid project ID format' } }, { status: 400 });
-    }
+    logger.debug('Executing query:', { projectId, queryLength: query.length });
 
-    logger.debug('Executing query:', { projectId, query });
-
-    const response = await fetch(`https://api.supabase.com/v1/projects/${projectId}/database/query`, {
-      method: 'POST',
-      headers: {
-        Authorization: authHeader,
-        'Content-Type': 'application/json',
+    const response = await fetch(
+      `https://api.supabase.com/v1/projects/${encodeURIComponent(projectId)}/database/query`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: authHeader,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ query }),
       },
-      body: JSON.stringify({ query }),
-    });
+    );
 
     if (!response.ok) {
       const errorText = await response.text();

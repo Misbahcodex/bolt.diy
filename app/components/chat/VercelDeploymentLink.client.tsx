@@ -106,17 +106,59 @@ export function VercelDeploymentLink() {
           }
         }
 
-        // Fallback to API call if not found in fetched projects
-        const fallbackResponse = await fetch(`/api/vercel-deploy?projectId=${projectId}&token=${connection.token}`, {
+        // Fallback to API call if not found in fetched projects (token sent via header, never query string)
+        const queryParams = new URLSearchParams({ projectId });
+
+        const fallbackResponse = await fetch(`/api/vercel-deploy?${queryParams.toString()}`, {
           method: 'GET',
+          headers: {
+            Authorization: `Bearer ${connection.token}`,
+          },
         });
 
-        const data = await fallbackResponse.json();
+        let data = (await fallbackResponse.json()) as {
+          status?: string;
+          deploymentId?: string | null;
+          deploy?: { url?: string; state?: string } | null;
+          project?: { url?: string } | null;
+        };
 
-        if ((data as { deploy?: { url?: string } }).deploy?.url) {
-          setDeploymentUrl((data as { deploy: { url: string } }).deploy.url);
-        } else if ((data as { project?: { url?: string } }).project?.url) {
-          setDeploymentUrl((data as { project: { url: string } }).project.url);
+        if (data.status === 'pending' && data.deploymentId) {
+          let pendingDeploymentId: string = data.deploymentId;
+
+          for (let attempt = 0; attempt < 15; attempt++) {
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+
+            const pollParams = new URLSearchParams({ projectId, deploymentId: pendingDeploymentId });
+
+            const pollResponse = await fetch(`/api/vercel-deploy?${pollParams.toString()}`, {
+              method: 'GET',
+              headers: {
+                Authorization: `Bearer ${connection.token}`,
+              },
+            });
+
+            if (!pollResponse.ok) {
+              break;
+            }
+
+            const polled = (await pollResponse.json()) as typeof data;
+            data = polled;
+
+            if (polled.deploymentId) {
+              pendingDeploymentId = polled.deploymentId;
+            }
+
+            if (polled.status === 'ready' || polled.status === 'error') {
+              break;
+            }
+          }
+        }
+
+        if (data.deploy?.url) {
+          setDeploymentUrl(data.deploy.url);
+        } else if (data.project?.url) {
+          setDeploymentUrl(data.project.url);
         }
       } catch (err) {
         console.error('Error fetching Vercel deployment:', err);

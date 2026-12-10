@@ -1,21 +1,24 @@
 import type { ActionFunction } from 'react-router';
-import { getApiKeysFromCookie } from '~/lib/api/cookies';
+import { z } from 'zod';
+import { extractBearerToken, readValidatedJsonBody } from '~/lib/.server/api/proxy-helpers';
 import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
+import { getApiKeysFromCookie } from '~/lib/api/cookies';
 import type { SupabaseProject } from '~/types/supabase';
 
+const supabaseActionSchema = z.object({
+  token: z.string().trim().min(1).max(4096).optional(),
+});
+
+function resolveCallerSupabaseToken(request: Request, explicitToken?: string): string | undefined {
+  const apiKeys = getApiKeysFromCookie(request.headers.get('Cookie'));
+  const candidates = [explicitToken, extractBearerToken(request), apiKeys?.SUPABASE_API_KEY];
+
+  return candidates.find((value) => typeof value === 'string' && value.trim().length > 0)?.trim();
+}
+
 export const loader = withAuthenticatedApi(
-  async ({ request, context }) => {
-    const apiKeys = getApiKeysFromCookie(request.headers.get('Cookie'));
-    const env = context?.cloudflare?.env as { VITE_SUPABASE_ACCESS_TOKEN?: string } | undefined;
-
-    const token = [
-      apiKeys?.VITE_SUPABASE_ACCESS_TOKEN,
-      env?.VITE_SUPABASE_ACCESS_TOKEN,
-      process.env.VITE_SUPABASE_ACCESS_TOKEN,
-    ]
-      .find((value) => typeof value === 'string' && value.trim())
-      ?.trim();
-
+  async ({ request }) => {
+    const token = resolveCallerSupabaseToken(request);
     const headers = { 'Cache-Control': 'no-store' };
 
     if (!token) {
@@ -41,59 +44,74 @@ export const loader = withAuthenticatedApi(
 
     return Response.json({ error: 'Unable to validate the Supabase token' }, { status: 502, headers });
   },
-  { allowedMethods: ['GET'] },
+  { allowedMethods: ['GET'], authSource: 'cookie' },
 );
 
-export const action: ActionFunction = withAuthenticatedApi(async ({ request }) => {
-  if (request.method !== 'POST') {
-    return Response.json({ error: 'Method not allowed' }, { status: 405 });
-  }
-
-  try {
-    const { token } = (await request.json()) as any;
-
-    const projectsResponse = await fetch('https://api.supabase.com/v1/projects', {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-    });
-
-    if (!projectsResponse.ok) {
-      const errorText = await projectsResponse.text();
-      console.error('Projects fetch failed:', errorText);
-
-      return Response.json({ error: 'Failed to fetch projects' }, { status: 401 });
+export const action: ActionFunction = withAuthenticatedApi(
+  async ({ request }) => {
+    if (request.method !== 'POST') {
+      return Response.json({ error: 'Method not allowed' }, { status: 405 });
     }
 
-    const projects = (await projectsResponse.json()) as SupabaseProject[];
+    const parsed = await readValidatedJsonBody(request, supabaseActionSchema, {
+      invalidMessage: 'Invalid Supabase token request',
+    });
 
-    const uniqueProjectsMap = new Map<string, SupabaseProject>();
+    if (!parsed.ok) {
+      return parsed.response;
+    }
 
-    for (const project of projects) {
-      if (!uniqueProjectsMap.has(project.id)) {
-        uniqueProjectsMap.set(project.id, project);
+    const token = resolveCallerSupabaseToken(request, parsed.data.token);
+
+    if (!token) {
+      return Response.json({ error: 'Supabase token not found' }, { status: 401 });
+    }
+
+    try {
+      const projectsResponse = await fetch('https://api.supabase.com/v1/projects', {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+      });
+
+      if (!projectsResponse.ok) {
+        const errorText = await projectsResponse.text();
+        console.error('Projects fetch failed:', errorText);
+
+        return Response.json({ error: 'Failed to fetch projects' }, { status: 401 });
       }
+
+      const projects = (await projectsResponse.json()) as SupabaseProject[];
+
+      const uniqueProjectsMap = new Map<string, SupabaseProject>();
+
+      for (const project of projects) {
+        if (!uniqueProjectsMap.has(project.id)) {
+          uniqueProjectsMap.set(project.id, project);
+        }
+      }
+
+      const uniqueProjects = Array.from(uniqueProjectsMap.values());
+
+      uniqueProjects.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
+      return Response.json({
+        user: { email: 'Connected', role: 'Admin' },
+        stats: {
+          projects: uniqueProjects,
+          totalProjects: uniqueProjects.length,
+        },
+      });
+    } catch (error) {
+      console.error('Supabase API error:', error);
+      return Response.json(
+        {
+          error: error instanceof Error ? error.message : 'Authentication failed',
+        },
+        { status: 401 },
+      );
     }
-
-    const uniqueProjects = Array.from(uniqueProjectsMap.values());
-
-    uniqueProjects.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-
-    return Response.json({
-      user: { email: 'Connected', role: 'Admin' },
-      stats: {
-        projects: uniqueProjects,
-        totalProjects: uniqueProjects.length,
-      },
-    });
-  } catch (error) {
-    console.error('Supabase API error:', error);
-    return Response.json(
-      {
-        error: error instanceof Error ? error.message : 'Authentication failed',
-      },
-      { status: 401 },
-    );
-  }
-}, { allowedMethods: ['POST'] });
+  },
+  { allowedMethods: ['POST'], authSource: 'cookie' },
+);

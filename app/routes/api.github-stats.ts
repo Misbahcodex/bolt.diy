@@ -1,21 +1,15 @@
+import { encodeRepoPath, extractBearerToken } from '~/lib/.server/api/proxy-helpers';
 import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import { getApiKeysFromCookie } from '~/lib/api/cookies';
 import type { GitHubUserResponse, GitHubStats } from '~/types/GitHub';
 
-async function githubStatsLoader({ request, context }: { request: Request; context: any }) {
+async function githubStatsLoader({ request }: { request: Request }) {
   try {
-    // Get API keys from cookies (server-side only)
+    // Get caller token from Authorization header or cookies (never server env)
     const cookieHeader = request.headers.get('Cookie');
     const apiKeys = getApiKeysFromCookie(cookieHeader);
 
-    // Try to get GitHub token from various sources
-    const githubToken =
-      apiKeys.GITHUB_API_KEY ||
-      apiKeys.VITE_GITHUB_ACCESS_TOKEN ||
-      context?.cloudflare?.env?.GITHUB_TOKEN ||
-      context?.cloudflare?.env?.VITE_GITHUB_ACCESS_TOKEN ||
-      process.env.GITHUB_TOKEN ||
-      process.env.VITE_GITHUB_ACCESS_TOKEN;
+    const githubToken = extractBearerToken(request) || apiKeys.GITHUB_API_KEY;
 
     if (!githubToken) {
       return Response.json({ error: 'GitHub token not found' }, { status: 401 });
@@ -75,13 +69,22 @@ async function githubStatsLoader({ request, context }: { request: Request; conte
     const reposWithBranches = await Promise.allSettled(
       allRepos.slice(0, 50).map(async (repo) => {
         try {
-          const branchesResponse = await fetch(`https://api.github.com/repos/${repo.full_name}/branches?per_page=1`, {
-            headers: {
-              Accept: 'application/vnd.github.v3+json',
-              Authorization: `Bearer ${githubToken}`,
-              'User-Agent': 'bolt.diy-app',
+          const encodedRepo = encodeRepoPath(repo.full_name || '');
+
+          if (!encodedRepo) {
+            return repo;
+          }
+
+          const branchesResponse = await fetch(
+            `https://api.github.com/repos/${encodedRepo.encodedPath}/branches?per_page=1`,
+            {
+              headers: {
+                Accept: 'application/vnd.github.v3+json',
+                Authorization: `Bearer ${githubToken}`,
+                'User-Agent': 'bolt.diy-app',
+              },
             },
-          });
+          );
 
           if (branchesResponse.ok) {
             const linkHeader = branchesResponse.headers.get('Link');
@@ -195,4 +198,5 @@ async function githubStatsLoader({ request, context }: { request: Request; conte
 export const loader = withAuthenticatedApi(githubStatsLoader, {
   rateLimit: true,
   allowedMethods: ['GET'],
+  authSource: 'cookie',
 });

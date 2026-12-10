@@ -55,7 +55,9 @@ const NAV_GROUPS: { label: string; tabs: TabType[] }[] = [
   { label: 'Account', tabs: ['profile', 'notifications'] },
   { label: 'Workspace', tabs: ['features', 'data', 'event-logs'] },
   ...(!managedAiUi ? [{ label: 'AI Providers', tabs: ['cloud-providers', 'local-providers'] as TabType[] }] : []),
-  { label: 'Integrations', tabs: ['connectors', 'mcp'] },
+
+  // Managed mode: disable user MCP until per-request connector architecture is implemented.
+  { label: 'Integrations', tabs: managedAiUi ? ['connectors'] : ['connectors', 'mcp'] },
   { label: 'Extensions', tabs: ['plugins'] },
 ];
 
@@ -171,7 +173,7 @@ export const ControlPanel = ({ open, onClose, initialTab }: ControlPanelProps) =
       case 'event-logs':
         return <EventLogsTab />;
       case 'mcp':
-        return <McpTab />;
+        return managedAiUi ? null : <McpTab />;
       case 'plugins':
         return <PluginTab />;
 

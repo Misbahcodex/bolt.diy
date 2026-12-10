@@ -1,21 +1,29 @@
 import type { ActionFunctionArgs } from 'react-router';
+import { z } from 'zod';
+import { readValidatedJsonBody } from '~/lib/.server/api/proxy-helpers';
 import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 
+const supabaseVariablesBodySchema = z.object({
+  projectId: z
+    .string()
+    .trim()
+    .regex(/^[a-z0-9-]+$/i, 'Invalid project ID format'),
+  token: z.string().trim().min(1).max(4096),
+});
+
 async function supabaseVariablesAction({ request }: ActionFunctionArgs) {
+  const parsed = await readValidatedJsonBody(request, supabaseVariablesBodySchema, {
+    invalidMessage: 'Invalid project ID format',
+  });
+
+  if (!parsed.ok) {
+    return parsed.response;
+  }
+
   try {
-    // Add proper type assertion for the request body
-    const body = (await request.json()) as { projectId?: string; token?: string };
-    const { projectId, token } = body;
+    const { projectId, token } = parsed.data;
 
-    if (!projectId || !token) {
-      return Response.json({ error: 'Project ID and token are required' }, { status: 400 });
-    }
-
-    if (!/^[a-z0-9-]+$/i.test(projectId)) {
-      return Response.json({ error: 'Invalid project ID format' }, { status: 400 });
-    }
-
-    const response = await fetch(`https://api.supabase.com/v1/projects/${projectId}/api-keys`, {
+    const response = await fetch(`https://api.supabase.com/v1/projects/${encodeURIComponent(projectId)}/api-keys`, {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${token}`,
@@ -38,5 +46,6 @@ async function supabaseVariablesAction({ request }: ActionFunctionArgs) {
 
 export const action = withAuthenticatedApi(supabaseVariablesAction, {
   allowedMethods: ['POST'],
+  authSource: 'cookie',
   rateLimit: false,
 });

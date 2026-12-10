@@ -125,7 +125,9 @@ export const DEFAULT_TAB_CONFIG = [
   { id: 'connectors', visible: true, window: 'user' as const, order: 5 },
   { id: 'notifications', visible: true, window: 'user' as const, order: 6 },
   { id: 'event-logs', visible: true, window: 'user' as const, order: 7 },
-  { id: 'mcp', visible: true, window: 'user' as const, order: 8 },
+
+  // Managed mode: disable user MCP and Browser Use Cloud connectors until per-request connector architecture is implemented.
+  ...(!managedAiUi ? [{ id: 'mcp' as const, visible: true, window: 'user' as const, order: 8 }] : []),
   { id: 'plugins', visible: true, window: 'user' as const, order: 9 },
 
   // Legacy individual connector tabs (hidden by default, kept for backward compatibility)

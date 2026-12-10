@@ -96,7 +96,6 @@ function buildMinimalZipWithCorruptOversizedDeflateEntry(entryName: string, decl
 describe('GitHub template loader', () => {
   beforeEach(() => {
     vi.stubEnv('GITHUB_TOKEN', '');
-    vi.stubEnv('VITE_GITHUB_ACCESS_TOKEN', '');
     mockGetUser.mockReset();
     mockGetUser.mockResolvedValue({ data: { user: verifiedUser }, error: null });
 

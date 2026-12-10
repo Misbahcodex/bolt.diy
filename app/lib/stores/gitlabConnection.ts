@@ -5,12 +5,9 @@ import { logStore } from '~/lib/stores/logs';
 import type { GitLabConnection, GitLabStats } from '~/types/GitLab';
 import { calculateStatsSummary } from '~/utils/gitlabStats';
 
-// Auto-connect using environment variable
-const envToken = import.meta.env?.VITE_GITLAB_ACCESS_TOKEN;
-
 const gitlabConnectionAtom = atom<GitLabConnection>({
   user: null,
-  token: envToken || '',
+  token: '',
   tokenType: 'personal-access-token',
 });
 
@@ -222,67 +219,9 @@ class GitLabConnectionStore {
     });
   }
 
-  // Auto-connect using environment token
+  // Client environment tokens are intentionally unsupported; users connect via UI.
   async autoConnect() {
-    // Check if token exists and is not empty
-    if (!envToken || envToken.trim() === '') {
-      return { success: false, error: 'No GitLab token found in environment' };
-    }
-
-    try {
-      const apiService = new GitLabApiService(envToken);
-      const user = await apiService.getUser();
-
-      // Update state
-      gitlabConnectionAtom.set({
-        user,
-        token: envToken,
-        tokenType: 'personal-access-token',
-        gitlabUrl: 'https://gitlab.com',
-      });
-
-      // Set cookies for client-side access
-      setSecureCookie('gitlabUsername', user.username);
-      setSecureCookie('gitlabToken', envToken);
-      setSecureCookie('git:gitlab.com', JSON.stringify({ username: user.username, password: envToken }));
-      setSecureCookie('gitlabUrl', 'https://gitlab.com');
-
-      // Store connection details in localStorage
-      localStorage.setItem(
-        'gitlab_connection',
-        JSON.stringify({
-          user,
-          token: envToken,
-          tokenType: 'personal-access-token',
-          gitlabUrl: 'https://gitlab.com',
-        }),
-      );
-
-      logStore.logInfo('Auto-connected to GitLab', {
-        type: 'system',
-        message: `Auto-connected to GitLab as ${user.username}`,
-      });
-
-      return { success: true };
-    } catch (error) {
-      console.error('Failed to auto-connect to GitLab:', error);
-
-      // Log more detailed error information
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-      console.error('GitLab auto-connect error details:', {
-        error: errorMessage,
-      });
-
-      logStore.logError(`GitLab auto-connection failed: ${errorMessage}`, {
-        type: 'system',
-        message: 'GitLab auto-connection failed',
-      });
-
-      return {
-        success: false,
-        error: errorMessage,
-      };
-    }
+    return { success: false, error: 'Client environment tokens are not supported' };
   }
 }
 

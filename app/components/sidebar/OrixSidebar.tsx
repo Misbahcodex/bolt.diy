@@ -5,6 +5,7 @@ import { toast } from 'react-toastify';
 import type { TabType } from '~/components/@settings/core/types';
 import { Dialog, DialogButton, DialogDescription, DialogRoot, DialogTitle } from '~/components/ui/Dialog';
 import { DocumentationPanel } from '~/components/ui/DocumentationPanel';
+import { isManagedAiUiEnabled } from '~/lib/ai/managed-mode';
 import { useSearchFilter } from '~/lib/hooks/useSearchFilter';
 import { db, deleteById, getAll, chatId, type ChatHistoryItem } from '~/lib/persistence';
 import { deleteCloudProject, fetchCloudProjects } from '~/lib/persistence/cloudSync';
@@ -173,11 +174,17 @@ export const OrixSidebar: React.FC<OrixSidebarProps> = ({
       label: 'Git',
       icon: 'i-ph:git-branch',
     },
-    {
-      id: 'extensions' as OrixNavSection,
-      label: 'Extensions',
-      icon: 'i-ph:puzzle-piece',
-    },
+
+    // Managed mode: hide Extensions (MCP tools) entry until per-request connector architecture is implemented.
+    ...(!isManagedAiUiEnabled()
+      ? [
+          {
+            id: 'extensions' as OrixNavSection,
+            label: 'Extensions',
+            icon: 'i-ph:puzzle-piece',
+          },
+        ]
+      : []),
   ];
 
   return (

@@ -1,26 +1,23 @@
+import { z } from 'zod';
+import { extractBearerToken, readValidatedJsonBody } from '~/lib/.server/api/proxy-helpers';
 import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import { getApiKeysFromCookie } from '~/lib/api/cookies';
 
-async function vercelUserLoader({ request, context }: { request: Request; context: any }) {
+const vercelUserActionSchema = z.object({
+  action: z.enum(['get_projects']),
+  token: z.string().trim().min(1).optional(),
+});
+
+function resolveCallerVercelToken(request: Request, explicitToken?: string): string | undefined {
+  const cookieHeader = request.headers.get('Cookie');
+  const apiKeys = getApiKeysFromCookie(cookieHeader);
+
+  return explicitToken || extractBearerToken(request) || apiKeys.VERCEL_API_KEY;
+}
+
+async function vercelUserLoader({ request }: { request: Request }) {
   try {
-    // Get API keys from cookies (server-side only)
-    const cookieHeader = request.headers.get('Cookie');
-    const apiKeys = getApiKeysFromCookie(cookieHeader);
-
-    // Try to get Vercel token from various sources
-    let vercelToken =
-      apiKeys.VITE_VERCEL_ACCESS_TOKEN ||
-      context?.cloudflare?.env?.VITE_VERCEL_ACCESS_TOKEN ||
-      process.env.VITE_VERCEL_ACCESS_TOKEN;
-
-    // Also check for token in request headers (for direct API calls)
-    if (!vercelToken) {
-      const authHeader = request.headers.get('Authorization');
-
-      if (authHeader && authHeader.startsWith('Bearer ')) {
-        vercelToken = authHeader.substring(7);
-      }
-    }
+    const vercelToken = resolveCallerVercelToken(request);
 
     if (!vercelToken) {
       return Response.json({ error: 'Vercel token not found' }, { status: 401 });
@@ -77,29 +74,42 @@ export const loader = withAuthenticatedApi(vercelUserLoader, {
   authSource: 'cookie',
 });
 
-async function vercelUserAction({ request, context }: { request: Request; context: any }) {
+async function vercelUserAction({ request }: { request: Request }) {
   try {
-    const formData = await request.formData();
-    const action = formData.get('action');
+    let parsedAction: z.infer<typeof vercelUserActionSchema>;
 
-    // Get API keys from cookies (server-side only)
-    const cookieHeader = request.headers.get('Cookie');
-    const apiKeys = getApiKeysFromCookie(cookieHeader);
+    const contentType = request.headers.get('Content-Type') || '';
 
-    // Try to get Vercel token from various sources
-    let vercelToken =
-      apiKeys.VITE_VERCEL_ACCESS_TOKEN ||
-      context?.cloudflare?.env?.VITE_VERCEL_ACCESS_TOKEN ||
-      process.env.VITE_VERCEL_ACCESS_TOKEN;
+    if (contentType.includes('application/json')) {
+      const parsedBody = await readValidatedJsonBody(request, vercelUserActionSchema, {
+        invalidMessage: 'Invalid Vercel action request',
+      });
 
-    // Also check for token in request headers (for direct API calls)
-    if (!vercelToken) {
-      const authHeader = request.headers.get('Authorization');
-
-      if (authHeader && authHeader.startsWith('Bearer ')) {
-        vercelToken = authHeader.substring(7);
+      if (!parsedBody.ok) {
+        return parsedBody.response;
       }
+
+      parsedAction = parsedBody.data;
+    } else {
+      const formData = await request.formData();
+
+      const parsedForm = vercelUserActionSchema.safeParse({
+        action: formData.get('action'),
+        token: formData.get('token') ?? undefined,
+      });
+
+      if (!parsedForm.success) {
+        return Response.json(
+          { error: 'Invalid action', details: parsedForm.error.issues[0]?.message },
+          { status: 400 },
+        );
+      }
+
+      parsedAction = parsedForm.data;
     }
+
+    const { action, token: explicitToken } = parsedAction;
+    const vercelToken = resolveCallerVercelToken(request, explicitToken);
 
     if (!vercelToken) {
       return Response.json({ error: 'Vercel token not found' }, { status: 401 });

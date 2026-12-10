@@ -1,5 +1,6 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import type { ReactNode } from 'react';
+import { isManagedAiUiEnabled } from '~/lib/ai/managed-mode';
 import type { ConnectorId } from '~/lib/stores/mcp';
 import { classNames } from '~/utils/classNames';
 
@@ -120,21 +121,24 @@ export function AttachmentMenu({
             <span>Enhance Prompt</span>
           </DropdownMenu.Item>
 
-          <DropdownMenu.Item
-            className={classNames(
-              'flex items-center gap-2 px-3 py-2 rounded-md text-sm cursor-pointer',
-              'text-bolt-elements-textPrimary',
-              'hover:bg-bolt-elements-background-depth-3',
-              'data-[highlighted]:bg-bolt-elements-background-depth-3',
-              'outline-none transition-colors',
-              !mcpToolsInitialized && 'opacity-50 cursor-not-allowed',
-            )}
-            onSelect={onOpenMcpTools}
-            disabled={!mcpToolsInitialized}
-          >
-            <div className="i-bolt:mcp text-lg"></div>
-            <span>MCP Tools Available</span>
-          </DropdownMenu.Item>
+          {/* Managed mode: hide MCP tools drawer until per-request connector architecture is implemented. */}
+          {!isManagedAiUiEnabled() && (
+            <DropdownMenu.Item
+              className={classNames(
+                'flex items-center gap-2 px-3 py-2 rounded-md text-sm cursor-pointer',
+                'text-bolt-elements-textPrimary',
+                'hover:bg-bolt-elements-background-depth-3',
+                'data-[highlighted]:bg-bolt-elements-background-depth-3',
+                'outline-none transition-colors',
+                !mcpToolsInitialized && 'opacity-50 cursor-not-allowed',
+              )}
+              onSelect={onOpenMcpTools}
+              disabled={!mcpToolsInitialized}
+            >
+              <div className="i-bolt:mcp text-lg"></div>
+              <span>MCP Tools Available</span>
+            </DropdownMenu.Item>
+          )}
 
           <DropdownMenu.Separator className="h-px bg-bolt-elements-borderColor my-1" />
 

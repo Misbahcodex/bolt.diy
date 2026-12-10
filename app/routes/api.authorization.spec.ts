@@ -9,8 +9,6 @@ import * as chatRoute from './api.chat';
 import * as checkEnvKeyRoute from './api.check-env-key';
 import * as configuredProvidersRoute from './api.configured-providers';
 import * as enhancerRoute from './api.enhancer';
-import * as exportApiKeysRoute from './api.export-api-keys';
-import * as gitInfoRoute from './api.git-info';
 import * as gitProxyRoute from './api.git-proxy.$';
 import * as githubBranchesRoute from './api.github-branches';
 import * as githubStatsRoute from './api.github-stats';
@@ -28,10 +26,6 @@ import * as netlifyUserRoute from './api.netlify-user';
 import * as supabaseRoute from './api.supabase';
 import * as supabaseQueryRoute from './api.supabase.query';
 import * as supabaseVariablesRoute from './api.supabase.variables';
-import * as systemDiagnosticsRoute from './api.system.diagnostics';
-import * as systemDiskInfoRoute from './api.system.disk-info';
-import * as systemGitInfoRoute from './api.system.git-info';
-import * as updateRoute from './api.update';
 import * as vercelDeployRoute from './api.vercel-deploy';
 import * as vercelUserRoute from './api.vercel-user';
 import * as webSearchRoute from './api.web-search';
@@ -130,12 +124,10 @@ describe('S1-07 workspace & API authorization hardening (mocked Supabase Auth su
     { path: '/api/models/:provider', loader: modelsRoute.loader },
     { path: '/api/check-env-key', loader: checkEnvKeyRoute.loader },
     { path: '/api/configured-providers', loader: configuredProvidersRoute.loader },
-    { path: '/api/export-api-keys', loader: exportApiKeysRoute.loader },
     { path: '/api/mcp-check', loader: mcpCheckRoute.loader },
     { path: '/api/mcp-update-config', action: mcpUpdateConfigRoute.action },
     { path: '/api/web-search', action: webSearchRoute.action },
     { path: '/api/bug-report', action: bugReportRoute.action },
-    { path: '/api/git-info', loader: gitInfoRoute.loader },
     { path: '/api/git-proxy/*', loader: gitProxyRoute.loader, action: gitProxyRoute.action },
     { path: '/api/github-branches', loader: githubBranchesRoute.loader, action: githubBranchesRoute.action },
     { path: '/api/github-stats', loader: githubStatsRoute.loader },
@@ -150,10 +142,6 @@ describe('S1-07 workspace & API authorization hardening (mocked Supabase Auth su
     { path: '/api/supabase', loader: supabaseRoute.loader, action: supabaseRoute.action },
     { path: '/api/supabase/query', action: supabaseQueryRoute.action },
     { path: '/api/supabase/variables', action: supabaseVariablesRoute.action },
-    { path: '/api/system/diagnostics', loader: systemDiagnosticsRoute.loader },
-    { path: '/api/system/disk-info', loader: systemDiskInfoRoute.loader, action: systemDiskInfoRoute.action },
-    { path: '/api/system/git-info', loader: systemGitInfoRoute.loader },
-    { path: '/api/update', action: updateRoute.action },
   ]);
 
   beforeEach(() => {
@@ -176,6 +164,7 @@ describe('S1-07 workspace & API authorization hardening (mocked Supabase Auth su
       }
 
       const cookieAdapter = createSupabaseCookieAdapter(request);
+
       const mockSupabase = {
         auth: {
           getUser: async (token?: string) => mockGetUser(token, cookieAdapter),
@@ -204,6 +193,7 @@ describe('S1-07 workspace & API authorization hardening (mocked Supabase Auth su
               }),
             };
           }
+
           if (table === 'credit_transactions' || table === 'api_audit_logs') {
             return {
               insert: async () => ({ data: null, error: null }),
@@ -216,6 +206,7 @@ describe('S1-07 workspace & API authorization hardening (mocked Supabase Auth su
               }),
             };
           }
+
           return {};
         },
         rpc: async (fn: string, args: Record<string, unknown>) => ({
@@ -315,7 +306,9 @@ describe('S1-07 workspace & API authorization hardening (mocked Supabase Auth su
 
     const chatBody = JSON.stringify({
       userId: userA.id,
-      messages: [{ id: 'm1', role: 'user', parts: [{ type: 'text', text: '[Model: gpt-4o]\n\n[Provider: OpenAI]\n\nhi' }] }],
+      messages: [
+        { id: 'm1', role: 'user', parts: [{ type: 'text', text: '[Model: gpt-4o]\n\n[Provider: OpenAI]\n\nhi' }] },
+      ],
     });
 
     const llmCallBody = JSON.stringify({
@@ -414,6 +407,7 @@ describe('S1-07 workspace & API authorization hardening (mocked Supabase Auth su
     });
 
     const controller = new AbortController();
+
     const chatRes = (await queryRoute(
       new Request('https://orix.dev/api/chat', {
         method: 'POST',
@@ -514,12 +508,10 @@ describe('S1-07 workspace & API authorization hardening (mocked Supabase Auth su
       { method: 'GET', path: '/api/models/OpenAI' },
       { method: 'GET', path: '/api/check-env-key?provider=OpenAI' },
       { method: 'GET', path: '/api/configured-providers' },
-      { method: 'GET', path: '/api/export-api-keys' },
       { method: 'GET', path: '/api/mcp-check' },
       { method: 'POST', path: '/api/mcp-update-config' },
       { method: 'POST', path: '/api/web-search' },
       { method: 'POST', path: '/api/bug-report' },
-      { method: 'GET', path: '/api/git-info' },
       { method: 'GET', path: '/api/git-proxy/github.com/owner/repo.git/info/refs' },
       { method: 'POST', path: '/api/git-proxy/github.com/owner/repo.git/git-upload-pack' },
       { method: 'GET', path: '/api/github-branches?owner=a&repo=b' },
@@ -533,17 +525,17 @@ describe('S1-07 workspace & API authorization hardening (mocked Supabase Auth su
       { method: 'GET', path: '/api/vercel-user' },
       { method: 'POST', path: '/api/supabase/query' },
       { method: 'POST', path: '/api/supabase/variables' },
-      { method: 'GET', path: '/api/system/diagnostics' },
-      { method: 'GET', path: '/api/system/disk-info' },
-      { method: 'GET', path: '/api/system/git-info' },
-      { method: 'POST', path: '/api/update' },
     ];
 
     for (const endpoint of protectedEndpoints) {
       const headers: HeadersInit = endpoint.method === 'POST' ? { Origin: 'https://orix.dev' } : {};
-      const res = (await queryRoute(new Request(`https://orix.dev${endpoint.path}`, { method: endpoint.method, headers }), {
-        requestContext: createTestContext(true),
-      })) as Response;
+
+      const res = (await queryRoute(
+        new Request(`https://orix.dev${endpoint.path}`, { method: endpoint.method, headers }),
+        {
+          requestContext: createTestContext(true),
+        },
+      )) as Response;
 
       expect(res.status, `expected 401 on unauthenticated ${endpoint.method} ${endpoint.path}`).toBe(401);
     }
@@ -606,6 +598,7 @@ describe('S1-07 workspace & API authorization hardening (mocked Supabase Auth su
     expect(traversalRes.status).toBe(400);
 
     mockFetch.mockRejectedValueOnce(new Error('Internal secret host error'));
+
     const errRes = (await queryRoute(
       new Request('https://orix.dev/api/supabase/query', {
         method: 'POST',
@@ -620,6 +613,7 @@ describe('S1-07 workspace & API authorization hardening (mocked Supabase Auth su
       { requestContext: createTestContext(true) },
     )) as Response;
     expect(errRes.status).toBe(500);
+
     const errJson = (await errRes.json()) as { error: Record<string, unknown> };
     expect(errJson.error.stack).toBeUndefined();
   });
@@ -655,13 +649,17 @@ describe('S1-07 workspace & API authorization hardening (mocked Supabase Auth su
     expect(gitlabSsrf.status).toBe(400);
 
     mockFetch.mockResolvedValueOnce(new Response('001e# service=git-upload-pack\n0000', { status: 200 }));
+
     const gitOk = (await queryRoute(
-      new Request('https://orix.dev/api/git-proxy/github.com/octocat/Hello-World.git/info/refs?service=git-upload-pack', {
-        headers: {
-          Cookie: 'sb-orixproj-auth-token=session-user-a',
-          Authorization: 'Bearer ghp_upstream_pat',
+      new Request(
+        'https://orix.dev/api/git-proxy/github.com/octocat/Hello-World.git/info/refs?service=git-upload-pack',
+        {
+          headers: {
+            Cookie: 'sb-orixproj-auth-token=session-user-a',
+            Authorization: 'Bearer ghp_upstream_pat',
+          },
         },
-      }),
+      ),
       { requestContext: createTestContext(true) },
     )) as Response;
     expect(gitOk.status).toBe(200);
@@ -695,6 +693,7 @@ describe('S1-07 workspace & API authorization hardening (mocked Supabase Auth su
       { requestContext: createTestContext(false) },
     )) as Response;
     expect(validConnectRes.status).toBe(200);
+
     const html = await validConnectRes.text();
     expect(html).toContain('editorOrigin: "https://orix.dev"');
 
@@ -702,6 +701,7 @@ describe('S1-07 workspace & API authorization hardening (mocked Supabase Auth su
       requestContext: createTestContext(false),
     })) as Response;
     expect(healthRes.status).toBe(200);
+
     const healthText = await healthRes.text();
     expect(healthText).not.toContain('sb_secret_should_never_leak_to_clients');
     expect(healthText).not.toContain('SUPABASE');

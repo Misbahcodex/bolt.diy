@@ -1000,17 +1000,17 @@ export function useDataOperations({
     });
 
     try {
-      // Step 1: Get API keys from all sources
+      // Step 1: Read client-stored API keys from cookies (server env export route removed)
       showProgress('Retrieving API keys', 25);
 
-      // Create a fetch request to get API keys from server
-      const response = await fetch('/api/export-api-keys');
+      const apiKeysCookie = document.cookie
+        .split('; ')
+        .find((row) => row.startsWith('apiKeys='))
+        ?.split('=')
+        .slice(1)
+        .join('=');
 
-      if (!response.ok) {
-        throw new Error('Failed to retrieve API keys from server');
-      }
-
-      const apiKeys = await response.json();
+      const apiKeys = apiKeysCookie ? JSON.parse(decodeURIComponent(apiKeysCookie)) : {};
 
       // Step 2: Create blob
       showProgress('Creating file', 50);

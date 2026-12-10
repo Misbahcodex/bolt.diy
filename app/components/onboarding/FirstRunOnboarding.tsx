@@ -52,12 +52,13 @@ export function FirstRunOnboarding() {
   const stepTitles = useMemo(
     () =>
       managedAiUi
-        ? ['Your profile', 'MCP servers', 'Appearance']
+        ? // Managed mode: omit MCP setup step until per-request connector architecture is implemented.
+          ['Your profile', 'Appearance']
         : ['Your profile', 'Connect an AI provider', 'MCP servers', 'Appearance'],
     [managedAiUi],
   );
   const currentStepKey = managedAiUi
-    ? (['profile', 'mcp', 'appearance'][step] ?? 'profile')
+    ? (['profile', 'appearance'][step] ?? 'profile')
     : (['profile', 'provider', 'mcp', 'appearance'][step] ?? 'profile');
 
   const lastStepIndex = stepTitles.length - 1;

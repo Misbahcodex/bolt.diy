@@ -1,26 +1,30 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
-import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
+import { withAuthenticatedApi, type AuthenticatedRouteArgs } from '~/lib/.server/auth/guard';
+import { consumeSecurityRateLimit } from '~/lib/security';
 import { validatePublicHttpUrl } from '~/lib/services/webTools.server';
 
-// Allowed headers to forward to the target server
+export const ALLOWED_GIT_PROXY_HOSTS = ['github.com', 'gitlab.com', 'bitbucket.org', 'codeberg.org'] as const;
+
+const ALLOWED_GIT_HOST_SET = new Set<string>(ALLOWED_GIT_PROXY_HOSTS);
+const MAX_REDIRECT_HOPS = 3;
+const MAX_PROXY_RESPONSE_BYTES = 50 * 1024 * 1024; // 50 MB cap
+const PROXY_TIMEOUT_MS = 30_000;
+const GIT_PROXY_RATE_LIMIT = 60;
+const GIT_PROXY_WINDOW_MS = 60_000;
+
+// Minimal headers required by Git smart HTTP protocol (never forward cookies/forwarded headers)
 const ALLOW_HEADERS = [
+  'accept',
   'accept-encoding',
   'accept-language',
-  'accept',
-  'access-control-allow-origin',
   'authorization',
   'cache-control',
-  'connection',
   'content-length',
   'content-type',
-  'dnt',
+  'git-protocol',
   'pragma',
   'range',
-  'referer',
   'user-agent',
-  'x-authorization',
-  'x-http-method-override',
-  'x-requested-with',
 ];
 
 // Headers to expose from the target server's response
@@ -43,9 +47,55 @@ const EXPOSE_HEADERS = [
   'x-redirected-url',
 ];
 
+function assertAllowedGitUrl(rawUrl: string): URL {
+  const parsed = validatePublicHttpUrl(rawUrl);
+
+  if (parsed.protocol !== 'https:' || parsed.port) {
+    throw new Error('Only standard HTTPS git remotes are allowed');
+  }
+
+  return parsed;
+}
+
+function toBoundedStream(stream: ReadableStream<Uint8Array>, maxBytes: number): ReadableStream<Uint8Array> {
+  let received = 0;
+
+  return new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const reader = stream.getReader();
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+
+          if (done) {
+            controller.close();
+            break;
+          }
+
+          received += value.byteLength;
+
+          if (received > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            controller.error(new Error('Git proxy response exceeded size limit'));
+            break;
+          }
+
+          controller.enqueue(value);
+        }
+      } catch (err) {
+        controller.error(err);
+      } finally {
+        reader.releaseLock();
+      }
+    },
+  });
+}
+
 // Handle authenticated GET/POST HTTP methods
 export const action = withAuthenticatedApi(
-  async ({ request, params }: ActionFunctionArgs) => handleProxyRequest(request, params['*']),
+  async ({ request, params, auth }: ActionFunctionArgs & AuthenticatedRouteArgs) =>
+    handleProxyRequest(request, params['*'], auth.user.id),
   {
     allowedMethods: ['POST'],
     authSource: 'cookie',
@@ -54,7 +104,8 @@ export const action = withAuthenticatedApi(
 );
 
 export const loader = withAuthenticatedApi(
-  async ({ request, params }: LoaderFunctionArgs) => handleProxyRequest(request, params['*']),
+  async ({ request, params, auth }: LoaderFunctionArgs & AuthenticatedRouteArgs) =>
+    handleProxyRequest(request, params['*'], auth.user.id),
   {
     allowedMethods: ['GET'],
     authSource: 'cookie',
@@ -62,7 +113,7 @@ export const loader = withAuthenticatedApi(
   },
 );
 
-async function handleProxyRequest(request: Request, path: string | undefined) {
+async function handleProxyRequest(request: Request, path: string | undefined, userId: string) {
   try {
     if (!path) {
       return Response.json({ error: 'Invalid proxy URL format' }, { status: 400 });
@@ -82,8 +133,25 @@ async function handleProxyRequest(request: Request, path: string | undefined) {
       });
     }
 
+    const rateLimitResult = await consumeSecurityRateLimit({
+      key: `git-proxy:user:${userId}`,
+      limit: GIT_PROXY_RATE_LIMIT,
+      windowMs: GIT_PROXY_WINDOW_MS,
+    });
+
+    if (!rateLimitResult.allowed) {
+      const retryAfter = rateLimitResult.resetTime
+        ? String(Math.max(1, Math.ceil((rateLimitResult.resetTime - Date.now()) / 1000)))
+        : '60';
+
+      return Response.json(
+        { error: 'Rate limit exceeded. Try again later.' },
+        { status: 429, headers: { 'Retry-After': retryAfter } },
+      );
+    }
+
     // Extract domain and remaining path
-    const parts = path.match(/([^\/]+)\/?(.*)/);
+    const parts = path.match(/([^/]+)\/?(.*)/);
 
     if (!parts) {
       return Response.json({ error: 'Invalid path format' }, { status: 400 });
@@ -92,17 +160,14 @@ async function handleProxyRequest(request: Request, path: string | undefined) {
     const domain = parts[1];
     const remainingPath = parts[2] || '';
 
-    // Reconstruct the target URL with query parameters and reject non-public / SSRF targets
+    // Reconstruct target URL and enforce public HTTPS + explicit git host allowlist
     const url = new URL(request.url);
     const candidateURL = `https://${domain}/${remainingPath}${url.search}`;
-    let parsedTargetURL: URL;
+
+    let currentUrl: URL;
 
     try {
-      parsedTargetURL = validatePublicHttpUrl(candidateURL);
-
-      if (parsedTargetURL.protocol !== 'https:') {
-        throw new Error('Only HTTPS git remotes are allowed');
-      }
+      currentUrl = assertAllowedGitUrl(candidateURL);
     } catch (error) {
       return Response.json(
         { error: error instanceof Error ? error.message : 'Disallowed proxy target URL' },
@@ -110,63 +175,97 @@ async function handleProxyRequest(request: Request, path: string | undefined) {
       );
     }
 
-    const targetURL = parsedTargetURL.toString();
+    if (!ALLOWED_GIT_HOST_SET.has(currentUrl.hostname.toLowerCase())) {
+      return Response.json({ error: `Disallowed git proxy host: ${currentUrl.hostname}` }, { status: 403 });
+    }
 
-    console.log('Target URL:', targetURL);
-
-    // Filter and prepare headers
     const headers = new Headers();
 
-    // Only forward allowed headers
     for (const header of ALLOW_HEADERS) {
       if (request.headers.has(header)) {
         headers.set(header, request.headers.get(header)!);
       }
     }
 
-    // Set the host header
-    headers.set('Host', domain);
-
-    // Set Git user agent if not already present
     if (!headers.has('user-agent') || !headers.get('user-agent')?.startsWith('git/')) {
       headers.set('User-Agent', 'git/@isomorphic-git/cors-proxy');
     }
 
-    console.log('Request headers:', Object.fromEntries(headers.entries()));
+    const hasRequestBody = !['GET', 'HEAD'].includes(request.method);
+    const bufferedBody = hasRequestBody && request.body ? await request.arrayBuffer() : undefined;
 
-    /*
-     * `duplex` is required by undici/Node when streaming a request body, but it is
-     * absent from the Cloudflare `RequestInit` type, so widen it locally.
-     */
-    const fetchOptions: RequestInit & { duplex?: 'half' } = {
-      method: request.method,
-      headers,
-      redirect: 'follow',
-    };
+    const timeoutSignal = AbortSignal.timeout(PROXY_TIMEOUT_MS);
+    const signal = request.signal ? AbortSignal.any([request.signal, timeoutSignal]) : timeoutSignal;
 
-    // Add body for non-GET/HEAD requests
-    if (!['GET', 'HEAD'].includes(request.method)) {
-      fetchOptions.body = request.body;
-      fetchOptions.duplex = 'half';
+    let response: Response | undefined;
+    let redirectCount = 0;
+
+    while (true) {
+      headers.set('Host', currentUrl.host);
+
+      const fetchOptions: RequestInit & { duplex?: 'half' } = {
+        method: request.method,
+        headers,
+        redirect: 'manual',
+        signal,
+      };
+
+      if (hasRequestBody && bufferedBody !== undefined) {
+        fetchOptions.body = bufferedBody;
+      }
+
+      response = await fetch(currentUrl.toString(), fetchOptions);
+
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('Location');
+
+        if (!location) {
+          break;
+        }
+
+        if (redirectCount >= MAX_REDIRECT_HOPS) {
+          return Response.json({ error: 'Too many redirects from git remote' }, { status: 502 });
+        }
+
+        redirectCount += 1;
+
+        try {
+          currentUrl = assertAllowedGitUrl(new URL(location, currentUrl).toString());
+        } catch (error) {
+          return Response.json(
+            { error: error instanceof Error ? error.message : 'Disallowed redirect target URL' },
+            { status: 400 },
+          );
+        }
+
+        if (!ALLOWED_GIT_HOST_SET.has(currentUrl.hostname.toLowerCase())) {
+          return Response.json(
+            { error: `Disallowed redirect git proxy host: ${currentUrl.hostname}` },
+            { status: 403 },
+          );
+        }
+
+        continue;
+      }
+
+      break;
     }
 
-    // Forward the request to the target URL
-    const response = await fetch(targetURL, fetchOptions);
+    const declaredLength = Number(response.headers.get('Content-Length'));
 
-    console.log('Response status:', response.status);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_PROXY_RESPONSE_BYTES) {
+      return Response.json({ error: 'Git proxy response exceeds size limit' }, { status: 413 });
+    }
 
     // Create response headers
     const responseHeaders = new Headers();
 
-    // Add CORS headers
     responseHeaders.set('Access-Control-Allow-Origin', '*');
     responseHeaders.set('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
     responseHeaders.set('Access-Control-Allow-Headers', ALLOW_HEADERS.join(', '));
     responseHeaders.set('Access-Control-Expose-Headers', EXPOSE_HEADERS.join(', '));
 
-    // Copy exposed headers from the target response
     for (const header of EXPOSE_HEADERS) {
-      // Skip content-length as we'll use the original response's content-length
       if (header === 'content-length') {
         continue;
       }
@@ -176,15 +275,13 @@ async function handleProxyRequest(request: Request, path: string | undefined) {
       }
     }
 
-    // If the response was redirected, add the x-redirected-url header
-    if (response.redirected) {
-      responseHeaders.set('x-redirected-url', response.url);
+    if (redirectCount > 0) {
+      responseHeaders.set('x-redirected-url', currentUrl.toString());
     }
 
-    console.log('Response headers:', Object.fromEntries(responseHeaders.entries()));
+    const bodyStream = response.body ? toBoundedStream(response.body, MAX_PROXY_RESPONSE_BYTES) : null;
 
-    // Return the response with the target's body stream piped directly
-    return new Response(response.body, {
+    return new Response(bodyStream, {
       status: response.status,
       statusText: response.statusText,
       headers: responseHeaders,
@@ -195,7 +292,6 @@ async function handleProxyRequest(request: Request, path: string | undefined) {
       {
         error: 'Proxy error',
         message: error instanceof Error ? error.message : 'Unknown error',
-        url: path ? `https://${path}` : 'Invalid URL',
       },
       { status: 500 },
     );

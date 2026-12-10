@@ -1,6 +1,138 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
+import { z } from 'zod';
+import { extractBearerToken, readValidatedJsonBody } from '~/lib/.server/api/proxy-helpers';
 import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
 import type { VercelProjectInfo } from '~/types/vercel';
+
+const VERCEL_WAIT_CAP_MS = 24_000;
+const VERCEL_POLL_INTERVAL_MS = 2_000;
+const VERCEL_DEPLOY_MAX_BODY_BYTES = 10 * 1024 * 1024;
+
+const vercelStatusSchema = z.object({
+  action: z.literal('status'),
+  projectId: z.string().trim().min(1).max(200).optional(),
+  deploymentId: z.string().trim().min(1).max(200),
+  token: z.string().trim().min(1).optional(),
+});
+
+const vercelDeployBodySchema = z.object({
+  action: z.literal('deploy').optional(),
+  projectId: z.string().trim().min(1).max(200).optional(),
+  files: z.record(z.string(), z.string()),
+  sourceFiles: z.record(z.string(), z.string()).optional(),
+  chatId: z.string().trim().min(1).max(128),
+  framework: z.string().trim().min(1).max(64).optional(),
+  token: z.string().trim().min(1).optional(),
+});
+
+const vercelActionRequestSchema = z.union([vercelStatusSchema, vercelDeployBodySchema]);
+
+function mapVercelStatus(state?: string): 'ready' | 'error' | 'pending' {
+  if (state === 'READY') {
+    return 'ready';
+  }
+
+  if (state === 'ERROR' || state === 'CANCELED') {
+    return 'error';
+  }
+
+  return 'pending';
+}
+
+async function fetchVercelDeploymentStatus(options: {
+  token: string;
+  projectId?: string;
+  deploymentId?: string;
+}): Promise<Response> {
+  const { token, projectId, deploymentId } = options;
+
+  let projectPayload: { id: string; name: string; url: string } | undefined;
+
+  if (projectId) {
+    const projectResponse = await fetch(`https://api.vercel.com/v9/projects/${encodeURIComponent(projectId)}`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+
+    if (!projectResponse.ok) {
+      return Response.json({ error: 'Failed to fetch project' }, { status: 400 });
+    }
+
+    const projectData = (await projectResponse.json()) as { id: string; name: string };
+    projectPayload = {
+      id: projectData.id,
+      name: projectData.name,
+      url: `https://${projectData.name}.vercel.app`,
+    };
+  }
+
+  if (deploymentId) {
+    const depResponse = await fetch(`https://api.vercel.com/v13/deployments/${encodeURIComponent(deploymentId)}`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+
+    if (!depResponse.ok) {
+      return Response.json({ error: 'Failed to fetch deployment' }, { status: 400 });
+    }
+
+    const depData = (await depResponse.json()) as { id?: string; readyState?: string; state?: string; url?: string };
+    const state = depData.readyState || depData.state || 'BUILDING';
+    const status = mapVercelStatus(state);
+
+    return Response.json({
+      status,
+      deploymentId: depData.id || deploymentId,
+      projectId: projectPayload?.id || projectId,
+      project: projectPayload,
+      deploy: {
+        id: depData.id || deploymentId,
+        state,
+        url: depData.url ? `https://${depData.url}` : projectPayload?.url,
+      },
+    });
+  }
+
+  if (!projectPayload) {
+    return Response.json({ error: 'Missing projectId or deploymentId' }, { status: 400 });
+  }
+
+  const deploymentsResponse = await fetch(
+    `https://api.vercel.com/v6/deployments?projectId=${encodeURIComponent(projectPayload.id)}&limit=1`,
+    {
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    },
+  );
+
+  if (!deploymentsResponse.ok) {
+    return Response.json({ error: 'Failed to fetch deployments' }, { status: 400 });
+  }
+
+  const deploymentsData = (await deploymentsResponse.json()) as {
+    deployments?: Array<{ id: string; state?: string; url?: string }>;
+  };
+
+  const latestDeployment = deploymentsData.deployments?.[0];
+  const status = mapVercelStatus(latestDeployment?.state);
+
+  return Response.json({
+    status,
+    deploymentId: latestDeployment?.id ?? null,
+    projectId: projectPayload.id,
+    project: projectPayload,
+    deploy: latestDeployment
+      ? {
+          id: latestDeployment.id,
+          state: latestDeployment.state,
+          url: latestDeployment.url ? `https://${latestDeployment.url}` : projectPayload.url,
+        }
+      : null,
+  });
+}
 
 // Function to detect framework from project files
 const detectFramework = (files: Record<string, string>): string => {
@@ -176,80 +308,58 @@ const detectFramework = (files: Record<string, string>): string => {
 // Add loader function to handle GET requests
 async function vercelDeployLoader({ request }: LoaderFunctionArgs) {
   const url = new URL(request.url);
-  const projectId = url.searchParams.get('projectId');
-  const token = url.searchParams.get('token');
 
-  if (!projectId || !token) {
-    return Response.json({ error: 'Missing projectId or token' }, { status: 400 });
+  if (url.searchParams.has('token')) {
+    return Response.json({ error: 'Token must not be sent in query string' }, { status: 400 });
+  }
+
+  const projectId = url.searchParams.get('projectId')?.trim() || undefined;
+  const deploymentId = url.searchParams.get('deploymentId')?.trim() || undefined;
+  const token = extractBearerToken(request);
+
+  if (!token) {
+    return Response.json({ error: 'Not connected to Vercel' }, { status: 401 });
+  }
+
+  if (!projectId && !deploymentId) {
+    return Response.json({ error: 'Missing projectId or deploymentId' }, { status: 400 });
   }
 
   try {
-    // Get project info
-    const projectResponse = await fetch(`https://api.vercel.com/v9/projects/${projectId}`, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    });
-
-    if (!projectResponse.ok) {
-      return Response.json({ error: 'Failed to fetch project' }, { status: 400 });
-    }
-
-    const projectData = (await projectResponse.json()) as any;
-
-    // Get latest deployment
-    const deploymentsResponse = await fetch(`https://api.vercel.com/v6/deployments?projectId=${projectId}&limit=1`, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    });
-
-    if (!deploymentsResponse.ok) {
-      return Response.json({ error: 'Failed to fetch deployments' }, { status: 400 });
-    }
-
-    const deploymentsData = (await deploymentsResponse.json()) as any;
-
-    const latestDeployment = deploymentsData.deployments?.[0];
-
-    return Response.json({
-      project: {
-        id: projectData.id,
-        name: projectData.name,
-        url: `https://${projectData.name}.vercel.app`,
-      },
-      deploy: latestDeployment
-        ? {
-            id: latestDeployment.id,
-            state: latestDeployment.state,
-            url: latestDeployment.url ? `https://${latestDeployment.url}` : `https://${projectData.name}.vercel.app`,
-          }
-        : null,
-    });
+    return await fetchVercelDeploymentStatus({ token, projectId, deploymentId });
   } catch (error) {
     console.error('Error fetching Vercel deployment:', error);
     return Response.json({ error: 'Failed to fetch deployment' }, { status: 500 });
   }
 }
 
-interface DeployRequestBody {
-  projectId?: string;
-  files: Record<string, string>;
-  sourceFiles?: Record<string, string>;
-  chatId: string;
-  framework?: string;
-}
-
 // Existing action function for POST requests
 async function vercelDeployAction({ request }: ActionFunctionArgs) {
+  const parsed = await readValidatedJsonBody(request, vercelActionRequestSchema, {
+    maxBytes: VERCEL_DEPLOY_MAX_BODY_BYTES,
+    invalidMessage: 'Invalid Vercel deploy request',
+  });
+
+  if (!parsed.ok) {
+    return parsed.response;
+  }
+
   try {
-    const { projectId, files, sourceFiles, token, chatId, framework } = (await request.json()) as DeployRequestBody & {
-      token: string;
-    };
+    const token = parsed.data.token || extractBearerToken(request);
 
     if (!token) {
       return Response.json({ error: 'Not connected to Vercel' }, { status: 401 });
     }
+
+    if (parsed.data.action === 'status') {
+      return await fetchVercelDeploymentStatus({
+        token,
+        projectId: parsed.data.projectId,
+        deploymentId: parsed.data.deploymentId,
+      });
+    }
+
+    const { projectId, files, sourceFiles, chatId, framework } = parsed.data;
 
     let targetProjectId = projectId;
     let projectInfo: VercelProjectInfo | undefined;
@@ -296,7 +406,7 @@ async function vercelDeployAction({ request }: ActionFunctionArgs) {
       };
     } else {
       // Get existing project info
-      const projectResponse = await fetch(`https://api.vercel.com/v9/projects/${targetProjectId}`, {
+      const projectResponse = await fetch(`https://api.vercel.com/v9/projects/${encodeURIComponent(targetProjectId)}`, {
         headers: {
           Authorization: `Bearer ${token}`,
         },
@@ -436,45 +546,52 @@ async function vercelDeployAction({ request }: ActionFunctionArgs) {
 
     const deployData = (await deployResponse.json()) as any;
 
-    // Poll for deployment status
-    let retryCount = 0;
-
-    const maxRetries = 60;
+    // Poll for deployment status up to VERCEL_WAIT_CAP_MS (~24s), then return pending for client polling
+    const deadline = Date.now() + VERCEL_WAIT_CAP_MS;
 
     let deploymentUrl = '';
-    let deploymentState = '';
+    let deploymentState = 'BUILDING';
 
-    while (retryCount < maxRetries) {
-      const statusResponse = await fetch(`https://api.vercel.com/v13/deployments/${deployData.id}`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
+    while (Date.now() < deadline) {
+      const statusResponse = await fetch(
+        `https://api.vercel.com/v13/deployments/${encodeURIComponent(deployData.id)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
         },
-      });
+      );
 
       if (statusResponse.ok) {
         const status = (await statusResponse.json()) as any;
-        deploymentState = status.readyState;
-        deploymentUrl = status.url ? `https://${status.url}` : '';
+        deploymentState = status.readyState || status.state || deploymentState;
+        deploymentUrl = status.url ? `https://${status.url}` : deploymentUrl;
 
-        if (status.readyState === 'READY' || status.readyState === 'ERROR') {
+        if (deploymentState === 'READY' || deploymentState === 'ERROR' || deploymentState === 'CANCELED') {
           break;
         }
       }
 
-      retryCount++;
-      await new Promise((resolve) => setTimeout(resolve, 2000));
+      const remainingMs = deadline - Date.now();
+
+      if (remainingMs <= 0) {
+        break;
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, Math.min(VERCEL_POLL_INTERVAL_MS, remainingMs)));
     }
 
-    if (deploymentState === 'ERROR') {
+    if (deploymentState === 'ERROR' || deploymentState === 'CANCELED') {
       return Response.json({ error: 'Deployment failed' }, { status: 500 });
     }
 
-    if (retryCount >= maxRetries) {
-      return Response.json({ error: 'Deployment timed out' }, { status: 500 });
-    }
+    const status = mapVercelStatus(deploymentState);
 
     return Response.json({
       success: true,
+      status,
+      deploymentId: deployData.id,
+      projectId: targetProjectId,
       deploy: {
         id: deployData.id,
         state: deploymentState,
@@ -492,10 +609,12 @@ async function vercelDeployAction({ request }: ActionFunctionArgs) {
 
 export const loader = withAuthenticatedApi(vercelDeployLoader, {
   allowedMethods: ['GET'],
+  authSource: 'cookie',
   rateLimit: false,
 });
 
 export const action = withAuthenticatedApi(vercelDeployAction, {
   allowedMethods: ['POST'],
+  authSource: 'cookie',
   rateLimit: false,
 });
