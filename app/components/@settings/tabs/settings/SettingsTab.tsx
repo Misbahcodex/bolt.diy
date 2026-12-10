@@ -138,7 +138,7 @@ export default function SettingsTab() {
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <Card className="bg-bolt-elements-background-depth-2">
             <CardContent className="flex items-center gap-3 !p-4">
-              <div className="i-ph-chats-duotone h-6 w-6 shrink-0 text-indigo-500 dark:text-indigo-400" />
+              <div className="i-ph-chats-duotone h-6 w-6 shrink-0 text-[var(--orix-info)]" />
               <div>
                 <p className="text-sm text-bolt-elements-textSecondary">Total Chats</p>
                 <p className="text-2xl font-semibold text-bolt-elements-textPrimary">{chatStats.totalChats}</p>
@@ -176,7 +176,7 @@ export default function SettingsTab() {
         transition={{ delay: 0.1 }}
       >
         <div className="flex items-center gap-2 mb-4">
-          <div className="i-ph:palette-fill w-4 h-4 text-purple-500" />
+          <div className="i-ph:palette-fill w-4 h-4 text-[var(--orix-accent)]" />
           <span className="text-sm font-medium text-bolt-elements-textPrimary">Preferences</span>
         </div>
 
@@ -193,7 +193,7 @@ export default function SettingsTab() {
               'bg-bolt-elements-background-depth-2',
               'border border-bolt-elements-borderColor',
               'text-bolt-elements-textPrimary',
-              'focus:outline-none focus:ring-2 focus:ring-purple-500/30',
+              'focus:outline-none focus:ring-2 focus:ring-[var(--orix-accent)]/30',
               'transition-all duration-200',
             )}
           >
@@ -257,7 +257,7 @@ export default function SettingsTab() {
         transition={{ delay: 0.2 }}
       >
         <div className="flex items-center gap-2 mb-4">
-          <div className="i-ph:clock-fill w-4 h-4 text-purple-500" />
+          <div className="i-ph:clock-fill w-4 h-4 text-[var(--orix-accent)]" />
           <span className="text-sm font-medium text-bolt-elements-textPrimary">Time Settings</span>
         </div>
 
@@ -274,7 +274,7 @@ export default function SettingsTab() {
               'bg-bolt-elements-background-depth-2',
               'border border-bolt-elements-borderColor',
               'text-bolt-elements-textPrimary',
-              'focus:outline-none focus:ring-2 focus:ring-purple-500/30',
+              'focus:outline-none focus:ring-2 focus:ring-[var(--orix-accent)]/30',
               'transition-all duration-200',
             )}
           >
@@ -291,7 +291,7 @@ export default function SettingsTab() {
         transition={{ delay: 0.3 }}
       >
         <div className="flex items-center gap-2 mb-4">
-          <div className="i-ph:keyboard-fill w-4 h-4 text-purple-500" />
+          <div className="i-ph:keyboard-fill w-4 h-4 text-[var(--orix-accent)]" />
           <span className="text-sm font-medium text-bolt-elements-textPrimary">Keyboard Shortcuts</span>
         </div>
 
@@ -383,8 +383,8 @@ export default function SettingsTab() {
           <h2 id="interface-heading" className="text-sm font-medium text-bolt-elements-textPrimary">
             Interface
           </h2>
-          <span className="rounded-full bg-purple-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-purple-500">
-            NEW
+          <span className="rounded-full bg-[var(--orix-accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--orix-accent)]">
+            New
           </span>
         </div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -425,7 +425,7 @@ export default function SettingsTab() {
                   type="button"
                   aria-pressed={interfaceOptions.cornerRadius === radius}
                   onClick={() => setInterfaceOptions({ ...interfaceOptions, cornerRadius: radius })}
-                  className={`appearance-none rounded border-0 px-2 py-1 text-[11px] capitalize transition-colors ${interfaceOptions.cornerRadius === radius ? 'bg-purple-500/20 text-purple-500' : 'bg-transparent text-bolt-elements-textSecondary hover:bg-bolt-elements-background-depth-2'}`}
+                  className={`appearance-none rounded border-0 px-2 py-1 text-[11px] capitalize transition-colors ${interfaceOptions.cornerRadius === radius ? 'bg-[var(--orix-accent)]/20 text-[var(--orix-accent)]' : 'bg-transparent text-bolt-elements-textSecondary hover:bg-bolt-elements-background-depth-2'}`}
                 >
                   {radius}
                 </button>
@@ -452,7 +452,7 @@ export default function SettingsTab() {
                 aria-checked={interfaceOptions[key]}
                 aria-label={title}
                 onClick={() => setInterfaceOptions({ ...interfaceOptions, [key]: !interfaceOptions[key] })}
-                className={`flex h-4 w-4 shrink-0 appearance-none items-center justify-center rounded border p-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bolt-elements-borderColorActive ${interfaceOptions[key] ? 'border-purple-500 bg-purple-500 text-white' : 'border-bolt-elements-borderColor bg-bolt-elements-background-depth-1 text-transparent hover:bg-bolt-elements-background-depth-3'}`}
+                className={`flex h-4 w-4 shrink-0 appearance-none items-center justify-center rounded border p-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bolt-elements-borderColorActive ${interfaceOptions[key] ? 'border-[var(--orix-accent)] bg-[var(--orix-accent)] text-[var(--orix-on-accent)]' : 'border-bolt-elements-borderColor bg-bolt-elements-background-depth-1 text-transparent hover:bg-bolt-elements-background-depth-3'}`}
               >
                 {interfaceOptions[key] && <span aria-hidden="true" className="i-ph:check-bold text-[10px]" />}
               </button>

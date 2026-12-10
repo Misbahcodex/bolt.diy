@@ -75,6 +75,7 @@ export default function AuthResetPasswordPage() {
     if (nextPasswordError || nextConfirmError) {
       event.preventDefault();
       setClientErrors({ password: nextPasswordError, confirmPassword: nextConfirmError });
+
       if (nextPasswordError) {
         passwordRef.current?.focus();
       } else {
@@ -91,10 +92,7 @@ export default function AuthResetPasswordPage() {
       footer={
         <div className="flex flex-col items-center gap-2">
           <div>
-            <Link
-              to="/auth/login"
-              className="font-medium text-[#D4ECDD] hover:text-[#F8FFFE] underline-offset-4 hover:underline"
-            >
+            <Link to="/auth/login" className="font-medium text-[var(--orix-accent)] hover:underline underline-offset-4">
               Back to Sign in
             </Link>
           </div>
@@ -105,13 +103,13 @@ export default function AuthResetPasswordPage() {
         <div className="space-y-3">
           <Link
             to="/auth/forgot-password"
-            className="inline-flex h-11 w-full items-center justify-center rounded-lg bg-gradient-to-r from-[#345B63] to-[#152D35] border border-[#D4ECDD]/40 px-4 text-sm font-medium text-[#F8FFFE] hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7DB7B0]"
+            className="inline-flex h-11 w-full items-center justify-center rounded-[var(--orix-radius-control)] bg-[var(--orix-accent)] border border-[var(--orix-border)] px-4 text-sm font-medium text-[var(--orix-on-accent)] hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)]"
           >
             Request a new recovery link
           </Link>
           <Link
             to="/auth/login"
-            className="inline-flex h-11 w-full items-center justify-center rounded-lg border border-[#2B414B] bg-[#152D35] px-4 text-sm font-medium text-[#F8FFFE] hover:bg-[#1B303B]"
+            className="inline-flex h-11 w-full items-center justify-center rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] bg-[var(--orix-raised)] px-4 text-sm font-medium text-[var(--orix-text)] hover:bg-[var(--orix-panel)]"
           >
             Return to Sign in
           </Link>
@@ -131,6 +129,7 @@ export default function AuthResetPasswordPage() {
             error={passwordError}
             onChange={(val) => {
               setPassword(val);
+
               if (clientErrors.password) {
                 setClientErrors((prev) => ({ ...prev, password: undefined }));
               }
@@ -149,6 +148,7 @@ export default function AuthResetPasswordPage() {
             error={confirmPasswordError}
             onChange={(val) => {
               setConfirmPassword(val);
+
               if (clientErrors.confirmPassword) {
                 setClientErrors((prev) => ({ ...prev, confirmPassword: undefined }));
               }
@@ -158,7 +158,7 @@ export default function AuthResetPasswordPage() {
           <Button
             type="submit"
             disabled={isSubmitting || Boolean(configError)}
-            className="mt-2 h-11 w-full rounded-lg !bg-gradient-to-r !from-[#345B63] !to-[#152D35] border border-[#D4ECDD]/40 text-sm font-medium !text-[#F8FFFE] hover:brightness-110 focus-visible:ring-2 focus-visible:ring-[#7DB7B0] disabled:opacity-60"
+            className="mt-2 h-11 w-full rounded-[var(--orix-radius-control)] !bg-[var(--orix-accent)] border border-[var(--orix-border)] text-sm font-medium !text-[var(--orix-on-accent)] hover:brightness-110 focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)] disabled:opacity-60"
           >
             {isSubmitting ? 'Updating password…' : 'Update password'}
           </Button>

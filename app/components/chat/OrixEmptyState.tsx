@@ -107,20 +107,20 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
       <div id="intro" className="w-full max-w-2xl mx-auto my-auto flex flex-col items-center text-center">
         {/* Concise Heading */}
         <div className="mb-5 sm:mb-6 flex flex-col items-center">
-          <h1 className="text-[26px] sm:text-4xl font-bold tracking-tight leading-tight text-[#112031] dark:text-[#F8FFFE]">
+          <h1 className="text-[26px] sm:text-4xl font-bold tracking-tight leading-tight text-[var(--orix-text)]">
             Let&apos;s build and prototype.
           </h1>
         </div>
 
         {/* AI Prompt Composer Container */}
-        <div className="w-full bg-white dark:bg-[#152D35] rounded-xl border border-[#c7dcd8] dark:border-[#2B414B] shadow-[var(--orix-shadow-composer)] transition-all focus-within:border-[#345B63] dark:focus-within:border-[#7DB7B0] focus-within:ring-2 focus-within:ring-[#345B63]/20 dark:focus-within:ring-[#7DB7B0]/25 text-left overflow-hidden">
+        <div className="w-full bg-[var(--orix-panel)] rounded-[var(--orix-radius-dialog)] border border-[var(--orix-border)] shadow-[var(--orix-shadow-composer)] transition-all focus-within:border-[var(--orix-accent)] focus-within:ring-2 focus-within:ring-[var(--orix-accent-soft)] text-left overflow-hidden">
           {/* Uploaded File Previews */}
           {imageDataList.length > 0 && (
             <div className="flex flex-wrap gap-2 px-4 pt-3.5 pb-1">
               {imageDataList.map((data, idx) => (
                 <div
                   key={idx}
-                  className="relative group rounded-lg overflow-hidden border border-[#d4e5e2] dark:border-[#2B414B]"
+                  className="relative group rounded-[var(--orix-radius-control)] overflow-hidden border border-[var(--orix-border)]"
                 >
                   <img src={data} alt="attachment" className="w-14 h-14 object-cover" />
                   <button
@@ -156,20 +156,20 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
             }
             rows={3}
             className={classNames(
-              'w-full min-h-[92px] sm:min-h-[104px] px-4 pt-3.5 pb-2.5 bg-transparent text-[#112031] dark:text-[#F8FFFE] placeholder-[#6c8c92] dark:placeholder-[#7ea0a6] text-sm sm:text-[15px] outline-none resize-none leading-relaxed',
+              'w-full min-h-[92px] sm:min-h-[104px] px-4 pt-3.5 pb-2.5 bg-transparent text-[var(--orix-text)] placeholder-[var(--orix-text-muted)] text-sm sm:text-[15px] outline-none resize-none leading-relaxed',
               creditsLocked && 'opacity-60 cursor-not-allowed',
             )}
           />
 
           {creditsLocked && (
-            <div className="flex items-center justify-between gap-2 px-4 py-2 bg-amber-500/10 border-t border-amber-500/30 text-xs text-amber-800 dark:text-amber-200">
+            <div className="flex items-center justify-between gap-2 px-4 py-2 bg-[var(--orix-warning-soft)] border-t border-[var(--orix-warning)]/30 text-xs text-[var(--orix-warning)]">
               <span className="flex items-center gap-1.5 font-medium">
                 <div className="i-ph:lock text-sm" />0 credits remaining. Upgrade to continue generating.
               </span>
               <button
                 type="button"
                 onClick={() => openUpgradeModal('insufficient_credits')}
-                className="px-2.5 py-1 rounded-md bg-[#345B63] text-[#F8FFFE] text-xs font-semibold hover:bg-[#29494f] transition-colors shrink-0"
+                className="px-2.5 py-1 rounded-[var(--orix-radius-control)] bg-[var(--orix-accent)] text-[var(--orix-on-accent)] text-xs font-semibold hover:bg-[var(--orix-accent-hover)] transition-colors shrink-0"
               >
                 Upgrade
               </button>
@@ -177,7 +177,7 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
           )}
 
           {/* Composer Bottom Toolbar */}
-          <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-t border-[#e6f1ef] dark:border-[#243d47] bg-[#f8fcfb] dark:bg-[#112031]/55">
+          <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-t border-[var(--orix-border)] bg-[var(--orix-bg)]/60">
             {/* Left Controls */}
             <div className="flex items-center gap-1.5 shrink-0">
               {/* Plus Menu: Upload image/file, Import folder, Import ZIP, Clone a repo */}
@@ -185,7 +185,7 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
                 <DropdownMenu.Trigger asChild>
                   <button
                     type="button"
-                    className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-[#d4e5e2] dark:border-[#2B414B] bg-white dark:bg-[#152D35] text-[#345B63] dark:text-[#A9BBC2] hover:text-[#112031] dark:hover:text-[#F8FFFE] hover:border-[#345B63] dark:hover:border-[#7DB7B0] shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#345B63]/40 dark:focus-visible:ring-[#7DB7B0]/45"
+                    className="inline-flex items-center justify-center w-8 h-8 rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] bg-[var(--orix-panel)] text-[var(--orix-text-muted)] hover:text-[var(--orix-text)] hover:border-[var(--orix-accent)] shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)]"
                     title="Attach file or import project"
                     aria-label="Attach file or import project"
                   >
@@ -198,33 +198,33 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
                     side="bottom"
                     align="start"
                     sideOffset={6}
-                    className="z-[1000] min-w-[215px] rounded-xl p-1.5 bg-white dark:bg-[#152D35] border border-[#d4e5e2] dark:border-[#2B414B] shadow-[var(--orix-shadow-popover)] text-[#112031] dark:text-[#F8FFFE] animate-in fade-in-0 zoom-in-95"
+                    className="z-[1000] min-w-[215px] rounded-[var(--orix-radius-panel)] p-1.5 bg-[var(--orix-panel)] border border-[var(--orix-border)] shadow-[var(--orix-shadow-popover)] text-[var(--orix-text)] animate-in fade-in-0 zoom-in-95"
                   >
                     <DropdownMenu.Item
                       onSelect={() => handleFileUpload?.()}
-                      className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium cursor-pointer text-[#112031] dark:text-[#F8FFFE] hover:bg-[#f2f8f7] dark:hover:bg-[#1B303B] data-[highlighted]:bg-[#f2f8f7] dark:data-[highlighted]:bg-[#1B303B] outline-none transition-colors"
+                      className="flex items-center gap-2.5 px-3 py-2 rounded-[var(--orix-radius-control)] text-xs font-medium cursor-pointer text-[var(--orix-text)] hover:bg-[var(--orix-raised)] data-[highlighted]:bg-[var(--orix-raised)] outline-none transition-colors"
                     >
-                      <div className="i-ph:image text-[15px] text-[#345B63] dark:text-[#7DB7B0] shrink-0" />
+                      <div className="i-ph:image text-[15px] text-[var(--orix-accent)] shrink-0" />
                       <span>Upload image or file</span>
                     </DropdownMenu.Item>
 
                     {importChat && (
                       <>
-                        <DropdownMenu.Separator className="h-px bg-[#e6f1ef] dark:bg-[#2B414B] my-1" />
+                        <DropdownMenu.Separator className="h-px bg-[var(--orix-border)] my-1" />
 
                         <DropdownMenu.Item
                           onSelect={() => triggerHiddenButton('Import Folder')}
-                          className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium cursor-pointer text-[#112031] dark:text-[#F8FFFE] hover:bg-[#f2f8f7] dark:hover:bg-[#1B303B] data-[highlighted]:bg-[#f2f8f7] dark:data-[highlighted]:bg-[#1B303B] outline-none transition-colors"
+                          className="flex items-center gap-2.5 px-3 py-2 rounded-[var(--orix-radius-control)] text-xs font-medium cursor-pointer text-[var(--orix-text)] hover:bg-[var(--orix-raised)] data-[highlighted]:bg-[var(--orix-raised)] outline-none transition-colors"
                         >
-                          <div className="i-ph:upload-simple text-[15px] text-[#345B63] dark:text-[#7DB7B0] shrink-0" />
+                          <div className="i-ph:upload-simple text-[15px] text-[var(--orix-accent)] shrink-0" />
                           <span>Import folder</span>
                         </DropdownMenu.Item>
 
                         <DropdownMenu.Item
                           onSelect={() => triggerHiddenButton('Import ZIP')}
-                          className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium cursor-pointer text-[#112031] dark:text-[#F8FFFE] hover:bg-[#f2f8f7] dark:hover:bg-[#1B303B] data-[highlighted]:bg-[#f2f8f7] dark:data-[highlighted]:bg-[#1B303B] outline-none transition-colors"
+                          className="flex items-center gap-2.5 px-3 py-2 rounded-[var(--orix-radius-control)] text-xs font-medium cursor-pointer text-[var(--orix-text)] hover:bg-[var(--orix-raised)] data-[highlighted]:bg-[var(--orix-raised)] outline-none transition-colors"
                         >
-                          <div className="i-ph:file-zip text-[15px] text-[#345B63] dark:text-[#7DB7B0] shrink-0" />
+                          <div className="i-ph:file-zip text-[15px] text-[var(--orix-accent)] shrink-0" />
                           <span>Import ZIP</span>
                         </DropdownMenu.Item>
 
@@ -235,9 +235,9 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
                               'Workspace runtime is still initializing. Please try cloning again in a moment.',
                             )
                           }
-                          className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium cursor-pointer text-[#112031] dark:text-[#F8FFFE] hover:bg-[#f2f8f7] dark:hover:bg-[#1B303B] data-[highlighted]:bg-[#f2f8f7] dark:data-[highlighted]:bg-[#1B303B] outline-none transition-colors"
+                          className="flex items-center gap-2.5 px-3 py-2 rounded-[var(--orix-radius-control)] text-xs font-medium cursor-pointer text-[var(--orix-text)] hover:bg-[var(--orix-raised)] data-[highlighted]:bg-[var(--orix-raised)] outline-none transition-colors"
                         >
-                          <div className="i-ph:git-branch text-[15px] text-[#345B63] dark:text-[#7DB7B0] shrink-0" />
+                          <div className="i-ph:git-branch text-[15px] text-[var(--orix-accent)] shrink-0" />
                           <span>Clone a repo</span>
                         </DropdownMenu.Item>
                       </>
@@ -253,10 +253,10 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
                   onClick={enhancePrompt}
                   disabled={input.trim().length === 0 || enhancingPrompt}
                   className={classNames(
-                    'inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#345B63]/40 dark:focus-visible:ring-[#7DB7B0]/45',
+                    'inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-[var(--orix-radius-control)] border text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)]',
                     input.trim().length === 0 || enhancingPrompt
-                      ? 'border-[#e6f1ef] dark:border-[#243d47] bg-transparent text-[#6c8c92] dark:text-[#6c8c92] cursor-not-allowed opacity-55'
-                      : 'border-[#d4e5e2] dark:border-[#2B414B] bg-white dark:bg-[#152D35] text-[#112031] dark:text-[#F8FFFE] hover:border-[#345B63] dark:hover:border-[#7DB7B0] hover:bg-[#D4ECDD]/35 dark:hover:bg-[#1B303B] shadow-xs',
+                      ? 'border-[var(--orix-border)] bg-transparent text-[var(--orix-text-muted)] cursor-not-allowed opacity-55'
+                      : 'border-[var(--orix-border)] bg-[var(--orix-panel)] text-[var(--orix-text)] hover:border-[var(--orix-accent)] hover:bg-[var(--orix-raised)] shadow-xs',
                   )}
                   title="Enhance prompt with AI"
                 >
@@ -280,10 +280,10 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
                     setChatMode?.(resolveModeState(nextAgentMode).chatMode);
                     setAgentMode(nextAgentMode);
                   }}
-                  className="inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg border border-[#d4e5e2] dark:border-[#2B414B] bg-white dark:bg-[#152D35] text-[#112031] dark:text-[#F8FFFE] hover:border-[#345B63] dark:hover:border-[#7DB7B0] shadow-xs text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#345B63]/40 dark:focus-visible:ring-[#7DB7B0]/45"
+                  className="inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] bg-[var(--orix-panel)] text-[var(--orix-text)] hover:border-[var(--orix-accent)] shadow-xs text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)]"
                   title="Toggle Agent / Discuss Mode"
                 >
-                  <div className={classNames('text-[15px] text-[#345B63] dark:text-[#7DB7B0]', modeState.icon)} />
+                  <div className={classNames('text-[15px] text-[var(--orix-accent)]', modeState.icon)} />
                   <span className="capitalize">{modeState.label}</span>
                 </button>
               )}
@@ -298,14 +298,14 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
                   onStop={stopListening}
                   disabled={isStreaming}
                   iconClassName="text-[15px]"
-                  className="!w-8 !h-8 !p-0 justify-center rounded-lg border border-[#d4e5e2] dark:border-[#2B414B] !bg-white dark:!bg-[#152D35] !text-[#345B63] dark:!text-[#A9BBC2] hover:!text-[#112031] dark:hover:!text-[#F8FFFE] hover:border-[#345B63] dark:hover:border-[#7DB7B0] shadow-xs"
+                  className="!w-8 !h-8 !p-0 justify-center rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] !bg-[var(--orix-panel)] !text-[var(--orix-text-muted)] hover:!text-[var(--orix-text)] hover:border-[var(--orix-accent)] shadow-xs"
                 />
               )}
             </div>
 
             {/* Right Controls: Send / Run Button */}
             <div className="flex items-center gap-2 shrink-0">
-              <span className="hidden md:inline text-[11px] text-[#6c8c92] dark:text-[#8eaab0] font-mono">Enter ↵</span>
+              <span className="hidden md:inline text-[11px] text-[var(--orix-text-muted)] font-mono">Enter ↵</span>
 
               <button
                 type="button"
@@ -323,12 +323,12 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
                 }}
                 disabled={creditsLocked || (!isStreaming && input.trim().length === 0 && uploadedFiles.length === 0)}
                 className={classNames(
-                  'inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-lg text-xs font-semibold tracking-wide transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#345B63]/40 dark:focus-visible:ring-[#7DB7B0]/45',
+                  'inline-flex items-center justify-center gap-1.5 h-8 px-3.5 rounded-[var(--orix-radius-control)] text-xs font-semibold tracking-wide transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)]',
                   isStreaming
-                    ? 'bg-red-600 hover:bg-red-700 text-white shadow-sm'
+                    ? 'bg-[var(--orix-error)] text-[var(--orix-on-accent)] shadow-sm'
                     : !creditsLocked && (input.trim().length > 0 || uploadedFiles.length > 0)
                       ? 'orix-btn-primary'
-                      : 'bg-[#e4efed] dark:bg-[#1c343e] text-[#5c7d83] dark:text-[#7c9ca1] border border-[#d4e5e2] dark:border-[#2B414B] cursor-not-allowed',
+                      : 'bg-[var(--orix-raised)] text-[var(--orix-text-muted)] border border-[var(--orix-border)] cursor-not-allowed',
                 )}
                 title={isStreaming ? 'Stop generation' : 'Run prompt'}
               >

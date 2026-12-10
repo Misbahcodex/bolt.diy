@@ -43,6 +43,7 @@ export default function AuthSignupPage() {
   const [email, setEmail] = useState(actionData?.values?.email ?? '');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+
   const [clientErrors, setClientErrors] = useState<{
     email?: string;
     password?: string;
@@ -70,12 +71,15 @@ export default function AuthSignupPage() {
 
   const validateEmailValue = (value: string): string | undefined => {
     const trimmed = value.trim();
+
     if (!trimmed) {
       return 'Email address is required.';
     }
+
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
       return 'Please enter a valid email address.';
     }
+
     return undefined;
   };
 
@@ -83,9 +87,11 @@ export default function AuthSignupPage() {
     if (!value) {
       return 'Password is required.';
     }
+
     if (value.length < MIN_PASSWORD_LENGTH) {
       return `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`;
     }
+
     return undefined;
   };
 
@@ -93,9 +99,11 @@ export default function AuthSignupPage() {
     if (!confirmVal) {
       return 'Please confirm your password.';
     }
+
     if (confirmVal !== passVal) {
       return 'Passwords do not match.';
     }
+
     return undefined;
   };
 
@@ -139,7 +147,7 @@ export default function AuthSignupPage() {
             Already have an account?{' '}
             <Link
               to={loginHref}
-              className="font-medium text-[#D4ECDD] hover:text-[#F8FFFE] underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7DB7B0] rounded"
+              className="font-medium text-[var(--orix-accent)] hover:underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)] rounded"
             >
               Sign in
             </Link>
@@ -147,7 +155,7 @@ export default function AuthSignupPage() {
           <div>
             <Link
               to="/"
-              className="text-xs text-[#95b8b2] hover:text-[#F8FFFE] transition-colors"
+              className="text-xs text-[var(--orix-text-muted)] hover:text-[var(--orix-text)] transition-colors"
             >
               ← Back to ORIX Studio Landing Page
             </Link>
@@ -156,14 +164,14 @@ export default function AuthSignupPage() {
       }
     >
       {actionData?.verificationPending ? (
-        <div className="space-y-4 text-sm text-[#A9BBC2]">
+        <div className="space-y-4 text-sm text-[var(--orix-text-muted)]">
           <p>
             Once you click the verification link in your inbox, your session will activate automatically and redirect
             you back to ORIX Studio.
           </p>
           <Link
             to={loginHref}
-            className="inline-flex h-11 w-full items-center justify-center rounded-lg border border-[#2B414B] bg-[#152D35] px-4 text-sm font-medium text-[#F8FFFE] hover:bg-[#1B303B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7DB7B0]"
+            className="inline-flex h-11 w-full items-center justify-center rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] bg-[var(--orix-raised)] px-4 text-sm font-medium text-[var(--orix-text)] hover:bg-[var(--orix-panel)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)]"
           >
             Return to Sign in
           </Link>
@@ -178,6 +186,7 @@ export default function AuthSignupPage() {
             error={emailError}
             onChange={(val) => {
               setEmail(val);
+
               if (clientErrors.email) {
                 setClientErrors((prev) => ({ ...prev, email: undefined }));
               }
@@ -202,9 +211,11 @@ export default function AuthSignupPage() {
             error={passwordError}
             onChange={(val) => {
               setPassword(val);
+
               if (clientErrors.password) {
                 setClientErrors((prev) => ({ ...prev, password: undefined }));
               }
+
               if (clientErrors.confirmPassword && confirmPassword === val) {
                 setClientErrors((prev) => ({ ...prev, confirmPassword: undefined }));
               }
@@ -228,6 +239,7 @@ export default function AuthSignupPage() {
             error={confirmPasswordError}
             onChange={(val) => {
               setConfirmPassword(val);
+
               if (clientErrors.confirmPassword && val === password) {
                 setClientErrors((prev) => ({ ...prev, confirmPassword: undefined }));
               }
@@ -242,7 +254,7 @@ export default function AuthSignupPage() {
           <Button
             type="submit"
             disabled={isSubmitting || Boolean(configError)}
-            className="mt-2 h-11 w-full rounded-lg !bg-gradient-to-r !from-[#345B63] !to-[#152D35] border border-[#D4ECDD]/40 text-sm font-medium !text-[#F8FFFE] hover:brightness-110 focus-visible:ring-2 focus-visible:ring-[#7DB7B0] disabled:opacity-60"
+            className="mt-2 h-11 w-full rounded-[var(--orix-radius-control)] !bg-[var(--orix-accent)] border border-[var(--orix-border)] text-sm font-medium !text-[var(--orix-on-accent)] hover:brightness-110 focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)] disabled:opacity-60"
           >
             {isSubmitting ? 'Creating account…' : 'Create account'}
           </Button>
@@ -250,8 +262,8 @@ export default function AuthSignupPage() {
       )}
 
       {!actionData?.verificationPending && enabledOAuthProviders.length > 0 && (
-        <div className="mt-5 pt-5 border-t border-[#2B414B] space-y-2.5">
-          <p className="text-center text-xs text-[#95b8b2]">Or continue with</p>
+        <div className="mt-5 pt-5 border-t border-[var(--orix-border)] space-y-2.5">
+          <p className="text-center text-xs text-[var(--orix-text-muted)]">Or continue with</p>
           <div className="grid grid-cols-1 gap-2">
             {enabledOAuthProviders.map((provider) => (
               <Form key={provider} method="post">
@@ -261,7 +273,7 @@ export default function AuthSignupPage() {
                 <Button
                   type="submit"
                   disabled={isSubmitting || Boolean(configError)}
-                  className="h-10 w-full rounded-lg border border-[#2B414B] !bg-[#152D35] text-sm font-medium !text-[#F8FFFE] hover:!bg-[#1B303B]"
+                  className="h-10 w-full rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] !bg-[var(--orix-raised)] text-sm font-medium !text-[var(--orix-text)] hover:!bg-[var(--orix-panel)]"
                 >
                   Continue with {provider === 'github' ? 'GitHub' : 'Google'}
                 </Button>

@@ -3,171 +3,154 @@
    ========================================================================== */
 
 :root,
-:root[data-theme='light'] {
-  /* Approved Brand Color System (Deep Azure Palette) */
-  --orix-deep-azure: #112031;
-  --orix-deep-azure-hover: #152D35;
-  --orix-deep-azure-2: #152D35;
-  --orix-rich-teal: #345B63;
-  --orix-rich-teal-hover: #29494f;
-  --orix-rich-teal-light: rgba(52, 91, 99, 0.12);
-  --orix-rich-teal-subtle: rgba(52, 91, 99, 0.06);
-  --orix-pale-jade: #D4ECDD;
-  --orix-pale-jade-light: rgba(212, 236, 221, 0.35);
-  --orix-pale-jade-hover: #c5e6d0;
-  --orix-pale-teal: #F8FFFE;
-  --orix-pale-teal-surface: #f4f9f8;
-
-  /* Surfaces & Canvas (Crisp, High-Contrast Commercial SaaS Aesthetic) */
-  --orix-bg-canvas: #f8fafb;
-  --orix-bg-sidebar: #112031;
-  --orix-bg-sidebar-secondary: #152D35;
-  --orix-bg-surface: #ffffff;
-  --orix-bg-surface-hover: #f5faf9;
-  --orix-border: #d4e5e2;
-  --orix-border-subtle: #e6f1ef;
-  --orix-border-focus: #345B63;
-
-  /* Typography */
-  --orix-text-primary: #112031;
-  --orix-text-secondary: #345B63;
-  --orix-text-tertiary: #6c8c92;
-  --orix-text-on-dark: #F8FFFE;
-  --orix-text-sidebar-muted: #95b8b2;
-
-  /* Multi-Layered Premium Shadows */
-  --orix-shadow-subtle: 0 1px 2px rgba(17, 32, 49, 0.04), 0 1px 3px rgba(17, 32, 49, 0.02);
-  --orix-shadow-card: 0 2px 6px -1px rgba(17, 32, 49, 0.06), 0 1px 3px rgba(17, 32, 49, 0.03);
-  --orix-shadow-composer: 0 4px 6px -1px rgba(17, 32, 49, 0.05), 0 12px 28px -4px rgba(17, 32, 49, 0.09), 0 0 0 1px rgba(52, 91, 99, 0.06);
-  --orix-shadow-composer-focus: 0 0 0 3px rgba(52, 91, 99, 0.18), 0 16px 36px -6px rgba(17, 32, 49, 0.14);
-  --orix-shadow-popover: 0 10px 32px rgba(17, 32, 49, 0.12), 0 2px 8px rgba(17, 32, 49, 0.05);
-
-  /* Dotted canvas settings (technical precision grid) */
-  --orix-dot-color: rgba(52, 91, 99, 0.08);
-  --orix-dot-size: 1.25px;
-  --orix-dot-space: 24px;
-
-  /* S1-UI-06: Static Atmospheric Teal/Jade Gradient Canvas (Light Mode) */
-  --orix-landing-bg-top: #F8FFFE;
-  --orix-landing-bg-mid: #f3faf8;
-  --orix-landing-bg-bottom: #e0f2ec;
-  --orix-landing-glow-core: rgba(212, 236, 221, 0.85);
-  --orix-landing-glow-mid: rgba(182, 222, 209, 0.52);
-  --orix-landing-glow-ambient: rgba(52, 91, 99, 0.14);
-
-  /* Landing Page Design Tokens (Light Theme) */
-  --orix-landing-page-bg: #F8FFFE;
-  --orix-landing-text-primary: #112031;
-  --orix-landing-text-secondary: #345B63;
-  --orix-landing-text-muted: #516f75;
-  --orix-landing-card-bg: #ffffff;
-  --orix-landing-card-border: #d4e5e2;
-  --orix-landing-card-hover-border: #345B63;
-  --orix-landing-card-shadow: 0 4px 20px rgba(17, 32, 49, 0.05), 0 1px 3px rgba(17, 32, 49, 0.03);
-  --orix-landing-card-hover-shadow: 0 10px 30px rgba(17, 32, 49, 0.1), 0 0 20px rgba(52, 91, 99, 0.08);
-  --orix-landing-badge-bg: rgba(212, 236, 221, 0.7);
-  --orix-landing-badge-border: rgba(52, 91, 99, 0.35);
-  --orix-landing-badge-text: #112031;
-  --orix-landing-btn-primary-bg: linear-gradient(135deg, #112031 0%, #152D35 60%, #345B63 100%);
-  --orix-landing-btn-primary-text: #F8FFFE;
-  --orix-landing-btn-primary-border: rgba(17, 32, 49, 0.25);
-  --orix-landing-btn-primary-shadow: 0 4px 14px rgba(17, 32, 49, 0.25);
-  --orix-landing-btn-secondary-bg: #ffffff;
-  --orix-landing-btn-secondary-text: #112031;
-  --orix-landing-btn-secondary-border: #d4e5e2;
-  --orix-landing-nav-bg: rgba(248, 255, 254, 0.88);
-  --orix-landing-nav-border: #d4e5e2;
-  --orix-landing-subsurface: #f4f9f8;
-  --orix-landing-footer-bg: #f0f7f5;
-  --orix-landing-footer-border: #d4e5e2;
-  --orix-landing-spotlight-top: radial-gradient(ellipse 70% 60% at 50% -10%, rgba(212, 236, 221, 0.85) 0%, rgba(182, 222, 209, 0.35) 40%, transparent 70%);
-  --orix-landing-spotlight-section: radial-gradient(ellipse 65% 55% at 50% 0%, rgba(212, 236, 221, 0.65) 0%, rgba(52, 91, 99, 0.06) 45%, transparent 70%);
-  --orix-landing-spotlight-beacon: radial-gradient(circle, rgba(212, 236, 221, 0.85) 0%, rgba(52, 91, 99, 0.12) 40%, transparent 70%);
-  --orix-landing-heading-gradient: linear-gradient(135deg, #112031 0%, #152D35 40%, #345B63 100%);
-}
-
 :root[data-theme='dark'] {
-  /* Approved Brand Color System (ORIX Purpose-Designed Dark Palette) */
-  --orix-deep-azure: #0B1220;
-  --orix-deep-azure-hover: #152D35;
-  --orix-deep-azure-2: #101B2B;
-  --orix-rich-teal: #7DB7B0;
-  --orix-rich-teal-hover: #8fc5bf;
-  --orix-rich-teal-light: rgba(125, 183, 176, 0.2);
-  --orix-rich-teal-subtle: rgba(125, 183, 176, 0.1);
-  --orix-pale-jade: #D4ECDD;
-  --orix-pale-jade-light: rgba(212, 236, 221, 0.2);
-  --orix-pale-jade-hover: #e0f2e7;
-  --orix-pale-teal: #F8FFFE;
-  --orix-pale-teal-surface: #1B303B;
+  /* Legacy ORIX Variable Aliases mapped onto tokens.scss (Dark Default) */
+  --orix-deep-azure: var(--orix-bg);
+  --orix-deep-azure-hover: var(--orix-panel);
+  --orix-deep-azure-2: var(--orix-panel);
+  --orix-rich-teal: var(--orix-accent);
+  --orix-rich-teal-hover: var(--orix-accent-hover);
+  --orix-rich-teal-light: var(--orix-accent-soft);
+  --orix-rich-teal-subtle: var(--orix-accent-soft);
+  --orix-pale-jade: var(--orix-text);
+  --orix-pale-jade-light: var(--orix-accent-soft);
+  --orix-pale-jade-hover: var(--orix-raised);
+  --orix-pale-teal: var(--orix-text);
+  --orix-pale-teal-surface: var(--orix-raised);
 
-  /* Surfaces & Canvas (Comfortable for long coding sessions) */
-  --orix-bg-canvas: #0B1220;
-  --orix-bg-sidebar: #101B2B;
-  --orix-bg-sidebar-secondary: #0d1624;
-  --orix-bg-surface: #152D35;
-  --orix-bg-surface-elevated: #1B303B;
-  --orix-bg-surface-hover: #1e3a45;
-  --orix-border: #2B414B;
-  --orix-border-subtle: #1c323a;
-  --orix-border-focus: #7DB7B0;
+  /* Surfaces & Canvas */
+  --orix-bg-canvas: var(--orix-bg);
+  --orix-bg-sidebar: var(--orix-panel);
+  --orix-bg-sidebar-secondary: var(--orix-bg);
+  --orix-bg-surface: var(--orix-panel);
+  --orix-bg-surface-elevated: var(--orix-raised);
+  --orix-bg-surface-hover: var(--orix-raised);
+  --orix-border-focus: var(--orix-accent);
 
   /* Typography */
-  --orix-text-primary: #F8FFFE;
-  --orix-text-secondary: #A9BBC2;
-  --orix-text-tertiary: #6c8c92;
-  --orix-text-on-dark: #F8FFFE;
-  --orix-text-sidebar-muted: #8cb1aa;
-
-  /* Multi-Layered Premium Shadows */
-  --orix-shadow-subtle: 0 1px 3px rgba(0, 0, 0, 0.35);
-  --orix-shadow-card: 0 2px 8px rgba(0, 0, 0, 0.4);
-  --orix-shadow-composer: 0 4px 20px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(43, 65, 75, 0.5);
-  --orix-shadow-composer-focus: 0 0 0 3px rgba(125, 183, 176, 0.3), 0 16px 36px rgba(0, 0, 0, 0.6);
-  --orix-shadow-popover: 0 8px 30px rgba(0, 0, 0, 0.6);
+  --orix-text-primary: var(--orix-text);
+  --orix-text-secondary: var(--orix-text-muted);
+  --orix-text-tertiary: var(--orix-text-muted);
+  --orix-text-on-dark: var(--orix-text);
+  --orix-text-sidebar-muted: var(--orix-text-muted);
 
   /* Dotted canvas settings (technical precision grid - Dark) */
-  --orix-dot-color: rgba(125, 183, 176, 0.08);
+  --orix-dot-color: rgba(52, 209, 182, 0.08);
   --orix-dot-size: 1.25px;
   --orix-dot-space: 24px;
 
-  /* S1-UI-06: Static Atmospheric Teal/Jade Gradient Canvas (Dark Mode) */
-  --orix-landing-bg-top: #0B1220;
-  --orix-landing-bg-mid: #0E1826;
-  --orix-landing-bg-bottom: #132731;
-  --orix-landing-glow-core: rgba(212, 236, 221, 0.22);
-  --orix-landing-glow-mid: rgba(125, 183, 176, 0.28);
-  --orix-landing-glow-ambient: rgba(52, 91, 99, 0.42);
+  /* Static Atmospheric Canvas (Landing Page Only) */
+  --orix-landing-bg-top: var(--orix-bg);
+  --orix-landing-bg-mid: var(--orix-panel);
+  --orix-landing-bg-bottom: var(--orix-raised);
+  --orix-landing-glow-core: rgba(52, 209, 182, 0.22);
+  --orix-landing-glow-mid: rgba(52, 209, 182, 0.14);
+  --orix-landing-glow-ambient: rgba(26, 127, 110, 0.26);
 
-  /* Landing Page Design Tokens (Dark Theme) */
-  --orix-landing-page-bg: #070e17;
-  --orix-landing-text-primary: #F8FFFE;
-  --orix-landing-text-secondary: #A9BBC2;
-  --orix-landing-text-muted: #6c8c92;
-  --orix-landing-card-bg: rgba(17, 32, 49, 0.72);
-  --orix-landing-card-border: rgba(52, 91, 99, 0.38);
-  --orix-landing-card-hover-border: rgba(212, 236, 221, 0.5);
-  --orix-landing-card-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
-  --orix-landing-card-hover-shadow: 0 8px 32px rgba(17, 32, 49, 0.6), 0 0 24px rgba(52, 91, 99, 0.3);
-  --orix-landing-badge-bg: rgba(21, 45, 53, 0.8);
-  --orix-landing-badge-border: rgba(52, 91, 99, 0.55);
-  --orix-landing-badge-text: #D4ECDD;
-  --orix-landing-btn-primary-bg: linear-gradient(135deg, #345B63 0%, #20616b 60%, #152D35 100%);
-  --orix-landing-btn-primary-text: #F8FFFE;
-  --orix-landing-btn-primary-border: rgba(212, 236, 221, 0.45);
-  --orix-landing-btn-primary-shadow: 0 0 20px rgba(52, 91, 99, 0.5);
-  --orix-landing-btn-secondary-bg: rgba(21, 45, 53, 0.5);
-  --orix-landing-btn-secondary-text: #D4ECDD;
-  --orix-landing-btn-secondary-border: rgba(52, 91, 99, 0.4);
-  --orix-landing-nav-bg: rgba(7, 14, 23, 0.85);
-  --orix-landing-nav-border: rgba(52, 91, 99, 0.3);
-  --orix-landing-subsurface: #0B1420;
-  --orix-landing-footer-bg: #050a11;
-  --orix-landing-footer-border: rgba(52, 91, 99, 0.3);
-  --orix-landing-spotlight-top: radial-gradient(ellipse 70% 60% at 50% -10%, rgba(52, 91, 99, 0.45) 0%, rgba(212, 236, 221, 0.14) 35%, transparent 70%);
-  --orix-landing-spotlight-section: radial-gradient(ellipse 65% 55% at 50% 0%, rgba(52, 91, 99, 0.38) 0%, rgba(212, 236, 221, 0.10) 40%, transparent 70%);
-  --orix-landing-spotlight-beacon: radial-gradient(circle, rgba(52, 91, 99, 0.55) 0%, rgba(212, 236, 221, 0.22) 30%, transparent 70%);
-  --orix-landing-heading-gradient: linear-gradient(135deg, #F8FFFE 0%, #D4ECDD 50%, #7DB7B0 100%);
+  /* Landing Page Design Tokens (Dark Default) */
+  --orix-landing-page-bg: var(--orix-bg);
+  --orix-landing-text-primary: var(--orix-text);
+  --orix-landing-text-secondary: var(--orix-text-muted);
+  --orix-landing-text-muted: var(--orix-text-muted);
+  --orix-landing-card-bg: rgba(19, 35, 42, 0.85);
+  --orix-landing-card-border: var(--orix-border);
+  --orix-landing-card-hover-border: var(--orix-accent);
+  --orix-landing-card-shadow: var(--orix-shadow-md);
+  --orix-landing-card-hover-shadow: var(--orix-shadow-lg);
+  --orix-landing-badge-bg: var(--orix-accent-soft);
+  --orix-landing-badge-border: rgba(52, 209, 182, 0.35);
+  --orix-landing-badge-text: var(--orix-accent);
+  --orix-landing-btn-primary-bg: var(--orix-accent);
+  --orix-landing-btn-primary-text: var(--orix-on-accent);
+  --orix-landing-btn-primary-border: transparent;
+  --orix-landing-btn-primary-shadow: var(--orix-shadow-sm);
+  --orix-landing-btn-secondary-bg: var(--orix-raised);
+  --orix-landing-btn-secondary-text: var(--orix-text);
+  --orix-landing-btn-secondary-border: var(--orix-border);
+  --orix-landing-nav-bg: rgba(14, 26, 31, 0.88);
+  --orix-landing-nav-border: var(--orix-border);
+  --orix-landing-subsurface: var(--orix-panel);
+  --orix-landing-footer-bg: var(--orix-bg);
+  --orix-landing-footer-border: var(--orix-border);
+  --orix-landing-spotlight-top: radial-gradient(ellipse 70% 60% at 50% -10%, rgba(52, 209, 182, 0.22) 0%, rgba(26, 127, 110, 0.08) 40%, transparent 70%);
+  --orix-landing-spotlight-section: radial-gradient(ellipse 65% 55% at 50% 0%, rgba(52, 209, 182, 0.18) 0%, rgba(26, 127, 110, 0.06) 45%, transparent 70%);
+  --orix-landing-spotlight-beacon: radial-gradient(circle, rgba(52, 209, 182, 0.28) 0%, rgba(26, 127, 110, 0.1) 35%, transparent 70%);
+  --orix-landing-heading-gradient: linear-gradient(135deg, #E6F1EF 0%, #34D1B6 100%);
+}
+
+:root[data-theme='light'] {
+  /* Legacy ORIX Variable Aliases mapped onto tokens.scss (Light Variant) */
+  --orix-deep-azure: var(--orix-text);
+  --orix-deep-azure-hover: var(--orix-raised);
+  --orix-deep-azure-2: var(--orix-raised);
+  --orix-rich-teal: var(--orix-accent);
+  --orix-rich-teal-hover: var(--orix-accent-hover);
+  --orix-rich-teal-light: var(--orix-accent-soft);
+  --orix-rich-teal-subtle: var(--orix-accent-soft);
+  --orix-pale-jade: var(--orix-raised);
+  --orix-pale-jade-light: var(--orix-accent-soft);
+  --orix-pale-jade-hover: var(--orix-border);
+  --orix-pale-teal: var(--orix-bg);
+  --orix-pale-teal-surface: var(--orix-raised);
+
+  /* Surfaces & Canvas */
+  --orix-bg-canvas: var(--orix-bg);
+  --orix-bg-sidebar: var(--orix-panel);
+  --orix-bg-sidebar-secondary: var(--orix-bg);
+  --orix-bg-surface: var(--orix-panel);
+  --orix-bg-surface-elevated: var(--orix-raised);
+  --orix-bg-surface-hover: var(--orix-raised);
+  --orix-border-focus: var(--orix-accent);
+
+  /* Typography */
+  --orix-text-primary: var(--orix-text);
+  --orix-text-secondary: var(--orix-text-muted);
+  --orix-text-tertiary: var(--orix-text-muted);
+  --orix-text-on-dark: #E6F1EF;
+  --orix-text-sidebar-muted: var(--orix-text-muted);
+
+  /* Dotted canvas settings (technical precision grid - Light) */
+  --orix-dot-color: rgba(26, 127, 110, 0.08);
+  --orix-dot-size: 1.25px;
+  --orix-dot-space: 24px;
+
+  /* Static Atmospheric Canvas (Landing Page Only) */
+  --orix-landing-bg-top: var(--orix-bg);
+  --orix-landing-bg-mid: var(--orix-bg);
+  --orix-landing-bg-bottom: var(--orix-raised);
+  --orix-landing-glow-core: rgba(26, 127, 110, 0.14);
+  --orix-landing-glow-mid: rgba(26, 127, 110, 0.08);
+  --orix-landing-glow-ambient: rgba(26, 127, 110, 0.05);
+
+  /* Landing Page Design Tokens (Light Theme) */
+  --orix-landing-page-bg: var(--orix-bg);
+  --orix-landing-text-primary: var(--orix-text);
+  --orix-landing-text-secondary: var(--orix-text-muted);
+  --orix-landing-text-muted: var(--orix-text-muted);
+  --orix-landing-card-bg: var(--orix-panel);
+  --orix-landing-card-border: var(--orix-border);
+  --orix-landing-card-hover-border: var(--orix-accent);
+  --orix-landing-card-shadow: var(--orix-shadow-md);
+  --orix-landing-card-hover-shadow: var(--orix-shadow-lg);
+  --orix-landing-badge-bg: var(--orix-accent-soft);
+  --orix-landing-badge-border: rgba(26, 127, 110, 0.25);
+  --orix-landing-badge-text: var(--orix-accent);
+  --orix-landing-btn-primary-bg: var(--orix-accent);
+  --orix-landing-btn-primary-text: var(--orix-on-accent);
+  --orix-landing-btn-primary-border: transparent;
+  --orix-landing-btn-primary-shadow: var(--orix-shadow-sm);
+  --orix-landing-btn-secondary-bg: var(--orix-panel);
+  --orix-landing-btn-secondary-text: var(--orix-text);
+  --orix-landing-btn-secondary-border: var(--orix-border);
+  --orix-landing-nav-bg: rgba(245, 249, 248, 0.9);
+  --orix-landing-nav-border: var(--orix-border);
+  --orix-landing-subsurface: var(--orix-raised);
+  --orix-landing-footer-bg: var(--orix-raised);
+  --orix-landing-footer-border: var(--orix-border);
+  --orix-landing-spotlight-top: radial-gradient(ellipse 70% 60% at 50% -10%, rgba(26, 127, 110, 0.14) 0%, rgba(26, 127, 110, 0.04) 40%, transparent 70%);
+  --orix-landing-spotlight-section: radial-gradient(ellipse 65% 55% at 50% 0%, rgba(26, 127, 110, 0.12) 0%, rgba(26, 127, 110, 0.04) 45%, transparent 70%);
+  --orix-landing-spotlight-beacon: radial-gradient(circle, rgba(26, 127, 110, 0.16) 0%, rgba(26, 127, 110, 0.05) 40%, transparent 70%);
+  --orix-landing-heading-gradient: linear-gradient(135deg, #112031 0%, #1A7F6E 100%);
 }
 
 /* ==========================================================================
@@ -246,9 +229,9 @@
 }
 
 .orix-option-compact:hover {
-  border-color: var(--orix-rich-teal);
-  background-color: #f2f8f7;
-  box-shadow: 0 2px 6px rgba(17, 32, 49, 0.06);
+  border-color: var(--orix-accent);
+  background-color: var(--orix-raised);
+  box-shadow: var(--orix-shadow-sm);
 }
 
 .orix-option-compact:active {
@@ -256,63 +239,50 @@
 }
 
 .orix-option-compact.is-active {
-  border-color: var(--orix-rich-teal);
-  background-color: rgba(212, 236, 221, 0.65);
-  color: var(--orix-deep-azure);
+  border-color: var(--orix-accent);
+  background-color: var(--orix-accent-soft);
+  color: var(--orix-text);
   font-weight: 600;
-  box-shadow: 0 1px 4px rgba(52, 91, 99, 0.14);
+  box-shadow: var(--orix-shadow-sm);
 }
 
-/* Premium Gradient CTA */
+/* Primary CTA mapped to ORIX accent tokens */
 .orix-btn-primary {
-  background: linear-gradient(135deg, #112031 0%, #152D35 45%, #345B63 100%);
-  color: #ffffff;
+  background: var(--orix-accent);
+  color: var(--orix-on-accent);
   transition: all 0.18s cubic-bezier(0.4, 0, 0.2, 1);
-  box-shadow: 0 2px 6px rgba(17, 32, 49, 0.2);
+  box-shadow: var(--orix-shadow-sm);
 }
 
 .orix-btn-primary:hover:not(:disabled) {
-  background: linear-gradient(135deg, #152D35 0%, #1e3e47 50%, #3e6a73 100%);
-  box-shadow: 0 4px 12px rgba(17, 32, 49, 0.3);
+  background: var(--orix-accent-hover);
+  box-shadow: var(--orix-shadow-md);
   transform: translateY(-0.5px);
 }
 
 .orix-btn-primary:active:not(:disabled) {
   transform: translateY(0.5px);
-  box-shadow: 0 1px 4px rgba(17, 32, 49, 0.2);
-}
-
-[data-theme='dark'] .orix-btn-primary {
-  background: linear-gradient(135deg, #1B303B 0%, #213c4a 50%, #345B63 100%);
-  border: 1px solid rgba(125, 183, 176, 0.3);
-  color: #F8FFFE;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
-}
-
-[data-theme='dark'] .orix-btn-primary:hover:not(:disabled) {
-  background: linear-gradient(135deg, #244150 0%, #2a4e5f 50%, #3d6a74 100%);
-  border-color: #7DB7B0;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+  box-shadow: var(--orix-shadow-sm);
 }
 
 [data-theme='dark'] .orix-option-compact {
-  background-color: rgba(21, 45, 53, 0.92);
-  border-color: #2B414B;
-  color: #E6F1F0;
+  background-color: var(--orix-panel);
+  border-color: var(--orix-border);
+  color: var(--orix-text);
 }
 
 [data-theme='dark'] .orix-option-compact:hover {
-  background-color: #1B303B;
-  border-color: #7DB7B0;
-  color: #F8FFFE;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+  background-color: var(--orix-raised);
+  border-color: var(--orix-accent);
+  color: var(--orix-text);
+  box-shadow: var(--orix-shadow-sm);
 }
 
 [data-theme='dark'] .orix-option-compact.is-active {
-  background-color: #1B303B;
-  border-color: #7DB7B0;
-  color: #D4ECDD;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
+  background-color: var(--orix-raised);
+  border-color: var(--orix-accent);
+  color: var(--orix-accent);
+  box-shadow: var(--orix-shadow-sm);
 }
 
 /* Sidebar button reset */
@@ -435,12 +405,11 @@ aside button:not(.orix-btn-primary):not([class*='bg-gradient']) {
   border-radius: 9999px;
   background: var(--orix-landing-badge-bg);
   border: 1px solid var(--orix-landing-badge-border);
-  box-shadow: 0 0 16px rgba(52, 91, 99, 0.15);
+  box-shadow: var(--orix-shadow-sm);
   color: var(--orix-landing-badge-text);
-  font-size: 0.75rem;
+  font-size: var(--orix-text-xs);
   font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  letter-spacing: 0.01em;
 }
 
 /* Primary Landing CTA Button (Teal / Jade Glow) */
@@ -492,18 +461,18 @@ aside button:not(.orix-btn-primary):not([class*='bg-gradient']) {
 
 /* Code Editor Mockup Frame */
 .orix-code-window {
-  background: #0B1420;
-  border: 1px solid rgba(52, 91, 99, 0.45);
-  border-radius: 12px;
-  box-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.7), 0 0 40px rgba(52, 91, 99, 0.25);
+  background: var(--orix-bg);
+  border: 1px solid var(--orix-border);
+  border-radius: var(--orix-radius-panel);
+  box-shadow: var(--orix-shadow-lg);
   overflow: hidden;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--orix-font-mono);
 }
 
 [data-theme='light'] .orix-code-window {
-  background: #0d1825;
-  border: 1px solid rgba(52, 91, 99, 0.3);
-  box-shadow: 0 20px 50px -10px rgba(17, 32, 49, 0.25), 0 0 30px rgba(52, 91, 99, 0.12);
+  background: var(--orix-panel);
+  border: 1px solid var(--orix-border);
+  box-shadow: var(--orix-shadow-lg);
 }
 
 /* Landing Heading Gradient Class */

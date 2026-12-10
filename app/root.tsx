@@ -25,6 +25,8 @@ import { getThemeMode, themeStore, type Theme } from './lib/stores/theme';
 import globalStyles from './styles/index.scss?url';
 import { stripIndents } from './utils/stripIndent';
 
+import '@fontsource-variable/geist';
+import '@fontsource-variable/geist-mono';
 import 'virtual:uno.css';
 
 const toastAnimation = cssTransition({
@@ -56,24 +58,6 @@ export const links: LinksFunction = () => [
   { rel: 'stylesheet', href: xtermStyles },
   {
     rel: 'preconnect',
-    href: 'https://fonts.googleapis.com',
-  },
-  {
-    rel: 'preconnect',
-    href: 'https://fonts.gstatic.com',
-    crossOrigin: 'anonymous',
-  },
-  {
-    rel: 'preload',
-    href: 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap',
-    as: 'style',
-  },
-  {
-    rel: 'stylesheet',
-    href: 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap',
-  },
-  {
-    rel: 'preconnect',
     href: 'https://unpkg.com',
   },
   {
@@ -103,7 +87,9 @@ const inlineThemeCode = stripIndents`
     } catch {}
     let colorTheme = localStorage.getItem('bolt_theme');
 
-    if (!colorTheme || colorTheme === 'system') {
+    if (!colorTheme) {
+      colorTheme = 'dark';
+    } else if (colorTheme === 'system') {
       colorTheme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
     }
 
@@ -119,6 +105,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const stored = localStorage.getItem('bolt_theme');
+
       if (stored && (stored === 'dark' || stored === 'light' || stored === 'system') && stored !== themeStore.get()) {
         themeStore.set(stored as Theme);
         return;
@@ -127,7 +114,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
     const resolvedMode = getThemeMode(theme);
     document.documentElement.setAttribute('data-theme', resolvedMode);
-    document.documentElement.setAttribute('data-color-theme', theme === 'system' ? resolvedMode : (theme === 'dark' ? 'dark' : theme));
+    document.documentElement.setAttribute(
+      'data-color-theme',
+      theme === 'system' ? resolvedMode : theme === 'dark' ? 'dark' : theme,
+    );
   }, [theme]);
 
   const currentMode = getThemeMode(theme);
@@ -138,7 +128,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
       lang="en"
       suppressHydrationWarning
       data-theme={currentMode}
-      data-color-theme={theme === 'system' ? currentMode : (theme === 'dark' ? 'dark' : theme)}
+      data-color-theme={theme === 'system' ? currentMode : theme === 'dark' ? 'dark' : theme}
       className="w-full h-full"
     >
       <head>
@@ -257,6 +247,7 @@ export function ErrorBoundary() {
   const error = useRouteError();
   const status = isRouteErrorResponse(error) ? error.status : 500;
   const title = status === 404 ? 'Page Not Found' : 'Something went wrong';
+
   const message = isRouteErrorResponse(error)
     ? error.statusText || 'The requested resource could not be loaded.'
     : 'An unexpected application error occurred. Please try refreshing or return to ORIX Studio.';

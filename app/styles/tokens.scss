@@ -1,0 +1,144 @@
+/* ==========================================================================
+ * ORIX Studio Design Tokens (Single Source of Truth)
+ * Dark theme is default; light theme overrides via [data-theme='light'].
+ * ========================================================================== */
+
+:root,
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* Surfaces & Borders */
+  --orix-bg: #0E1A1F;
+  --orix-panel: #13232A;
+  --orix-raised: #1A2E36;
+  --orix-border: #25404A;
+  --orix-border-subtle: #1A2E36;
+
+  /* Text */
+  --orix-text: #E6F1EF;
+  --orix-text-muted: #8FA9A8;
+
+  /* Brand & Interactive */
+  --orix-accent: #34D1B6;
+  --orix-on-accent: #062421;
+  --orix-accent-hover: #46DFC5;
+  --orix-accent-soft: rgba(52, 209, 182, 0.14);
+
+  /* Semantic Status */
+  --orix-success: #5BD58A;
+  --orix-success-soft: rgba(91, 213, 138, 0.14);
+  --orix-warning: #F2B84B;
+  --orix-warning-soft: rgba(242, 184, 75, 0.14);
+  --orix-error: #F0646A;
+  --orix-error-soft: rgba(240, 100, 106, 0.15);
+  --orix-info: #6EA8FE;
+  --orix-info-soft: rgba(110, 168, 254, 0.15);
+
+  /* Shadows (subtle in dark mode; rely on borders and surface elevation) */
+  --orix-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --orix-shadow-md: 0 4px 12px rgba(0, 0, 0, 0.32), 0 0 0 1px var(--orix-border);
+  --orix-shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--orix-border);
+  --orix-shadow-composer: 0 4px 20px rgba(0, 0, 0, 0.38), 0 0 0 1px var(--orix-border);
+  --orix-shadow-composer-focus: 0 0 0 2px var(--orix-accent), 0 8px 24px rgba(0, 0, 0, 0.45);
+  --orix-shadow-popover: 0 8px 28px rgba(0, 0, 0, 0.48), 0 0 0 1px var(--orix-border);
+
+  /* Radius Scale */
+  --orix-radius-control: 6px;
+  --orix-radius-panel: 10px;
+  --orix-radius-dialog: 14px;
+
+  /* Spacing Scale */
+  --orix-space-1: 4px;
+  --orix-space-2: 8px;
+  --orix-space-3: 12px;
+  --orix-space-4: 16px;
+  --orix-space-5: 20px;
+  --orix-space-6: 24px;
+  --orix-space-8: 32px;
+  --orix-space-10: 40px;
+  --orix-space-12: 48px;
+
+  /* Focus Ring */
+  --orix-focus-ring-color: var(--orix-accent);
+  --orix-focus-ring-width: 2px;
+  --orix-focus-ring-offset: 2px;
+  --orix-focus-ring: 0 0 0 2px var(--orix-bg), 0 0 0 4px var(--orix-accent);
+
+  /* Typography */
+  --orix-font-sans: 'Geist Variable', 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --orix-font-mono: 'Geist Mono Variable', 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --orix-text-xs: 12px;
+  --orix-leading-xs: 16px;
+  --orix-text-sm: 13px;
+  --orix-leading-sm: 18px;
+  --orix-text-base: 14px;
+  --orix-leading-base: 21px;
+  --orix-text-md: 16px;
+  --orix-leading-md: 24px;
+  --orix-text-lg: 20px;
+  --orix-leading-lg: 26px;
+  --orix-text-xl: 28px;
+  --orix-leading-xl: 34px;
+
+  /* Scrollbars */
+  --orix-scrollbar-thumb: rgba(143, 169, 168, 0.28);
+  --orix-scrollbar-thumb-hover: rgba(143, 169, 168, 0.5);
+
+  /* Syntax & Editor Accents */
+  --orix-editor-selection: rgba(52, 209, 182, 0.22);
+  --orix-editor-selection-blur: rgba(52, 209, 182, 0.12);
+  --orix-editor-active-line: rgba(26, 46, 54, 0.65);
+  --orix-editor-matching-bracket: rgba(52, 209, 182, 0.28);
+  --orix-editor-search-match: rgba(242, 184, 75, 0.28);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  /* Surfaces & Borders */
+  --orix-bg: #F5F9F8;
+  --orix-panel: #FFFFFF;
+  --orix-raised: #EAF2F0;
+  --orix-border: #D7E5E2;
+  --orix-border-subtle: #E5EFED;
+
+  /* Text */
+  --orix-text: #112031;
+  --orix-text-muted: #52686B;
+
+  /* Brand & Interactive */
+  --orix-accent: #1A7F6E;
+  --orix-on-accent: #FFFFFF;
+  --orix-accent-hover: #156B5D;
+  --orix-accent-soft: rgba(26, 127, 110, 0.12);
+
+  /* Semantic Status (>= 4.5:1 contrast on light #FFFFFF panel) */
+  --orix-success: #157A3E;
+  --orix-success-soft: rgba(21, 122, 62, 0.12);
+  --orix-warning: #925400;
+  --orix-warning-soft: rgba(146, 84, 0, 0.12);
+  --orix-error: #C82832;
+  --orix-error-soft: rgba(200, 40, 50, 0.12);
+  --orix-info: #1D5FD6;
+  --orix-info-soft: rgba(29, 95, 214, 0.12);
+
+  /* Shadows */
+  --orix-shadow-sm: 0 1px 2px rgba(17, 32, 49, 0.05);
+  --orix-shadow-md: 0 4px 12px rgba(17, 32, 49, 0.07), 0 1px 3px rgba(17, 32, 49, 0.04);
+  --orix-shadow-lg: 0 12px 28px rgba(17, 32, 49, 0.1), 0 2px 6px rgba(17, 32, 49, 0.04);
+  --orix-shadow-composer: 0 4px 16px rgba(17, 32, 49, 0.06), 0 0 0 1px var(--orix-border);
+  --orix-shadow-composer-focus: 0 0 0 2px var(--orix-accent), 0 8px 24px rgba(17, 32, 49, 0.09);
+  --orix-shadow-popover: 0 10px 28px rgba(17, 32, 49, 0.1), 0 2px 6px rgba(17, 32, 49, 0.04);
+
+  /* Scrollbars */
+  --orix-scrollbar-thumb: rgba(82, 104, 107, 0.35);
+  --orix-scrollbar-thumb-hover: rgba(82, 104, 107, 0.65);
+
+  /* Syntax & Editor Accents */
+  --orix-editor-selection: rgba(26, 127, 110, 0.2);
+  --orix-editor-selection-blur: rgba(26, 127, 110, 0.11);
+  --orix-editor-active-line: rgba(234, 242, 240, 0.75);
+  --orix-editor-matching-bracket: rgba(26, 127, 110, 0.25);
+  --orix-editor-search-match: rgba(146, 84, 0, 0.22);
+}

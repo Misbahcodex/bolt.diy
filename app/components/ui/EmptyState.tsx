@@ -133,7 +133,7 @@ export function EmptyState({
                 onClick={onAction}
                 variant="default"
                 size={styles.buttonSize}
-                className="bg-purple-500 hover:bg-purple-600 text-white"
+                className="bg-[var(--orix-accent)] hover:opacity-90 text-[var(--orix-on-accent)]"
               >
                 {actionLabel}
               </Button>

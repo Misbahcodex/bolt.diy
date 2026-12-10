@@ -33,12 +33,8 @@ export async function action({ request, context }: ActionFunctionArgs) {
 }
 
 export default function AuthLoginPage() {
-  const {
-    redirectTo,
-    configError,
-    callbackError,
-    enabledOAuthProviders = [],
-  } = useLoaderData<AuthEntryLoaderData>();
+  const { redirectTo, configError, callbackError, enabledOAuthProviders = [] } = useLoaderData<AuthEntryLoaderData>();
+
   const actionData = useActionData<AuthFormActionResult>();
   const navigation = useNavigation();
   const isSubmitting = navigation.state === 'submitting';
@@ -64,12 +60,15 @@ export default function AuthLoginPage() {
 
   const validateEmailValue = (value: string): string | undefined => {
     const trimmed = value.trim();
+
     if (!trimmed) {
       return 'Email address is required.';
     }
+
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
       return 'Please enter a valid email address.';
     }
+
     return undefined;
   };
 
@@ -80,6 +79,7 @@ export default function AuthLoginPage() {
     if (nextEmailError || nextPasswordError) {
       event.preventDefault();
       setClientErrors({ email: nextEmailError, password: nextPasswordError });
+
       if (nextEmailError) {
         emailRef.current?.focus();
       } else {
@@ -104,7 +104,7 @@ export default function AuthLoginPage() {
             Don&apos;t have an account?{' '}
             <Link
               to={signupHref}
-              className="font-medium text-[#D4ECDD] hover:text-[#F8FFFE] underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7DB7B0] rounded"
+              className="font-medium text-[var(--orix-accent)] hover:underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)] rounded"
             >
               Create an account
             </Link>
@@ -112,7 +112,7 @@ export default function AuthLoginPage() {
           <div>
             <Link
               to="/"
-              className="text-xs text-[#95b8b2] hover:text-[#F8FFFE] transition-colors"
+              className="text-xs text-[var(--orix-text-muted)] hover:text-[var(--orix-text)] transition-colors"
             >
               ← Back to ORIX Studio Landing Page
             </Link>
@@ -129,6 +129,7 @@ export default function AuthLoginPage() {
           error={emailError}
           onChange={(val) => {
             setEmail(val);
+
             if (clientErrors.email) {
               setClientErrors((prev) => ({ ...prev, email: undefined }));
             }
@@ -151,6 +152,7 @@ export default function AuthLoginPage() {
           error={passwordError}
           onChange={(val) => {
             setPassword(val);
+
             if (clientErrors.password) {
               setClientErrors((prev) => ({ ...prev, password: undefined }));
             }
@@ -160,7 +162,7 @@ export default function AuthLoginPage() {
         <div className="flex justify-end">
           <Link
             to="/auth/forgot-password"
-            className="text-xs font-medium text-[#95b8b2] hover:text-[#D4ECDD] underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7DB7B0] rounded"
+            className="text-xs font-medium text-[var(--orix-text-muted)] hover:text-[var(--orix-text)] underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)] rounded"
           >
             Forgot password?
           </Link>
@@ -169,15 +171,15 @@ export default function AuthLoginPage() {
         <Button
           type="submit"
           disabled={isSubmitting || Boolean(configError)}
-          className="mt-2 h-11 w-full rounded-lg !bg-gradient-to-r !from-[#345B63] !to-[#152D35] border border-[#D4ECDD]/40 text-sm font-medium !text-[#F8FFFE] hover:brightness-110 focus-visible:ring-2 focus-visible:ring-[#7DB7B0] disabled:opacity-60"
+          className="mt-2 h-11 w-full rounded-[var(--orix-radius-control)] !bg-[var(--orix-accent)] border border-[var(--orix-border)] text-sm font-medium !text-[var(--orix-on-accent)] hover:brightness-110 focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)] disabled:opacity-60"
         >
           {isSubmitting ? 'Signing in…' : 'Sign in'}
         </Button>
       </Form>
 
       {enabledOAuthProviders.length > 0 && (
-        <div className="mt-5 pt-5 border-t border-[#2B414B] space-y-2.5">
-          <p className="text-center text-xs text-[#95b8b2]">Or continue with</p>
+        <div className="mt-5 pt-5 border-t border-[var(--orix-border)] space-y-2.5">
+          <p className="text-center text-xs text-[var(--orix-text-muted)]">Or continue with</p>
           <div className="grid grid-cols-1 gap-2">
             {enabledOAuthProviders.map((provider) => (
               <Form key={provider} method="post">
@@ -187,7 +189,7 @@ export default function AuthLoginPage() {
                 <Button
                   type="submit"
                   disabled={isSubmitting || Boolean(configError)}
-                  className="h-10 w-full rounded-lg border border-[#2B414B] !bg-[#152D35] text-sm font-medium !text-[#F8FFFE] hover:!bg-[#1B303B]"
+                  className="h-10 w-full rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] !bg-[var(--orix-raised)] text-sm font-medium !text-[var(--orix-text)] hover:!bg-[var(--orix-panel)]"
                 >
                   Continue with {provider === 'github' ? 'GitHub' : 'Google'}
                 </Button>

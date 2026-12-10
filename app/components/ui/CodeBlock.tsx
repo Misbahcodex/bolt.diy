@@ -56,7 +56,7 @@ export function CodeBlock({
             </>
           )}
           {language && !filename && (
-            <span className="text-xs font-medium text-bolt-elements-textSecondary dark:text-bolt-elements-textSecondary-dark uppercase">
+            <span className="text-xs font-medium text-bolt-elements-textSecondary dark:text-bolt-elements-textSecondary-dark">
               {language}
             </span>
           )}
@@ -81,7 +81,9 @@ export function CodeBlock({
               <tr
                 key={index}
                 className={classNames(
-                  highlightLines.includes(index + 1) ? 'bg-purple-500/10 dark:bg-purple-500/20' : '',
+                  highlightLines.includes(index + 1)
+                    ? 'bg-[var(--orix-accent)]/10 dark:bg-[var(--orix-accent)]/20'
+                    : '',
                   'hover:bg-bolt-elements-background-depth-3 dark:hover:bg-bolt-elements-background-depth-4',
                 )}
               >

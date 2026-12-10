@@ -6,8 +6,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'react-toastify';
 import { Dialog, DialogRoot, DialogTitle } from '~/components/ui/Dialog';
 import { Switch } from '~/components/ui/Switch';
-import { logStore, type LogEntry } from '~/lib/stores/logs';
 import { BRANDING } from '~/config/branding';
+import { logStore, type LogEntry } from '~/lib/stores/logs';
 import { classNames } from '~/utils/classNames';
 
 interface SelectOption {
@@ -22,7 +22,7 @@ const logLevelOptions: SelectOption[] = [
     value: 'all',
     label: 'All Types',
     icon: 'i-ph:funnel',
-    color: '#9333ea',
+    color: 'var(--orix-accent)',
   },
   {
     value: 'provider',
@@ -233,7 +233,7 @@ const LogEntryItem = ({ log, isExpanded: forceExpanded, use24Hour, showTimestamp
                   type="button"
                   aria-expanded={localExpanded}
                   onClick={() => setLocalExpanded(!localExpanded)}
-                  className="appearance-none self-start rounded border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 px-2 py-1 text-xs font-medium text-bolt-elements-textSecondary transition-colors hover:border-purple-500/40 hover:bg-bolt-elements-background-depth-3 hover:text-purple-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500"
+                  className="appearance-none self-start rounded border border-bolt-elements-borderColor bg-bolt-elements-background-depth-2 px-2 py-1 text-xs font-medium text-bolt-elements-textSecondary transition-colors hover:border-[var(--orix-accent)]/40 hover:bg-bolt-elements-background-depth-3 hover:text-[var(--orix-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)]"
                 >
                   {localExpanded ? 'Hide' : 'Show'} Details
                 </button>
@@ -241,9 +241,7 @@ const LogEntryItem = ({ log, isExpanded: forceExpanded, use24Hour, showTimestamp
               </>
             )}
             <div className="flex items-center gap-2">
-              <div className={classNames('px-2 py-0.5 rounded text-xs font-medium uppercase', style.badge)}>
-                {log.level}
-              </div>
+              <div className={classNames('px-2 py-0.5 rounded text-xs font-medium', style.badge)}>{log.level}</div>
               {log.category && (
                 <div className="px-2 py-0.5 rounded-full text-xs bg-bolt-elements-background-depth-2 text-bolt-elements-textSecondary">
                   {log.category}
@@ -816,11 +814,11 @@ export function EventLogsTab() {
             'text-sm text-bolt-elements-textPrimary',
             'bg-bolt-elements-background-depth-2',
             'border border-bolt-elements-borderColor',
-            'hover:bg-purple-500/10 dark:hover:bg-purple-500/20',
+            'hover:bg-[var(--orix-accent)]/10',
             'transition-all duration-200',
           )}
         >
-          <span className="i-ph:download text-lg text-gray-500 dark:text-gray-400 group-hover:text-purple-500 transition-colors" />
+          <span className="i-ph:download text-lg text-[var(--orix-text-muted)] group-hover:text-[var(--orix-accent)] transition-colors" />
           Export
         </button>
 
@@ -841,7 +839,7 @@ export function EventLogsTab() {
                     'bg-bolt-elements-background-depth-1',
                     'border border-bolt-elements-borderColor',
                     'hover:bg-bolt-elements-background-depth-2',
-                    'hover:border-purple-200 dark:hover:border-purple-900/30',
+                    'hover:border-[var(--orix-accent)]/40',
                     'text-bolt-elements-textPrimary',
                   )}
                 >
@@ -876,7 +874,7 @@ export function EventLogsTab() {
                 'text-sm text-bolt-elements-textPrimary',
                 'bg-bolt-elements-background-depth-2',
                 'border border-bolt-elements-borderColor',
-                'hover:bg-purple-500/10 dark:hover:bg-purple-500/20',
+                'hover:bg-[var(--orix-accent)]/10',
                 'transition-all duration-200',
               )}
             >
@@ -885,7 +883,7 @@ export function EventLogsTab() {
                 style={{ color: selectedLevelOption?.color }}
               />
               {selectedLevelOption?.label || 'All Types'}
-              <span className="i-ph:caret-down text-lg text-gray-500 dark:text-gray-400" />
+              <span className="i-ph:caret-down text-lg text-[var(--orix-text-muted)]" />
             </button>
           </DropdownMenu.Trigger>
 
@@ -899,16 +897,19 @@ export function EventLogsTab() {
               {logLevelOptions.map((option) => (
                 <DropdownMenu.Item
                   key={option.value}
-                  className="group flex items-center px-4 py-2.5 text-sm text-gray-700 dark:text-gray-200 hover:bg-purple-500/10 dark:hover:bg-purple-500/20 cursor-pointer transition-colors"
+                  className="group flex items-center px-4 py-2.5 text-sm text-[var(--orix-text)] hover:bg-[var(--orix-accent)]/10 cursor-pointer transition-colors"
                   onClick={() => handleLevelFilterChange(option.value)}
                 >
                   <div className="mr-3 flex h-5 w-5 items-center justify-center">
                     <div
-                      className={classNames(option.icon, 'text-lg group-hover:text-purple-500 transition-colors')}
+                      className={classNames(
+                        option.icon,
+                        'text-lg group-hover:text-[var(--orix-accent)] transition-colors',
+                      )}
                       style={{ color: option.color }}
                     />
                   </div>
-                  <span className="group-hover:text-purple-500 transition-colors">{option.label}</span>
+                  <span className="group-hover:text-[var(--orix-accent)] transition-colors">{option.label}</span>
                 </DropdownMenu.Item>
               ))}
             </DropdownMenu.Content>
@@ -920,30 +921,30 @@ export function EventLogsTab() {
             <Switch
               checked={showTimestamps}
               onCheckedChange={(value) => handlePreferenceChange('timestamps', value)}
-              className="data-[state=checked]:bg-purple-500"
+              className="data-[state=checked]:bg-[var(--orix-accent)]"
             />
-            <span className="text-sm text-gray-500 dark:text-gray-400">Show Timestamps</span>
+            <span className="text-sm text-[var(--orix-text-muted)]">Show Timestamps</span>
           </div>
 
           <div className="flex items-center gap-2">
             <Switch
               checked={use24Hour}
               onCheckedChange={(value) => handlePreferenceChange('24hour', value)}
-              className="data-[state=checked]:bg-purple-500"
+              className="data-[state=checked]:bg-[var(--orix-accent)]"
             />
-            <span className="text-sm text-gray-500 dark:text-gray-400">24h Time</span>
+            <span className="text-sm text-[var(--orix-text-muted)]">24h Time</span>
           </div>
 
           <div className="flex items-center gap-2">
             <Switch
               checked={autoExpand}
               onCheckedChange={(value) => handlePreferenceChange('autoExpand', value)}
-              className="data-[state=checked]:bg-purple-500"
+              className="data-[state=checked]:bg-[var(--orix-accent)]"
             />
-            <span className="text-sm text-gray-500 dark:text-gray-400">Auto Expand</span>
+            <span className="text-sm text-[var(--orix-text-muted)]">Auto Expand</span>
           </div>
 
-          <div className="w-px h-4 bg-gray-200 dark:bg-gray-700" />
+          <div className="w-px h-4 bg-[var(--orix-border)]" />
 
           <button
             onClick={handleRefresh}
@@ -953,12 +954,12 @@ export function EventLogsTab() {
               'text-sm text-bolt-elements-textPrimary',
               'bg-bolt-elements-background-depth-2',
               'border border-bolt-elements-borderColor',
-              'hover:bg-purple-500/10 dark:hover:bg-purple-500/20',
+              'hover:bg-[var(--orix-accent)]/10',
               'transition-all duration-200',
               { 'animate-spin': isRefreshing },
             )}
           >
-            <span className="i-ph:arrows-clockwise text-lg text-gray-500 dark:text-gray-400 group-hover:text-purple-500 transition-colors" />
+            <span className="i-ph:arrows-clockwise text-lg text-[var(--orix-text-muted)] group-hover:text-[var(--orix-accent)] transition-colors" />
             Refresh
           </button>
 
@@ -978,7 +979,7 @@ export function EventLogsTab() {
               'bg-bolt-elements-background-depth-2',
               'border border-bolt-elements-borderColor',
               'text-bolt-elements-textPrimary placeholder:text-bolt-elements-textTertiary',
-              'focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500',
+              'focus:outline-none focus:ring-2 focus:ring-[var(--orix-accent)]/20 focus:border-[var(--orix-accent)]',
               'transition-all duration-200',
             )}
           />

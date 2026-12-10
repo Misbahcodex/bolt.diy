@@ -22,17 +22,23 @@ export function reconfigureTheme(theme: Theme) {
 function getEditorTheme(settings: EditorSettings) {
   return EditorView.theme({
     '&': {
-      fontSize: settings.fontSize ?? '12px',
+      fontSize: settings.fontSize ?? '13px',
+      fontFamily: 'var(--orix-font-mono)',
     },
     '&.cm-editor': {
       height: '100%',
       background: 'var(--cm-backgroundColor)',
       color: 'var(--cm-textColor)',
     },
-    '.cm-cursor': {
+    '.cm-content': {
+      fontFamily: 'var(--orix-font-mono)',
+      caretColor: 'var(--cm-cursor-backgroundColor)',
+    },
+    '.cm-cursor, .cm-dropCursor': {
       borderLeft: 'var(--cm-cursor-width) solid var(--cm-cursor-backgroundColor)',
     },
     '.cm-scroller': {
+      fontFamily: 'var(--orix-font-mono)',
       lineHeight: '1.5',
       '&:focus-visible': {
         outline: 'none',
@@ -62,7 +68,7 @@ function getEditorTheme(settings: EditorSettings) {
     },
     '.cm-gutter': {
       '&.cm-lineNumbers': {
-        fontFamily: 'Roboto Mono, monospace',
+        fontFamily: 'var(--orix-font-mono)',
         fontSize: settings.gutterFontSize ?? settings.fontSize ?? '12px',
         minWidth: '40px',
       },
@@ -184,10 +190,58 @@ function getEditorTheme(settings: EditorSettings) {
   });
 }
 
+const orixSurfaceOverrideDark = EditorView.theme(
+  {
+    '&.cm-editor': {
+      backgroundColor: 'var(--cm-backgroundColor)',
+      color: 'var(--cm-textColor)',
+    },
+    '.cm-gutters': {
+      backgroundColor: 'var(--cm-gutter-backgroundColor)',
+      color: 'var(--cm-gutter-textColor)',
+      borderRight: 'none',
+    },
+    '.cm-activeLine': {
+      backgroundColor: 'var(--cm-activeLineBackgroundColor)',
+    },
+    '.cm-cursor, .cm-dropCursor': {
+      borderLeftColor: 'var(--cm-cursor-backgroundColor)',
+    },
+    '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': {
+      backgroundColor: 'var(--cm-selection-backgroundColorFocused)',
+    },
+  },
+  { dark: true },
+);
+
+const orixSurfaceOverrideLight = EditorView.theme(
+  {
+    '&.cm-editor': {
+      backgroundColor: 'var(--cm-backgroundColor)',
+      color: 'var(--cm-textColor)',
+    },
+    '.cm-gutters': {
+      backgroundColor: 'var(--cm-gutter-backgroundColor)',
+      color: 'var(--cm-gutter-textColor)',
+      borderRight: 'none',
+    },
+    '.cm-activeLine': {
+      backgroundColor: 'var(--cm-activeLineBackgroundColor)',
+    },
+    '.cm-cursor, .cm-dropCursor': {
+      borderLeftColor: 'var(--cm-cursor-backgroundColor)',
+    },
+    '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': {
+      backgroundColor: 'var(--cm-selection-backgroundColorFocused)',
+    },
+  },
+  { dark: false },
+);
+
 function getLightTheme() {
-  return vscodeLight;
+  return [vscodeLight, orixSurfaceOverrideLight];
 }
 
 function getDarkTheme() {
-  return vscodeDark;
+  return [vscodeDark, orixSurfaceOverrideDark];
 }

@@ -387,7 +387,7 @@ export const Menu = () => {
             <div className="flex gap-2">
               <a
                 href="/studio"
-                className="flex-1 flex gap-2 items-center bg-purple-50 dark:bg-purple-500/10 text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-500/20 rounded-lg px-4 py-2 transition-colors"
+                className="flex-1 flex gap-2 items-center bg-[var(--orix-accent)]/10 text-[var(--orix-accent)] hover:bg-[var(--orix-accent)]/20 rounded-lg px-4 py-2 transition-colors"
               >
                 <span className="inline-block i-ph:plus-circle h-4 w-4" />
                 <span className="text-sm font-medium">Start new chat</span>
@@ -397,8 +397,8 @@ export const Menu = () => {
                 className={classNames(
                   'flex gap-1 items-center rounded-lg px-3 py-2 transition-colors',
                   selectionMode
-                    ? 'bg-purple-600 dark:bg-purple-500 text-white border border-purple-700 dark:border-purple-600'
-                    : 'bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 border border-gray-200 dark:border-gray-700',
+                    ? 'bg-[var(--orix-accent)] text-[var(--orix-on-accent)] border border-[var(--orix-accent)]'
+                    : 'bg-[var(--orix-raised)] text-[var(--orix-text)] hover:bg-[var(--orix-panel)] border border-[var(--orix-border)]',
                 )}
                 aria-label={selectionMode ? 'Exit selection mode' : 'Enter selection mode'}
               >

@@ -79,6 +79,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
   const country = String(formData.get('country') ?? '').trim();
 
   const parsed = updateProfileSchema.safeParse({ fullName, country });
+
   if (!parsed.success) {
     return Response.json(
       { profileError: parsed.error.issues[0]?.message || 'Invalid profile input.' } satisfies AccountActionData,
@@ -88,10 +89,10 @@ export async function action({ request, context }: ActionFunctionArgs) {
 
   try {
     const updated = await updateUserProfile(publicUser.id, parsed.data, context);
-    return Response.json(
-      { profileSaved: true, updatedProfile: updated.profile } satisfies AccountActionData,
-      { status: 200, headers },
-    );
+    return Response.json({ profileSaved: true, updatedProfile: updated.profile } satisfies AccountActionData, {
+      status: 200,
+      headers,
+    });
   } catch (error) {
     return Response.json(
       {
@@ -124,32 +125,35 @@ export default function AccountPage() {
       error={actionData?.profileError}
       statusMessage={actionData?.profileSaved ? 'Profile updated and saved to your account.' : undefined}
     >
-      <dl className="space-y-3 rounded-lg border border-[#2B414B] bg-[#0B1420] p-4 text-sm">
+      <dl className="space-y-3 rounded-[var(--orix-radius-panel)] border border-[var(--orix-border)] bg-[var(--orix-bg)] p-4 text-sm">
         <div className="flex items-center justify-between gap-4">
-          <dt className="text-[#A9BBC2]">Email</dt>
-          <dd className="truncate font-medium text-[#F8FFFE]">{user.email ?? '—'}</dd>
+          <dt className="text-[var(--orix-text-muted)]">Email</dt>
+          <dd className="truncate font-medium text-[var(--orix-text)]">{user.email ?? '—'}</dd>
         </div>
         <div className="flex items-center justify-between gap-4">
-          <dt className="text-[#A9BBC2]">Plan Tier</dt>
-          <dd className="font-medium capitalize text-[#D4ECDD]">{activeProfile?.planTier ?? 'free'}</dd>
+          <dt className="text-[var(--orix-text-muted)]">Plan tier</dt>
+          <dd className="font-medium capitalize text-[var(--orix-accent)]">{activeProfile?.planTier ?? 'free'}</dd>
         </div>
         <div className="flex items-center justify-between gap-4">
-          <dt className="text-[#A9BBC2]">Verification</dt>
-          <dd className="font-medium text-[#F8FFFE]">
+          <dt className="text-[var(--orix-text-muted)]">Verification</dt>
+          <dd className="font-medium text-[var(--orix-text)]">
             {user.emailConfirmedAt ? 'Verified' : 'Pending verification'}
           </dd>
         </div>
         <div className="flex items-center justify-between gap-4">
-          <dt className="text-[#A9BBC2]">User ID</dt>
-          <dd className="truncate font-mono text-xs text-[#D4ECDD]">{user.id}</dd>
+          <dt className="text-[var(--orix-text-muted)]">User ID</dt>
+          <dd className="truncate font-mono text-xs text-[var(--orix-text)]">{user.id}</dd>
         </div>
       </dl>
 
       {profile?.configured && (
-        <Form method="post" className="mt-4 rounded-lg border border-[#2B414B] bg-[#0B1420] p-4 space-y-3 text-sm">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-[#95b8b2]">Profile Details</h2>
+        <Form
+          method="post"
+          className="mt-4 rounded-[var(--orix-radius-panel)] border border-[var(--orix-border)] bg-[var(--orix-bg)] p-4 space-y-3 text-sm"
+        >
+          <h2 className="text-xs font-semibold text-[var(--orix-text-muted)]">Profile details</h2>
           <div>
-            <label htmlFor="account-fullName" className="block text-xs text-[#A9BBC2] mb-1">
+            <label htmlFor="account-fullName" className="block text-xs text-[var(--orix-text-muted)] mb-1">
               Full name
             </label>
             <input
@@ -160,11 +164,11 @@ export default function AccountPage() {
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
               placeholder="Your full name"
-              className="w-full h-10 rounded-lg border border-[#2B414B] bg-[#070e17] px-3 text-sm text-[#F8FFFE] placeholder:text-[#6c8c92] focus:outline-none focus:border-[#7DB7B0]"
+              className="w-full h-10 rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] bg-[var(--orix-panel)] px-3 text-sm text-[var(--orix-text)] placeholder:text-[var(--orix-text-muted)] focus:outline-none focus:border-[var(--orix-accent)]"
             />
           </div>
           <div>
-            <label htmlFor="account-country" className="block text-xs text-[#A9BBC2] mb-1">
+            <label htmlFor="account-country" className="block text-xs text-[var(--orix-text-muted)] mb-1">
               Country (ISO 2-letter code, optional)
             </label>
             <input
@@ -175,24 +179,24 @@ export default function AccountPage() {
               value={country}
               onChange={(e) => setCountry(e.target.value.toUpperCase())}
               placeholder="US"
-              className="w-full h-10 rounded-lg border border-[#2B414B] bg-[#070e17] px-3 text-sm text-[#F8FFFE] placeholder:text-[#6c8c92] focus:outline-none focus:border-[#7DB7B0]"
+              className="w-full h-10 rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] bg-[var(--orix-panel)] px-3 text-sm text-[var(--orix-text)] placeholder:text-[var(--orix-text-muted)] focus:outline-none focus:border-[var(--orix-accent)]"
             />
           </div>
           <Button
             type="submit"
             disabled={isSavingProfile}
-            className="h-9 w-full rounded-lg border border-[#2B414B] !bg-[#152D35] text-xs font-medium !text-[#F8FFFE] hover:!bg-[#1B303B]"
+            className="h-9 w-full rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] !bg-[var(--orix-raised)] text-xs font-medium !text-[var(--orix-text)] hover:!border-[var(--orix-accent)]"
           >
             {isSavingProfile ? 'Saving profile…' : 'Save profile'}
           </Button>
         </Form>
       )}
 
-      <section className="mt-4 rounded-lg border border-[#2B414B] bg-[#0B1420] p-4 text-sm">
+      <section className="mt-4 rounded-[var(--orix-radius-panel)] border border-[var(--orix-border)] bg-[var(--orix-bg)] p-4 text-sm">
         <div className="flex items-center justify-between mb-3">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-[#95b8b2]">Credit Balance</h2>
-          <span className="text-xs text-[#A9BBC2]">
-            {credits?.configured ? 'Live Ledger' : 'Ledger Not Configured'}
+          <h2 className="text-xs font-semibold text-[var(--orix-text-muted)]">Credit balance</h2>
+          <span className="text-xs text-[var(--orix-text-muted)]">
+            {credits?.configured ? 'Live ledger' : 'Ledger not configured'}
           </span>
         </div>
 
@@ -200,27 +204,33 @@ export default function AccountPage() {
           <>
             <dl className="space-y-2">
               <div className="flex items-center justify-between gap-4">
-                <dt className="text-[#A9BBC2]">Available</dt>
-                <dd className="font-mono font-semibold text-[#D4ECDD]">{account.balance.toFixed(4)} credits</dd>
+                <dt className="text-[var(--orix-text-muted)]">Available</dt>
+                <dd className="font-mono font-semibold text-[var(--orix-accent)]">
+                  {account.balance.toFixed(4)} credits
+                </dd>
               </div>
               <div className="flex items-center justify-between gap-4">
-                <dt className="text-[#A9BBC2]">Reserved</dt>
-                <dd className="font-mono text-[#F8FFFE]">{account.reservedBalance.toFixed(4)} credits</dd>
+                <dt className="text-[var(--orix-text-muted)]">Reserved</dt>
+                <dd className="font-mono text-[var(--orix-text)]">{account.reservedBalance.toFixed(4)} credits</dd>
               </div>
               <div className="flex items-center justify-between gap-4">
-                <dt className="text-[#A9BBC2]">Lifetime Spent</dt>
-                <dd className="font-mono text-[#A9BBC2]">{account.lifetimeSpent.toFixed(4)} credits</dd>
+                <dt className="text-[var(--orix-text-muted)]">Lifetime spent</dt>
+                <dd className="font-mono text-[var(--orix-text-muted)]">{account.lifetimeSpent.toFixed(4)} credits</dd>
               </div>
             </dl>
 
             {transactions.length > 0 && (
-              <div className="mt-4 pt-3 border-t border-[#2B414B]">
-                <h3 className="text-xs font-semibold text-[#95b8b2] mb-2">Recent Transactions</h3>
+              <div className="mt-4 pt-3 border-t border-[var(--orix-border)]">
+                <h3 className="text-xs font-semibold text-[var(--orix-text-muted)] mb-2">Recent transactions</h3>
                 <ul className="space-y-1.5 max-h-36 overflow-y-auto text-xs">
                   {transactions.slice(0, 5).map((tx) => (
-                    <li key={tx.id} className="flex items-center justify-between gap-2 text-[#A9BBC2]">
+                    <li key={tx.id} className="flex items-center justify-between gap-2 text-[var(--orix-text-muted)]">
                       <span className="truncate">{tx.description || tx.transactionType}</span>
-                      <span className={tx.amount >= 0 ? 'text-[#D4ECDD] font-mono' : 'text-[#F8FFFE] font-mono'}>
+                      <span
+                        className={
+                          tx.amount >= 0 ? 'text-[var(--orix-success)] font-mono' : 'text-[var(--orix-text)] font-mono'
+                        }
+                      >
                         {tx.amount >= 0 ? `+${tx.amount.toFixed(4)}` : tx.amount.toFixed(4)}
                       </span>
                     </li>
@@ -230,15 +240,18 @@ export default function AccountPage() {
             )}
 
             {usageLogs.length > 0 && (
-              <div className="mt-4 pt-3 border-t border-[#2B414B]">
-                <h3 className="text-xs font-semibold text-[#95b8b2] mb-2">Recent AI Usage</h3>
+              <div className="mt-4 pt-3 border-t border-[var(--orix-border)]">
+                <h3 className="text-xs font-semibold text-[var(--orix-text-muted)] mb-2">Recent AI usage</h3>
                 <ul className="space-y-1.5 max-h-36 overflow-y-auto text-xs">
                   {usageLogs.slice(0, 5).map((entry) => (
-                    <li key={entry.id} className="flex items-center justify-between gap-2 text-[#A9BBC2]">
+                    <li
+                      key={entry.id}
+                      className="flex items-center justify-between gap-2 text-[var(--orix-text-muted)]"
+                    >
                       <span className="truncate">
                         {entry.endpoint} · {entry.totalTokens.toLocaleString()} tok
                       </span>
-                      <span className="font-mono text-[#D4ECDD]">-{entry.creditsCharged.toFixed(4)}</span>
+                      <span className="font-mono text-[var(--orix-text)]">-{entry.creditsCharged.toFixed(4)}</span>
                     </li>
                   ))}
                 </ul>
@@ -246,7 +259,7 @@ export default function AccountPage() {
             )}
           </>
         ) : (
-          <p className="text-xs text-[#95b8b2] leading-relaxed">
+          <p className="text-xs text-[var(--orix-text-muted)] leading-relaxed">
             {credits?.configured
               ? 'No credit account record exists yet for this user.'
               : 'Live credit balances and usage history appear once Supabase service-role credentials are configured.'}
@@ -257,7 +270,7 @@ export default function AccountPage() {
       <div className="mt-6 space-y-3">
         <Link
           to="/studio"
-          className="inline-flex h-11 w-full items-center justify-center rounded-lg bg-gradient-to-r from-[#345B63] to-[#152D35] border border-[#D4ECDD]/40 px-4 text-sm font-medium text-[#F8FFFE] hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7DB7B0]"
+          className="inline-flex h-11 w-full items-center justify-center rounded-[var(--orix-radius-control)] bg-[var(--orix-accent)] px-4 text-sm font-medium text-[var(--orix-on-accent)] hover:bg-[var(--orix-accent-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)]"
         >
           Open Workspace
         </Link>
@@ -267,7 +280,7 @@ export default function AccountPage() {
           <Button
             type="submit"
             disabled={isSigningOut}
-            className="h-11 w-full rounded-lg border border-[#2B414B] !bg-[#152D35] text-sm font-medium !text-[#F8FFFE] hover:!bg-[#1B303B] focus-visible:ring-2 focus-visible:ring-[#7DB7B0] disabled:opacity-60"
+            className="h-11 w-full rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] !bg-[var(--orix-raised)] text-sm font-medium !text-[var(--orix-text)] hover:!border-[var(--orix-accent)] focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)] disabled:opacity-60"
           >
             {isSigningOut ? 'Signing out…' : 'Sign out'}
           </Button>

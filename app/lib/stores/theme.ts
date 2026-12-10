@@ -6,7 +6,7 @@ export type Theme = BaseTheme | 'system';
 
 export const kTheme = 'bolt_theme';
 
-export const DEFAULT_THEME: Theme = 'light';
+export const DEFAULT_THEME: Theme = 'dark';
 
 export const themeStore = atom<Theme>(initStore());
 
@@ -19,8 +19,10 @@ export function getThemeMode(theme: Theme | string): 'light' | 'dark' {
     if (typeof window !== 'undefined' && window.matchMedia) {
       return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
     }
-    return 'light';
+
+    return 'dark';
   }
+
   return getBaseThemeMode(theme);
 }
 
@@ -32,10 +34,13 @@ function initStore(): Theme {
   if (typeof window !== 'undefined') {
     try {
       const storedTheme = localStorage.getItem(kTheme);
+
       if (isTheme(storedTheme)) {
         return storedTheme;
       }
+
       const themeAttribute = document.documentElement?.getAttribute('data-theme');
+
       if (themeAttribute === 'dark' || themeAttribute === 'light') {
         return themeAttribute;
       }
@@ -59,11 +64,13 @@ export function setTheme(newTheme: Theme) {
 
   // Update localStorage
   localStorage.setItem(kTheme, newTheme);
+
   const resolvedMode = getThemeMode(newTheme);
   localStorage.setItem(`bolt_theme_${resolvedMode}`, resolvedMode);
 
   // Update the HTML attributes
   const root = document.querySelector('html');
+
   if (root) {
     root.setAttribute('data-theme', resolvedMode);
     root.setAttribute('data-color-theme', newTheme === 'system' ? resolvedMode : newTheme);
@@ -88,14 +95,17 @@ export function setTheme(newTheme: Theme) {
 // Client-side listener for system preference changes
 if (typeof window !== 'undefined' && window.matchMedia) {
   const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+
   const handleSystemChange = (e: MediaQueryListEvent) => {
     if (themeStore.get() === 'system') {
       const resolvedMode = e.matches ? 'dark' : 'light';
       const root = document.querySelector('html');
+
       if (root) {
         root.setAttribute('data-theme', resolvedMode);
         root.setAttribute('data-color-theme', resolvedMode);
       }
+
       logStore.logSystem(`System color scheme changed to ${resolvedMode}`);
     }
   };

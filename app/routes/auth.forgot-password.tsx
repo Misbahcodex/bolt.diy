@@ -53,17 +53,21 @@ export default function AuthForgotPasswordPage() {
 
   const validateEmailValue = (value: string): string | undefined => {
     const trimmed = value.trim();
+
     if (!trimmed) {
       return 'Email address is required.';
     }
+
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
       return 'Please enter a valid email address.';
     }
+
     return undefined;
   };
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     const nextEmailError = validateEmailValue(email);
+
     if (nextEmailError) {
       event.preventDefault();
       setClientError(nextEmailError);
@@ -83,13 +87,16 @@ export default function AuthForgotPasswordPage() {
             Remember your password?{' '}
             <Link
               to="/auth/login"
-              className="font-medium text-[#D4ECDD] hover:text-[#F8FFFE] underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7DB7B0] rounded"
+              className="font-medium text-[var(--orix-accent)] hover:underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)] rounded"
             >
               Back to Sign in
             </Link>
           </div>
           <div>
-            <Link to="/" className="text-xs text-[#95b8b2] hover:text-[#F8FFFE] transition-colors">
+            <Link
+              to="/"
+              className="text-xs text-[var(--orix-text-muted)] hover:text-[var(--orix-text)] transition-colors"
+            >
               ← Back to ORIX Studio Landing Page
             </Link>
           </div>
@@ -97,14 +104,14 @@ export default function AuthForgotPasswordPage() {
       }
     >
       {actionData?.recoverySent ? (
-        <div className="space-y-4 text-sm text-[#A9BBC2]">
+        <div className="space-y-4 text-sm text-[var(--orix-text-muted)]">
           <p className="leading-relaxed">
             Follow the recovery link in your email to choose a new password for{' '}
-            <span className="font-medium text-[#F8FFFE]">{actionData.recoverySent.email}</span>.
+            <span className="font-medium text-[var(--orix-text)]">{actionData.recoverySent.email}</span>.
           </p>
           <Link
             to="/auth/login"
-            className="inline-flex h-11 w-full items-center justify-center rounded-lg border border-[#2B414B] bg-[#152D35] px-4 text-sm font-medium text-[#F8FFFE] hover:bg-[#1B303B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7DB7B0]"
+            className="inline-flex h-11 w-full items-center justify-center rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] bg-[var(--orix-raised)] px-4 text-sm font-medium text-[var(--orix-text)] hover:bg-[var(--orix-panel)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)]"
           >
             Return to Sign in
           </Link>
@@ -117,6 +124,7 @@ export default function AuthForgotPasswordPage() {
             error={emailError}
             onChange={(val) => {
               setEmail(val);
+
               if (clientError) {
                 setClientError(undefined);
               }
@@ -131,7 +139,7 @@ export default function AuthForgotPasswordPage() {
           <Button
             type="submit"
             disabled={isSubmitting || Boolean(configError)}
-            className="mt-2 h-11 w-full rounded-lg !bg-gradient-to-r !from-[#345B63] !to-[#152D35] border border-[#D4ECDD]/40 text-sm font-medium !text-[#F8FFFE] hover:brightness-110 focus-visible:ring-2 focus-visible:ring-[#7DB7B0] disabled:opacity-60"
+            className="mt-2 h-11 w-full rounded-[var(--orix-radius-control)] !bg-[var(--orix-accent)] border border-[var(--orix-border)] text-sm font-medium !text-[var(--orix-on-accent)] hover:brightness-110 focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)] disabled:opacity-60"
           >
             {isSubmitting ? 'Sending link…' : 'Send recovery link'}
           </Button>

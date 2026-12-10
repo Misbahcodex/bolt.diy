@@ -92,8 +92,8 @@ const NotificationsTab = () => {
     if (type === 'update') {
       return {
         icon: 'i-ph:arrow-circle-up',
-        color: 'text-purple-500 dark:text-purple-400',
-        bg: 'hover:bg-purple-500/10 dark:hover:bg-purple-500/20',
+        color: 'text-[var(--orix-accent)]',
+        bg: 'hover:bg-[var(--orix-accent)]/10 dark:hover:bg-[var(--orix-accent)]/20',
       };
     }
 
@@ -144,7 +144,7 @@ const NotificationsTab = () => {
               'bg-bolt-elements-background-depth-2',
               'border border-bolt-elements-borderColor',
               'text-bolt-elements-textPrimary',
-              'hover:bg-purple-500/10 dark:hover:bg-purple-500/20',
+              'hover:bg-[var(--orix-accent)]/10 dark:hover:bg-[var(--orix-accent)]/20',
               'transition-all duration-200',
             )}
           >
@@ -159,14 +159,14 @@ const NotificationsTab = () => {
   };
 
   const filterOptions: { id: FilterType; label: string; icon: string; color: string }[] = [
-    { id: 'all', label: 'All Notifications', icon: 'i-ph:bell', color: '#9333ea' },
-    { id: 'system', label: 'System', icon: 'i-ph:gear', color: '#6b7280' },
-    { id: 'update', label: 'Updates', icon: 'i-ph:arrow-circle-up', color: '#9333ea' },
-    { id: 'error', label: 'Errors', icon: 'i-ph:warning-circle', color: '#ef4444' },
-    { id: 'warning', label: 'Warnings', icon: 'i-ph:warning', color: '#f59e0b' },
-    { id: 'info', label: 'Information', icon: 'i-ph:info', color: '#3b82f6' },
-    { id: 'provider', label: 'Providers', icon: 'i-ph:robot', color: '#10b981' },
-    { id: 'network', label: 'Network', icon: 'i-ph:wifi-high', color: '#6366f1' },
+    { id: 'all', label: 'All Notifications', icon: 'i-ph:bell', color: 'var(--orix-accent)' },
+    { id: 'system', label: 'System', icon: 'i-ph:gear', color: 'var(--orix-text-muted)' },
+    { id: 'update', label: 'Updates', icon: 'i-ph:arrow-circle-up', color: 'var(--orix-accent)' },
+    { id: 'error', label: 'Errors', icon: 'i-ph:warning-circle', color: 'var(--orix-error)' },
+    { id: 'warning', label: 'Warnings', icon: 'i-ph:warning', color: 'var(--orix-warning)' },
+    { id: 'info', label: 'Information', icon: 'i-ph:info', color: 'var(--orix-info)' },
+    { id: 'provider', label: 'Providers', icon: 'i-ph:robot', color: 'var(--orix-success)' },
+    { id: 'network', label: 'Network', icon: 'i-ph:wifi-high', color: 'var(--orix-info)' },
   ];
 
   return (
@@ -181,7 +181,7 @@ const NotificationsTab = () => {
                 'text-sm text-bolt-elements-textPrimary',
                 'bg-bolt-elements-background-depth-2',
                 'border border-bolt-elements-borderColor',
-                'hover:bg-purple-500/10 dark:hover:bg-purple-500/20',
+                'hover:bg-[var(--orix-accent)]/10 dark:hover:bg-[var(--orix-accent)]/20',
                 'transition-all duration-200',
               )}
             >
@@ -204,16 +204,19 @@ const NotificationsTab = () => {
               {filterOptions.map((option) => (
                 <DropdownMenu.Item
                   key={option.id}
-                  className="group flex items-center px-4 py-2.5 text-sm text-gray-700 dark:text-gray-200 hover:bg-purple-500/10 dark:hover:bg-purple-500/20 cursor-pointer transition-colors"
+                  className="group flex items-center px-4 py-2.5 text-sm text-[var(--orix-text)] hover:bg-[var(--orix-accent)]/10 cursor-pointer transition-colors"
                   onClick={() => handleFilterChange(option.id)}
                 >
                   <div className="mr-3 flex h-5 w-5 items-center justify-center">
                     <div
-                      className={classNames(option.icon, 'text-lg group-hover:text-purple-500 transition-colors')}
+                      className={classNames(
+                        option.icon,
+                        'text-lg group-hover:text-[var(--orix-accent)] transition-colors',
+                      )}
                       style={{ color: option.color }}
                     />
                   </div>
-                  <span className="group-hover:text-purple-500 transition-colors">{option.label}</span>
+                  <span className="group-hover:text-[var(--orix-accent)] transition-colors">{option.label}</span>
                 </DropdownMenu.Item>
               ))}
             </DropdownMenu.Content>
@@ -228,11 +231,11 @@ const NotificationsTab = () => {
             'text-sm text-bolt-elements-textPrimary',
             'bg-bolt-elements-background-depth-2',
             'border border-bolt-elements-borderColor',
-            'hover:bg-purple-500/10 dark:hover:bg-purple-500/20',
+            'hover:bg-[var(--orix-accent)]/10 dark:hover:bg-[var(--orix-accent)]/20',
             'transition-all duration-200',
           )}
         >
-          <span className="i-ph:trash text-lg text-gray-500 dark:text-gray-400 group-hover:text-purple-500 transition-colors" />
+          <span className="i-ph:trash text-lg text-[var(--orix-text-muted)] group-hover:text-[var(--orix-accent)] transition-colors" />
           Clear All
         </button>
       </div>

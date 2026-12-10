@@ -1,10 +1,9 @@
 import { useStore } from '@nanostores/react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ExternalLink, X } from 'lucide-react';
+import { BRANDING } from '~/config/branding';
 import { themeStore } from '~/lib/stores/theme';
 import { getThemeMode } from '~/types/theme';
-
-import { BRANDING } from '~/config/branding';
 
 const credentiallessIframeAttributes = { credentialless: 'true' };
 
@@ -51,7 +50,7 @@ export function DocumentationPanel({ open, onClose }: DocumentationPanelProps) {
                 <button
                   type="button"
                   aria-label="Close documentation"
-                  className="flex h-9 w-9 items-center justify-center rounded-lg text-bolt-elements-textSecondary transition-colors hover:bg-bolt-elements-background-depth-2 hover:text-bolt-elements-textPrimary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg text-bolt-elements-textSecondary transition-colors hover:bg-bolt-elements-background-depth-2 hover:text-bolt-elements-textPrimary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)]"
                 >
                   <X className="h-5 w-5" />
                 </button>

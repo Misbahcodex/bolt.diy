@@ -20,7 +20,7 @@ export const AvatarDropdown = ({ onSelectTab, onOpenDocs }: AvatarDropdownProps)
         <motion.button
           type="button"
           aria-label={`Open profile menu for ${profile?.username || 'Guest User'}`}
-          className="flex h-12 w-full min-w-0 items-center justify-start gap-3 rounded-lg bg-transparent px-2 text-left transition-colors hover:bg-bolt-elements-background-depth-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500"
+          className="flex h-12 w-full min-w-0 items-center justify-start gap-3 rounded-[var(--orix-radius-control)] bg-transparent px-2 text-left transition-colors hover:bg-[var(--orix-raised)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)]"
           whileHover={{ scale: 1.02 }}
           whileTap={{ scale: 0.98 }}
         >
@@ -43,22 +43,17 @@ export const AvatarDropdown = ({ onSelectTab, onOpenDocs }: AvatarDropdownProps)
         <DropdownMenu.Content
           className={classNames(
             'min-w-[240px] z-[250]',
-            'bg-white dark:bg-[#141414]',
-            'rounded-lg shadow-lg',
-            'border border-gray-200/50 dark:border-gray-800/50',
+            'bg-[var(--orix-panel)]',
+            'rounded-[var(--orix-radius-panel)] shadow-[var(--orix-shadow-popover)]',
+            'border border-[var(--orix-border)]',
             'animate-in fade-in-0 zoom-in-95',
             'py-1',
           )}
           sideOffset={5}
           align="end"
         >
-          <div
-            className={classNames(
-              'px-4 py-3 flex items-center gap-3',
-              'border-b border-gray-200/50 dark:border-gray-800/50',
-            )}
-          >
-            <div className="w-10 h-10 rounded-full overflow-hidden flex-shrink-0 bg-white dark:bg-gray-800 shadow-sm">
+          <div className={classNames('px-4 py-3 flex items-center gap-3', 'border-b border-[var(--orix-border)]')}>
+            <div className="w-10 h-10 rounded-full overflow-hidden flex-shrink-0 bg-[var(--orix-raised)] shadow-sm">
               <img
                 src={profile?.avatar || DEFAULT_AVATAR}
                 alt={profile?.username || 'Profile'}
@@ -68,71 +63,69 @@ export const AvatarDropdown = ({ onSelectTab, onOpenDocs }: AvatarDropdownProps)
               />
             </div>
             <div className="flex-1 min-w-0">
-              <div className="font-medium text-sm text-gray-900 dark:text-white truncate">
+              <div className="font-medium text-sm text-[var(--orix-text)] truncate">
                 {profile?.username || 'Guest User'}
               </div>
-              {profile?.bio && <div className="text-xs text-gray-500 dark:text-gray-400 truncate">{profile.bio}</div>}
+              {profile?.bio && <div className="text-xs text-[var(--orix-text-muted)] truncate">{profile.bio}</div>}
             </div>
           </div>
 
           <DropdownMenu.Item
             className={classNames(
               'flex items-center gap-2 px-4 py-2.5',
-              'text-sm text-gray-700 dark:text-gray-200',
-              'hover:bg-purple-50 dark:hover:bg-purple-500/10',
-              'hover:text-purple-500 dark:hover:text-purple-400',
+              'text-sm text-[var(--orix-text)]',
+              'hover:bg-[var(--orix-accent-soft)]',
+              'hover:text-[var(--orix-accent)]',
               'cursor-pointer transition-all duration-200',
               'outline-none',
               'group',
             )}
             onClick={() => onSelectTab('profile')}
           >
-            <div className="i-ph:user-circle w-4 h-4 text-gray-400 group-hover:text-purple-500 dark:group-hover:text-purple-400 transition-colors" />
-            Edit Profile
+            <div className="i-ph:user-circle w-4 h-4 text-[var(--orix-text-muted)] group-hover:text-[var(--orix-accent)] transition-colors" />
+            Edit profile
           </DropdownMenu.Item>
 
           <DropdownMenu.Item
             className={classNames(
               'flex items-center gap-2 px-4 py-2.5',
-              'text-sm text-gray-700 dark:text-gray-200',
-              'hover:bg-purple-50 dark:hover:bg-purple-500/10',
-              'hover:text-purple-500 dark:hover:text-purple-400',
+              'text-sm text-[var(--orix-text)]',
+              'hover:bg-[var(--orix-accent-soft)]',
+              'hover:text-[var(--orix-accent)]',
               'cursor-pointer transition-all duration-200',
               'outline-none',
               'group',
             )}
             onClick={() => onSelectTab('settings')}
           >
-            <div className="i-ph:gear-six w-4 h-4 text-gray-400 group-hover:text-purple-500 dark:group-hover:text-purple-400 transition-colors" />
+            <div className="i-ph:gear-six w-4 h-4 text-[var(--orix-text-muted)] group-hover:text-[var(--orix-accent)] transition-colors" />
             Settings
           </DropdownMenu.Item>
 
-          <div className="my-1 border-t border-gray-200/50 dark:border-gray-800/50" />
+          <div className="my-1 border-t border-[var(--orix-border)]" />
 
           <DropdownMenu.Item
             className={classNames(
               'flex items-center gap-2 px-4 py-2.5',
-              'text-sm text-gray-700 dark:text-gray-200',
-              'hover:bg-purple-50 dark:hover:bg-purple-500/10',
-              'hover:text-purple-500 dark:hover:text-purple-400',
+              'text-sm text-[var(--orix-text)]',
+              'hover:bg-[var(--orix-accent-soft)]',
+              'hover:text-[var(--orix-accent)]',
               'cursor-pointer transition-all duration-200',
               'outline-none',
               'group',
             )}
-            onClick={() =>
-              window.open(BRANDING.links.bugReport, '_blank')
-            }
+            onClick={() => window.open(BRANDING.links.bugReport, '_blank')}
           >
-            <div className="i-ph:bug w-4 h-4 text-gray-400 group-hover:text-purple-500 dark:group-hover:text-purple-400 transition-colors" />
-            Report Bug
+            <div className="i-ph:bug w-4 h-4 text-[var(--orix-text-muted)] group-hover:text-[var(--orix-accent)] transition-colors" />
+            Report bug
           </DropdownMenu.Item>
 
           <DropdownMenu.Item
             className={classNames(
               'flex items-center gap-2 px-4 py-2.5',
-              'text-sm text-gray-700 dark:text-gray-200',
-              'hover:bg-purple-50 dark:hover:bg-purple-500/10',
-              'hover:text-purple-500 dark:hover:text-purple-400',
+              'text-sm text-[var(--orix-text)]',
+              'hover:bg-[var(--orix-accent-soft)]',
+              'hover:text-[var(--orix-accent)]',
               'cursor-pointer transition-all duration-200',
               'outline-none',
               'group',
@@ -146,24 +139,24 @@ export const AvatarDropdown = ({ onSelectTab, onOpenDocs }: AvatarDropdownProps)
               }
             }}
           >
-            <div className="i-ph:download w-4 h-4 text-gray-400 group-hover:text-purple-500 dark:group-hover:text-purple-400 transition-colors" />
-            Download Debug Log
+            <div className="i-ph:download w-4 h-4 text-[var(--orix-text-muted)] group-hover:text-[var(--orix-accent)] transition-colors" />
+            Download debug log
           </DropdownMenu.Item>
 
           <DropdownMenu.Item
             className={classNames(
               'flex items-center gap-2 px-4 py-2.5',
-              'text-sm text-gray-700 dark:text-gray-200',
-              'hover:bg-purple-50 dark:hover:bg-purple-500/10',
-              'hover:text-purple-500 dark:hover:text-purple-400',
+              'text-sm text-[var(--orix-text)]',
+              'hover:bg-[var(--orix-accent-soft)]',
+              'hover:text-[var(--orix-accent)]',
               'cursor-pointer transition-all duration-200',
               'outline-none',
               'group',
             )}
             onClick={onOpenDocs}
           >
-            <div className="i-ph:question w-4 h-4 text-gray-400 group-hover:text-purple-500 dark:group-hover:text-purple-400 transition-colors" />
-            Help & Documentation
+            <div className="i-ph:question w-4 h-4 text-[var(--orix-text-muted)] group-hover:text-[var(--orix-accent)] transition-colors" />
+            Help & documentation
           </DropdownMenu.Item>
         </DropdownMenu.Content>
       </DropdownMenu.Portal>

@@ -1,6 +1,6 @@
-import { globSync } from 'fast-glob';
 import fs from 'node:fs/promises';
 import { basename } from 'node:path';
+import { globSync } from 'fast-glob';
 import { defineConfig, presetIcons, presetUno, transformerDirectives } from 'unocss';
 
 const iconPaths = globSync('./icons/*.svg');
@@ -35,17 +35,17 @@ const BASE_COLORS = {
     950: '#0A0A0A',
   },
   accent: {
-    50: '#F8F5FF',
-    100: '#F0EBFF',
-    200: '#E1D6FF',
-    300: '#CEBEFF',
-    400: '#B69EFF',
-    500: '#9C7DFF',
-    600: '#8A5FFF',
-    700: '#7645E8',
-    800: '#6234BB',
-    900: '#502D93',
-    950: '#2D1959',
+    50: '#ECFDF9',
+    100: '#D1FAF0',
+    200: '#A5F3E2',
+    300: '#6EE7D1',
+    400: '#34D1B6',
+    500: '#34D1B6',
+    600: '#1A7F6E',
+    700: '#156B5D',
+    800: '#135449',
+    900: '#0F443C',
+    950: '#062421',
   },
   green: {
     50: '#F0FDF4',
@@ -113,23 +113,37 @@ export default defineConfig({
     ['b', {}],
   ],
   theme: {
+    fontFamily: {
+      sans: 'var(--orix-font-sans)',
+      mono: 'var(--orix-font-mono)',
+    },
+    borderRadius: {
+      control: 'var(--orix-radius-control)',
+      panel: 'var(--orix-radius-panel)',
+      dialog: 'var(--orix-radius-dialog)',
+    },
     colors: {
       ...COLOR_PRIMITIVES,
       orix: {
-        'deep-azure': '#112031',
-        'deep-azure-2': '#152D35',
-        'rich-teal': '#345B63',
-        'pale-jade': '#D4ECDD',
-        'pale-teal': '#F8FFFE',
-        canvas: 'var(--orix-bg-canvas)',
-        sidebar: 'var(--orix-bg-sidebar)',
-        surface: 'var(--orix-bg-surface)',
+        bg: 'var(--orix-bg)',
+        panel: 'var(--orix-panel)',
+        raised: 'var(--orix-raised)',
         border: 'var(--orix-border)',
         'border-subtle': 'var(--orix-border-subtle)',
-        'border-focus': 'var(--orix-border-focus)',
-        'text-primary': 'var(--orix-text-primary)',
-        'text-secondary': 'var(--orix-text-secondary)',
-        'text-muted': 'var(--orix-text-tertiary)',
+        'border-focus': 'var(--orix-accent)',
+        text: 'var(--orix-text)',
+        'text-primary': 'var(--orix-text)',
+        'text-secondary': 'var(--orix-text-muted)',
+        'text-muted': 'var(--orix-text-muted)',
+        accent: 'var(--orix-accent)',
+        'on-accent': 'var(--orix-on-accent)',
+        success: 'var(--orix-success)',
+        warning: 'var(--orix-warning)',
+        error: 'var(--orix-error)',
+        info: 'var(--orix-info)',
+        canvas: 'var(--orix-bg)',
+        sidebar: 'var(--orix-bg-sidebar)',
+        surface: 'var(--orix-panel)',
       },
       bolt: {
         elements: {

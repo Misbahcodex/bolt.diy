@@ -939,10 +939,10 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
             {isWindowSizeDropdownOpen && (
               <>
                 <div className="fixed inset-0 z-50" onClick={() => setIsWindowSizeDropdownOpen(false)} />
-                <div className="absolute right-0 top-full mt-2 z-50 min-w-[240px] max-h-[400px] overflow-y-auto bg-white dark:bg-black rounded-xl shadow-2xl border border-[#E5E7EB] dark:border-[rgba(255,255,255,0.1)] overflow-hidden">
-                  <div className="p-3 border-b border-[#E5E7EB] dark:border-[rgba(255,255,255,0.1)]">
+                <div className="absolute right-0 top-full mt-2 z-50 min-w-[240px] max-h-[400px] overflow-y-auto bg-[var(--orix-panel)] rounded-[var(--orix-radius-panel)] shadow-[var(--orix-shadow-lg)] border border-[var(--orix-border)] overflow-hidden">
+                  <div className="p-3 border-b border-[var(--orix-border)]">
                     <div className="flex items-center justify-between mb-2">
-                      <span className="text-sm font-medium text-[#111827] dark:text-gray-300">Window Options</span>
+                      <span className="text-sm font-medium text-[var(--orix-text)]">Window Options</span>
                     </div>
                     <div className="flex flex-col gap-2">
                       <button
@@ -989,7 +989,9 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
                         <span className="text-xs text-bolt-elements-textTertiary">Show Device Frame</span>
                         <button
                           className={`w-10 h-5 rounded-full transition-colors duration-200 ${
-                            showDeviceFrame ? 'bg-[#6D28D9]' : 'bg-gray-300 dark:bg-gray-700'
+                            showDeviceFrame
+                              ? 'bg-[var(--orix-accent)]'
+                              : 'bg-[var(--orix-raised)] border border-[var(--orix-border)]'
                           } relative`}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -1007,7 +1009,9 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
                         <span className="text-xs text-bolt-elements-textTertiary">Landscape Mode</span>
                         <button
                           className={`w-10 h-5 rounded-full transition-colors duration-200 ${
-                            isLandscape ? 'bg-[#6D28D9]' : 'bg-gray-300 dark:bg-gray-700'
+                            isLandscape
+                              ? 'bg-[var(--orix-accent)]'
+                              : 'bg-[var(--orix-raised)] border border-[var(--orix-border)]'
                           } relative`}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -1026,7 +1030,7 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
                   {WINDOW_SIZES.map((size) => (
                     <button
                       key={size.name}
-                      className="w-full px-4 py-3.5 text-left text-[#111827] dark:text-gray-300 text-sm whitespace-nowrap flex items-center gap-3 group hover:bg-[#F5EEFF] dark:hover:bg-gray-900 bg-white dark:bg-black"
+                      className="w-full px-4 py-3.5 text-left text-[var(--orix-text)] text-sm whitespace-nowrap flex items-center gap-3 group hover:bg-[var(--orix-raised)] bg-[var(--orix-panel)]"
                       onClick={() => {
                         setSelectedWindowSize(size);
                         setIsWindowSizeDropdownOpen(false);
@@ -1034,13 +1038,13 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
                       }}
                     >
                       <div
-                        className={`${size.icon} w-5 h-5 text-[#6B7280] dark:text-gray-400 group-hover:text-[#6D28D9] dark:group-hover:text-[#6D28D9] transition-colors duration-200`}
+                        className={`${size.icon} w-5 h-5 text-[var(--orix-text-muted)] group-hover:text-[var(--orix-accent)] transition-colors duration-200`}
                       />
                       <div className="flex-grow flex flex-col">
-                        <span className="font-medium group-hover:text-[#6D28D9] dark:group-hover:text-[#6D28D9] transition-colors duration-200">
+                        <span className="font-medium group-hover:text-[var(--orix-accent)] transition-colors duration-200">
                           {size.name}
                         </span>
-                        <span className="text-xs text-[#6B7280] dark:text-gray-400 group-hover:text-[#6D28D9] dark:group-hover:text-[#6D28D9] transition-colors duration-200">
+                        <span className="text-xs text-[var(--orix-text-muted)] group-hover:text-[var(--orix-accent)] transition-colors duration-200">
                           {isLandscape && (size.frameType === 'mobile' || size.frameType === 'tablet')
                             ? `${size.height} × ${size.width}`
                             : `${size.width} × ${size.height}`}
@@ -1048,7 +1052,7 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
                         </span>
                       </div>
                       {selectedWindowSize.name === size.name && (
-                        <div className="text-[#6D28D9] dark:text-[#6D28D9]">
+                        <div className="text-[var(--orix-accent)]">
                           <svg
                             xmlns="http://www.w3.org/2000/svg"
                             width="16"

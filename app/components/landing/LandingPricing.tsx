@@ -42,7 +42,9 @@ export function LandingPricing() {
           >
             <div
               className={`w-5 h-5 rounded-full shadow-sm transform transition-transform duration-200 ${
-                isYearly ? 'translate-x-7 bg-[var(--orix-rich-teal)]' : 'translate-x-0 bg-[var(--orix-landing-text-muted)]'
+                isYearly
+                  ? 'translate-x-7 bg-[var(--orix-rich-teal)]'
+                  : 'translate-x-0 bg-[var(--orix-landing-text-muted)]'
               }`}
             />
           </button>
@@ -90,7 +92,7 @@ export function LandingPricing() {
 
               {/* Feature List */}
               <div className="mt-8 pt-6 border-t border-[var(--orix-landing-card-border)] space-y-3">
-                <div className="text-xs uppercase font-semibold text-[var(--orix-rich-teal)] tracking-wider mb-3">
+                <div className="text-xs font-semibold text-[var(--orix-rich-teal)] tracking-wider mb-3">
                   What&apos;s included:
                 </div>
                 {[
@@ -100,7 +102,10 @@ export function LandingPricing() {
                   'Cloud project sync & ZIP export',
                   'GitHub, Vercel & Netlify deployment tools',
                 ].map((feat) => (
-                  <div key={feat} className="flex items-center gap-2.5 text-sm text-[var(--orix-landing-text-secondary)]">
+                  <div
+                    key={feat}
+                    className="flex items-center gap-2.5 text-sm text-[var(--orix-landing-text-secondary)]"
+                  >
                     <svg
                       className="w-4 h-4 text-[var(--orix-rich-teal)] flex-shrink-0"
                       fill="none"
@@ -160,7 +165,7 @@ export function LandingPricing() {
 
               {/* Feature List */}
               <div className="mt-6 pt-6 border-t border-[var(--orix-landing-card-border)] space-y-3">
-                <div className="text-xs uppercase font-semibold text-[var(--orix-rich-teal)] tracking-wider mb-3">
+                <div className="text-xs font-semibold text-[var(--orix-rich-teal)] tracking-wider mb-3">
                   Planned Pro benefits:
                 </div>
                 {[
@@ -170,7 +175,10 @@ export function LandingPricing() {
                   'Cross-device cloud snapshot history',
                   'Priority bug & support handling',
                 ].map((feat) => (
-                  <div key={feat} className="flex items-center gap-2.5 text-sm text-[var(--orix-landing-text-secondary)]">
+                  <div
+                    key={feat}
+                    className="flex items-center gap-2.5 text-sm text-[var(--orix-landing-text-secondary)]"
+                  >
                     <svg
                       className="w-4 h-4 text-[var(--orix-rich-teal)] flex-shrink-0"
                       fill="none"

@@ -138,11 +138,11 @@ export function SupabaseConnection() {
                     disabled={connecting}
                     placeholder="Enter your Supabase access token"
                     className={classNames(
-                      'w-full px-3 py-2 rounded-lg text-sm',
-                      'bg-[#F8F8F8] dark:bg-[#1A1A1A]',
-                      'border border-[#E5E5E5] dark:border-[#333333]',
+                      'w-full px-3 py-2 rounded-[var(--orix-radius-control)] text-sm',
+                      'bg-[var(--orix-bg)]',
+                      'border border-[var(--orix-border)]',
                       'text-bolt-elements-textPrimary placeholder-bolt-elements-textTertiary',
-                      'focus:outline-none focus:ring-1 focus:ring-[#3ECF8E]',
+                      'focus:outline-none focus:ring-1 focus:ring-[var(--orix-success)]',
                       'disabled:opacity-50',
                     )}
                   />
@@ -151,7 +151,7 @@ export function SupabaseConnection() {
                       href="https://app.supabase.com/account/tokens"
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="text-[#3ECF8E] hover:underline inline-flex items-center gap-1"
+                      className="text-[var(--orix-success)] hover:underline inline-flex items-center gap-1"
                     >
                       Get your token
                       <div className="i-ph:arrow-square-out w-4 h-4" />
@@ -167,9 +167,9 @@ export function SupabaseConnection() {
                     onClick={handleConnect}
                     disabled={connecting || !supabaseConn.token}
                     className={classNames(
-                      'px-4 py-2 rounded-lg text-sm flex items-center gap-2',
-                      'bg-[#3ECF8E] text-white',
-                      'hover:bg-[#3BBF84]',
+                      'px-4 py-2 rounded-[var(--orix-radius-control)] text-sm flex items-center gap-2',
+                      'bg-[var(--orix-accent)] text-[var(--orix-on-accent)]',
+                      'hover:opacity-90',
                       'disabled:opacity-50 disabled:cursor-not-allowed',
                     )}
                   >
@@ -202,7 +202,7 @@ export function SupabaseConnection() {
                   </DialogTitle>
                 </div>
 
-                <div className="flex items-center gap-4 p-3 bg-[#F8F8F8] dark:bg-[#1A1A1A] rounded-lg">
+                <div className="flex items-center gap-4 p-3 bg-[var(--orix-raised)] rounded-[var(--orix-radius-control)]">
                   <div>
                     <h4 className="text-sm font-medium text-bolt-elements-textPrimary">{supabaseConn.user?.email}</h4>
                     <p className="text-xs text-bolt-elements-textSecondary">Role: {supabaseConn.user?.role}</p>
@@ -233,7 +233,7 @@ export function SupabaseConnection() {
                       <div className="flex items-center gap-2">
                         <button
                           onClick={() => fetchSupabaseStats(supabaseConn.token)}
-                          className="px-2 py-1 rounded-md text-xs bg-[#F0F0F0] dark:bg-[#252525] text-bolt-elements-textSecondary hover:bg-[#E5E5E5] dark:hover:bg-[#333333] flex items-center gap-1"
+                          className="px-2 py-1 rounded-[var(--orix-radius-control)] text-xs bg-[var(--orix-raised)] text-bolt-elements-textSecondary hover:bg-[var(--orix-panel)] flex items-center gap-1"
                           title="Refresh projects list"
                         >
                           <div className="i-ph:arrows-clockwise w-3 h-3" />
@@ -241,7 +241,7 @@ export function SupabaseConnection() {
                         </button>
                         <button
                           onClick={() => handleCreateProject()}
-                          className="px-2 py-1 rounded-md text-xs bg-[#3ECF8E] text-white hover:bg-[#3BBF84] flex items-center gap-1"
+                          className="px-2 py-1 rounded-[var(--orix-radius-control)] text-xs bg-[var(--orix-accent)] text-[var(--orix-on-accent)] hover:opacity-90 flex items-center gap-1"
                         >
                           <div className="i-ph:plus w-3 h-3" />
                           New Project
@@ -252,7 +252,7 @@ export function SupabaseConnection() {
                     {isProjectsExpanded && (
                       <>
                         {!supabaseConn.selectedProjectId && (
-                          <div className="mb-2 p-3 bg-[#F8F8F8] dark:bg-[#1A1A1A] rounded-lg text-sm text-bolt-elements-textSecondary">
+                          <div className="mb-2 p-3 bg-[var(--orix-raised)] rounded-[var(--orix-radius-control)] text-sm text-bolt-elements-textSecondary">
                             Select a project or create a new one for this chat
                           </div>
                         )}
@@ -262,12 +262,12 @@ export function SupabaseConnection() {
                             {supabaseConn.stats.projects.map((project) => (
                               <div
                                 key={project.id}
-                                className="block p-3 rounded-lg border border-[#E5E5E5] dark:border-[#1A1A1A] hover:border-[#3ECF8E] dark:hover:border-[#3ECF8E] transition-colors"
+                                className="block p-3 rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] hover:border-[var(--orix-accent)] transition-colors"
                               >
                                 <div className="flex items-center justify-between">
                                   <div>
                                     <h5 className="text-sm font-medium text-bolt-elements-textPrimary flex items-center gap-1">
-                                      <div className="i-ph:database w-3 h-3 text-[#3ECF8E]" />
+                                      <div className="i-ph:database w-3 h-3 text-[var(--orix-success)]" />
                                       {project.name}
                                     </h5>
                                     <div className="text-xs text-bolt-elements-textSecondary mt-1">
@@ -277,10 +277,10 @@ export function SupabaseConnection() {
                                   <button
                                     onClick={() => selectProject(project.id)}
                                     className={classNames(
-                                      'px-3 py-1 rounded-md text-xs',
+                                      'px-3 py-1 rounded-[var(--orix-radius-control)] text-xs',
                                       supabaseConn.selectedProjectId === project.id
-                                        ? 'bg-[#3ECF8E] text-white'
-                                        : 'bg-[#F0F0F0] dark:bg-[#252525] text-bolt-elements-textSecondary hover:bg-[#3ECF8E] hover:text-white',
+                                        ? 'bg-[var(--orix-accent)] text-[var(--orix-on-accent)]'
+                                        : 'bg-[var(--orix-raised)] text-bolt-elements-textSecondary hover:bg-[var(--orix-accent)] hover:text-[var(--orix-on-accent)]',
                                     )}
                                   >
                                     {supabaseConn.selectedProjectId === project.id ? (

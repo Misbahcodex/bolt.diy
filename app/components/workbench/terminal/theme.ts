@@ -1,17 +1,17 @@
 import type { ITheme } from '@xterm/xterm';
 
-const style = getComputedStyle(document.documentElement);
-const cssVar = (token: string) => style.getPropertyValue(token) || undefined;
-
 export function getTerminalTheme(overrides?: ITheme): ITheme {
+  const style = typeof document !== 'undefined' ? getComputedStyle(document.documentElement) : undefined;
+  const cssVar = (token: string, fallback?: string) => style?.getPropertyValue(token).trim() || fallback;
+
   return {
-    cursor: cssVar('--bolt-elements-terminal-cursorColor'),
-    cursorAccent: cssVar('--bolt-elements-terminal-cursorColorAccent'),
-    foreground: cssVar('--bolt-elements-terminal-textColor'),
-    background: cssVar('--bolt-elements-terminal-backgroundColor'),
-    selectionBackground: cssVar('--bolt-elements-terminal-selection-backgroundColor'),
-    selectionForeground: cssVar('--bolt-elements-terminal-selection-textColor'),
-    selectionInactiveBackground: cssVar('--bolt-elements-terminal-selection-backgroundColorInactive'),
+    cursor: cssVar('--bolt-elements-terminal-cursorColor', '#34D1B6'),
+    cursorAccent: cssVar('--bolt-elements-terminal-cursorColorAccent', '#062421'),
+    foreground: cssVar('--bolt-elements-terminal-textColor', '#E6F1EF'),
+    background: cssVar('--bolt-elements-terminal-backgroundColor', '#0E1A1F'),
+    selectionBackground: cssVar('--bolt-elements-terminal-selection-backgroundColor', 'rgba(52, 209, 182, 0.22)'),
+    selectionForeground: cssVar('--bolt-elements-terminal-selection-textColor', '#E6F1EF'),
+    selectionInactiveBackground: cssVar('--bolt-elements-terminal-selection-backgroundColorInactive', '#1A2E36'),
     scrollbarSliderBackground: cssVar('--modern-scrollbar-thumb-background'),
     scrollbarSliderHoverBackground: cssVar('--modern-scrollbar-thumb-backgroundHover'),
     scrollbarSliderActiveBackground: cssVar('--modern-scrollbar-thumb-backgroundHover'),

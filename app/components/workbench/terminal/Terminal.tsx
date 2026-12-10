@@ -43,7 +43,8 @@ export const Terminal = memo(
           disableStdin: readonly,
           theme: getTerminalTheme(readonly ? { cursor: '#00000000' } : {}),
           fontSize: 12,
-          fontFamily: 'Menlo, courier-new, courier, monospace',
+          fontFamily:
+            "'Geist Mono Variable', 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
           allowProposedApi: true,
           scrollback: 1000,
 

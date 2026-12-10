@@ -24,9 +24,11 @@ export default function ProfileTab() {
   const debouncedUpdate = useCallback(
     debounce((field: 'username' | 'bio', value: string) => {
       updateProfile({ [field]: value });
+
       if (field === 'username') {
         void saveProfileToServer({ fullName: value });
       }
+
       toast.success(`${field.charAt(0).toUpperCase() + field.slice(1)} updated`);
     }, 1000),
     [],
@@ -182,7 +184,7 @@ export default function ProfileTab() {
             <label className="block text-sm font-medium text-gray-900 dark:text-gray-100 mb-2">Username</label>
             <div className="relative group">
               <div className="absolute left-3.5 top-1/2 -translate-y-1/2">
-                <div className="i-ph:user-circle-fill w-5 h-5 text-gray-400 dark:text-gray-500 transition-colors group-focus-within:text-purple-500" />
+                <div className="i-ph:user-circle-fill w-5 h-5 text-bolt-elements-textTertiary transition-colors group-focus-within:text-[var(--orix-accent)]" />
               </div>
               <input
                 type="text"
@@ -190,11 +192,11 @@ export default function ProfileTab() {
                 onChange={(e) => handleProfileUpdate('username', e.target.value)}
                 className={classNames(
                   'w-full pl-11 pr-4 py-2.5 rounded-xl',
-                  'bg-white dark:bg-gray-800/50',
-                  'border border-gray-200 dark:border-gray-700/50',
-                  'text-gray-900 dark:text-white',
-                  'placeholder-gray-400 dark:placeholder-gray-500',
-                  'focus:outline-none focus:ring-2 focus:ring-purple-500/50 focus:border-purple-500/50',
+                  'bg-[var(--orix-bg)]',
+                  'border border-[var(--orix-border)]',
+                  'text-[var(--orix-text)]',
+                  'placeholder-[var(--orix-text-muted)]',
+                  'focus:outline-none focus:ring-2 focus:ring-[var(--orix-accent)]/50 focus:border-[var(--orix-accent)]/50',
                   'transition-all duration-300 ease-out',
                 )}
                 placeholder="Enter your username"
@@ -204,21 +206,21 @@ export default function ProfileTab() {
 
           {/* Bio Input */}
           <div className="mb-8">
-            <label className="block text-sm font-medium text-gray-900 dark:text-gray-100 mb-2">Bio</label>
+            <label className="block text-sm font-medium text-[var(--orix-text)] mb-2">Bio</label>
             <div className="relative group">
               <div className="absolute left-3.5 top-3">
-                <div className="i-ph:text-aa w-5 h-5 text-gray-400 dark:text-gray-500 transition-colors group-focus-within:text-purple-500" />
+                <div className="i-ph:text-aa w-5 h-5 text-bolt-elements-textTertiary transition-colors group-focus-within:text-[var(--orix-accent)]" />
               </div>
               <textarea
                 value={profile.bio}
                 onChange={(e) => handleProfileUpdate('bio', e.target.value)}
                 className={classNames(
                   'w-full pl-11 pr-4 py-2.5 rounded-xl',
-                  'bg-white dark:bg-gray-800/50',
-                  'border border-gray-200 dark:border-gray-700/50',
-                  'text-gray-900 dark:text-white',
-                  'placeholder-gray-400 dark:placeholder-gray-500',
-                  'focus:outline-none focus:ring-2 focus:ring-purple-500/50 focus:border-purple-500/50',
+                  'bg-[var(--orix-bg)]',
+                  'border border-[var(--orix-border)]',
+                  'text-[var(--orix-text)]',
+                  'placeholder-[var(--orix-text-muted)]',
+                  'focus:outline-none focus:ring-2 focus:ring-[var(--orix-accent)]/50 focus:border-[var(--orix-accent)]/50',
                   'transition-all duration-300 ease-out',
                   'resize-none',
                   'h-32',

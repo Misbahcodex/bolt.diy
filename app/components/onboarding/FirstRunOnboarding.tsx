@@ -1,6 +1,7 @@
 import Cookies from 'js-cookie';
 import { useEffect, useMemo, useState } from 'react';
 import { Dialog, DialogDescription, DialogRoot, DialogTitle } from '~/components/ui/Dialog';
+import { BRANDING } from '~/config/branding';
 import { isManagedAiUiEnabled } from '~/lib/ai/managed-mode';
 import { API_KEYS_UPDATED_EVENT, type ApiKeysUpdatedDetail } from '~/lib/api/apiKeys';
 import { setSecureCookie } from '~/lib/api/secure-cookies';
@@ -12,8 +13,6 @@ import { providersStore, updateProviderSettings } from '~/lib/stores/settings';
 import { setTheme, themeStore } from '~/lib/stores/theme';
 import { THEMES, type Theme } from '~/types/theme';
 import { PROVIDER_LIST } from '~/utils/constants';
-
-import { BRANDING } from '~/config/branding';
 
 const COMPLETED_KEY = 'bolt_onboarding_completed';
 const EMPTY_MCP_CONFIG = { mcpServers: {} };
@@ -49,6 +48,7 @@ export function FirstRunOnboarding() {
   const initializeMcp = useMCPStore((store) => store.initialize);
   const updateMcpSettings = useMCPStore((store) => store.updateSettings);
   const mcpInitialized = useMCPStore((store) => store.isInitialized);
+
   const stepTitles = useMemo(
     () =>
       managedAiUi
@@ -59,6 +59,7 @@ export function FirstRunOnboarding() {
   const currentStepKey = managedAiUi
     ? (['profile', 'mcp', 'appearance'][step] ?? 'profile')
     : (['profile', 'provider', 'mcp', 'appearance'][step] ?? 'profile');
+
   const lastStepIndex = stepTitles.length - 1;
 
   useEffect(() => {
@@ -233,24 +234,24 @@ export function FirstRunOnboarding() {
       }}
     >
       <Dialog
-        backdropClassName="!bg-[#09080f]/80 !backdrop-blur-md bg-[radial-gradient(ellipse_at_top,_rgba(91,33,182,0.18),_transparent_55%)]"
-        className="w-[min(560px,calc(100vw-2rem))] max-h-[90vh] overflow-y-auto !rounded-xl !border-[#302e39] !bg-[#1b1a22] p-6 !text-[#f4f1fa]"
+        backdropClassName="!bg-black/60 !backdrop-blur-md"
+        className="w-[min(560px,calc(100vw-2rem))] max-h-[90vh] overflow-y-auto !rounded-[var(--orix-radius-dialog)] !border-[var(--orix-border)] !bg-[var(--orix-panel)] p-6 !text-[var(--orix-text)]"
         showCloseButton={false}
       >
         <div className="mb-5">
-          <div className="mb-2 text-xs font-medium text-[#a09baa]">
+          <div className="mb-2 text-xs font-medium text-[var(--orix-text-muted)]">
             Step {step + 1} of {stepTitles.length}
           </div>
           <div className="mb-3 flex gap-1" aria-hidden="true">
             {stepTitles.map((title, index) => (
               <span
                 key={title}
-                className={`h-1 flex-1 rounded-full ${index <= step ? 'bg-[#8b5cf6]' : 'bg-[#393641]'}`}
+                className={`h-1 flex-1 rounded-full ${index <= step ? 'bg-[var(--orix-accent)]' : 'bg-[var(--orix-border)]'}`}
               />
             ))}
           </div>
           <DialogTitle className="text-xl font-semibold">Welcome to {BRANDING.name}</DialogTitle>
-          <DialogDescription className="mt-1 text-sm !text-[#a09baa]">
+          <DialogDescription className="mt-1 text-sm !text-[var(--orix-text-muted)]">
             Let’s get your workspace ready. Optional details can be left blank and changed later in Settings.
           </DialogDescription>
         </div>
@@ -266,7 +267,7 @@ export function FirstRunOnboarding() {
               value={name}
               onChange={(event) => setName(event.target.value)}
               placeholder="Your name"
-              className="w-full rounded-md border border-[#302e39] bg-[#121116] px-3 py-2 text-sm text-[#f4f1fa] outline-none focus:border-[#8b5cf6]"
+              className="w-full rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] bg-[var(--orix-bg)] px-3 py-2 text-sm text-[var(--orix-text)] outline-none focus:border-[var(--orix-accent)]"
             />
             <div>
               <span className="mb-2 block text-sm font-medium">Choose an avatar</span>
@@ -278,12 +279,12 @@ export function FirstRunOnboarding() {
                     aria-label={`Use ${preset.name} avatar`}
                     aria-pressed={avatar === preset.src}
                     onClick={() => setAvatar(preset.src)}
-                    className={`h-14 w-14 overflow-hidden rounded-full border-2 ${avatar === preset.src ? 'border-[#8b5cf6] ring-2 ring-[#8b5cf6]/40' : 'border-[#393641]'}`}
+                    className={`h-14 w-14 overflow-hidden rounded-full border-2 ${avatar === preset.src ? 'border-[var(--orix-accent)] ring-2 ring-[var(--orix-accent)]/40' : 'border-[var(--orix-border)]'}`}
                   >
                     <img src={preset.src} alt="" className="h-full w-full object-cover" />
                   </button>
                 ))}
-                <label className="flex h-14 cursor-pointer items-center rounded-md border border-dashed border-[#393641] px-3 text-xs text-[#a09baa] hover:bg-[#25232d]">
+                <label className="flex h-14 cursor-pointer items-center rounded-[var(--orix-radius-control)] border border-dashed border-[var(--orix-border)] px-3 text-xs text-[var(--orix-text-muted)] hover:bg-[var(--orix-raised)]">
                   <input
                     type="file"
                     accept="image/*"
@@ -326,12 +327,12 @@ export function FirstRunOnboarding() {
                   <img
                     src={avatar}
                     alt="Uploaded avatar preview"
-                    className="h-14 w-14 rounded-full border border-[#393641] object-cover"
+                    className="h-14 w-14 rounded-full border border-[var(--orix-border)] object-cover"
                   />
                 )}
               </div>
               {error && (
-                <p role="alert" className="mt-2 text-xs text-red-500">
+                <p role="alert" className="mt-2 text-xs text-[var(--orix-error)]">
                   {error}
                 </p>
               )}
@@ -341,7 +342,7 @@ export function FirstRunOnboarding() {
 
         {currentStepKey === 'provider' && (
           <div className="space-y-3">
-            <p className="text-sm text-[#a09baa]">
+            <p className="text-sm text-[var(--orix-text-muted)]">
               Choose a provider and add its API key to start building. You can skip this and enable providers later in
               Settings, then add their keys from the prompt box.
             </p>
@@ -352,7 +353,7 @@ export function FirstRunOnboarding() {
               id="onboarding-provider"
               value={providerName}
               onChange={(event) => setProviderName(event.target.value)}
-              className="w-full rounded-md border border-[#302e39] bg-[#121116] px-3 py-2 text-sm text-[#f4f1fa]"
+              className="w-full rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] bg-[var(--orix-bg)] px-3 py-2 text-sm text-[var(--orix-text)]"
             >
               <option value="">None for now</option>
               {PROVIDER_LIST.map((provider) => (
@@ -371,14 +372,14 @@ export function FirstRunOnboarding() {
               value={apiKey}
               onChange={(event) => setApiKey(event.target.value)}
               placeholder="Paste your API key"
-              className="w-full rounded-md border border-[#302e39] bg-[#121116] px-3 py-2 text-sm text-[#f4f1fa] outline-none focus:border-[#8b5cf6]"
+              className="w-full rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] bg-[var(--orix-bg)] px-3 py-2 text-sm text-[var(--orix-text)] outline-none focus:border-[var(--orix-accent)]"
             />
           </div>
         )}
 
         {currentStepKey === 'mcp' && (
           <div className="space-y-3">
-            <p className="text-sm text-[#a09baa]">
+            <p className="text-sm text-[var(--orix-text-muted)]">
               Add MCP server configuration as JSON. You can leave this empty and set it up later in Settings.
             </p>
             <label className="block text-sm font-medium" htmlFor="onboarding-mcp">
@@ -390,10 +391,10 @@ export function FirstRunOnboarding() {
               value={mcpText}
               onChange={(event) => setMcpText(event.target.value)}
               rows={9}
-              className="w-full resize-y rounded-md border border-[#302e39] bg-[#121116] px-3 py-2 font-mono text-xs text-[#f4f1fa] outline-none focus:border-[#8b5cf6]"
+              className="w-full resize-y rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] bg-[var(--orix-bg)] px-3 py-2 font-mono text-xs text-[var(--orix-text)] outline-none focus:border-[var(--orix-accent)]"
             />
             {error && (
-              <p role="alert" className="text-sm text-red-500">
+              <p role="alert" className="text-sm text-[var(--orix-error)]">
                 {error}
               </p>
             )}
@@ -410,7 +411,7 @@ export function FirstRunOnboarding() {
                 id="onboarding-theme"
                 value={selectedTheme}
                 onChange={(event) => setSelectedTheme(event.target.value as Theme)}
-                className="w-full rounded-md border border-[#302e39] bg-[#121116] px-3 py-2 text-sm text-[#f4f1fa]"
+                className="w-full rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] bg-[var(--orix-bg)] px-3 py-2 text-sm text-[var(--orix-text)]"
               >
                 {(['light', 'dark'] as const).map((mode) => (
                   <optgroup key={mode} label={`${mode[0].toUpperCase()}${mode.slice(1)} themes`}>
@@ -424,10 +425,11 @@ export function FirstRunOnboarding() {
               </select>
             </div>
 
-            <div className="rounded-md bg-[#22212a] p-3">
+            <div className="rounded-[var(--orix-radius-control)] bg-[var(--orix-raised)] p-3">
               <label className="flex items-center justify-between gap-3 text-sm">
                 <span>
-                  Accent intensity <span className="text-[#a09baa]">({interfaceOptions.accentIntensity}%)</span>
+                  Accent intensity{' '}
+                  <span className="text-[var(--orix-text-muted)]">({interfaceOptions.accentIntensity}%)</span>
                 </span>
                 <input
                   aria-label="Accent intensity"
@@ -438,12 +440,12 @@ export function FirstRunOnboarding() {
                   onChange={(event) =>
                     setInterfaceOptions({ ...interfaceOptions, accentIntensity: Number(event.target.value) })
                   }
-                  className="w-1/2 accent-[#8b5cf6]"
+                  className="w-1/2 accent-[var(--orix-accent)]"
                 />
               </label>
             </div>
 
-            <div className="flex items-center justify-between gap-3 rounded-md bg-[#22212a] p-3">
+            <div className="flex items-center justify-between gap-3 rounded-[var(--orix-radius-control)] bg-[var(--orix-raised)] p-3">
               <span className="text-sm">Corner radius</span>
               <div className="flex gap-1" role="group" aria-label="Corner radius">
                 {(['sharp', 'soft', 'round'] as const).map((radius) => (
@@ -452,7 +454,7 @@ export function FirstRunOnboarding() {
                     type="button"
                     aria-pressed={interfaceOptions.cornerRadius === radius}
                     onClick={() => setInterfaceOptions({ ...interfaceOptions, cornerRadius: radius })}
-                    className={`appearance-none rounded-md px-2 py-1 text-xs capitalize ${interfaceOptions.cornerRadius === radius ? 'bg-[#8b5cf6] text-white' : 'bg-[#302e39] text-[#b8b3c2]'}`}
+                    className={`appearance-none rounded-[var(--orix-radius-control)] px-2 py-1 text-xs capitalize ${interfaceOptions.cornerRadius === radius ? 'bg-[var(--orix-accent)] text-[var(--orix-on-accent)]' : 'bg-[var(--orix-panel)] text-[var(--orix-text-muted)]'}`}
                   >
                     {radius}
                   </button>
@@ -468,17 +470,17 @@ export function FirstRunOnboarding() {
             ).map(([key, label, description]) => (
               <label
                 key={key}
-                className="flex cursor-pointer items-center justify-between gap-3 rounded-md bg-[#22212a] p-3"
+                className="flex cursor-pointer items-center justify-between gap-3 rounded-[var(--orix-radius-control)] bg-[var(--orix-raised)] p-3"
               >
                 <span>
                   <span className="block text-sm">{label}</span>
-                  <span className="text-xs text-[#a09baa]">{description}</span>
+                  <span className="text-xs text-[var(--orix-text-muted)]">{description}</span>
                 </span>
                 <input
                   type="checkbox"
                   checked={interfaceOptions[key]}
                   onChange={(event) => setInterfaceOptions({ ...interfaceOptions, [key]: event.target.checked })}
-                  className="h-4 w-4 accent-[#8b5cf6]"
+                  className="h-4 w-4 accent-[var(--orix-accent)]"
                 />
               </label>
             ))}
@@ -491,7 +493,7 @@ export function FirstRunOnboarding() {
               <button
                 type="button"
                 onClick={() => setStep((current) => current - 1)}
-                className="appearance-none rounded-md border border-[#393641] bg-[#302e39] px-4 py-2 text-sm text-[#eeeaf5] hover:bg-[#3b3846] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8b5cf6]"
+                className="appearance-none rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] bg-[var(--orix-raised)] px-4 py-2 text-sm text-[var(--orix-text)] hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)]"
               >
                 Back
               </button>
@@ -500,7 +502,7 @@ export function FirstRunOnboarding() {
               type="button"
               disabled={saving}
               onClick={() => void next()}
-              className="rounded-md bg-[#8b5cf6] px-4 py-2 text-sm font-medium text-white hover:bg-[#9a6bff] disabled:opacity-60"
+              className="rounded-[var(--orix-radius-control)] bg-[var(--orix-accent)] px-4 py-2 text-sm font-medium text-[var(--orix-on-accent)] hover:opacity-90 disabled:opacity-60"
             >
               {saving ? 'Saving…' : step >= lastStepIndex ? 'Finish setup' : 'Continue'}
             </button>

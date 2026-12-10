@@ -16,27 +16,21 @@ interface AuthLayoutProps {
  */
 export function AuthLayout({ title, subtitle, error, statusMessage, children, footer }: AuthLayoutProps) {
   return (
-    <main className="orix-landing-canvas min-h-screen w-full bg-[#070e17] text-[#F8FFFE] flex flex-col items-center justify-center px-4 py-10 relative overflow-hidden">
-      <div
-        className="orix-spotlight-top"
-        style={{
-          background:
-            'radial-gradient(ellipse 70% 60% at 50% -10%, rgba(52, 91, 99, 0.45) 0%, rgba(212, 236, 221, 0.14) 35%, transparent 70%)',
-        }}
-      />
+    <main className="orix-landing-canvas min-h-screen w-full bg-[var(--orix-bg)] text-[var(--orix-text)] flex flex-col items-center justify-center px-4 py-10 relative overflow-hidden">
+      <div className="orix-spotlight-top" />
 
       <div className="relative z-10 w-full max-w-[420px]">
         <div className="mb-8 flex items-center justify-between">
           <Link
             to="/"
-            className="inline-flex items-center gap-2.5 text-[#F8FFFE] hover:text-[#D4ECDD] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7DB7B0] rounded-md px-1 py-0.5"
+            className="inline-flex items-center gap-2.5 text-[var(--orix-text)] hover:text-[var(--orix-accent)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--orix-accent)] rounded-[var(--orix-radius-control)] px-1 py-0.5"
           >
             <span
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#D4ECDD]/40 bg-gradient-to-br from-[#345B63] to-[#152D35] text-sm font-semibold text-[#D4ECDD] shadow-[0_0_14px_rgba(52,91,99,0.45)]"
+              className="flex h-8 w-8 items-center justify-center rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] bg-[var(--orix-raised)] text-sm font-semibold text-[var(--orix-accent)] shadow-sm"
               aria-hidden="true"
             >
               <svg
-                className="w-4 h-4 text-[#D4ECDD]"
+                className="w-4 h-4 text-[var(--orix-accent)]"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
@@ -50,29 +44,32 @@ export function AuthLayout({ title, subtitle, error, statusMessage, children, fo
               </svg>
             </span>
             <span className="text-base font-semibold tracking-tight">
-              ORIX <span className="text-[#D4ECDD] font-medium text-sm">Studio</span>
+              ORIX <span className="text-[var(--orix-accent)] font-medium text-sm">Studio</span>
             </span>
           </Link>
         </div>
 
         <section
           aria-labelledby="auth-heading"
-          className="rounded-2xl border border-[#345B63]/45 bg-[#112031]/85 backdrop-blur-md p-6 sm:p-8 shadow-[0_18px_48px_rgba(0,0,0,0.45)]"
+          className="rounded-[var(--orix-radius-dialog)] border border-[var(--orix-border)] bg-[var(--orix-panel)] backdrop-blur-md p-6 sm:p-8 shadow-[var(--orix-shadow-lg)]"
         >
           <header className="mb-6">
-            <h1 id="auth-heading" className="text-xl font-semibold tracking-tight text-[#F8FFFE]">
+            <h1 id="auth-heading" className="text-xl font-semibold tracking-tight text-[var(--orix-text)]">
               {title}
             </h1>
-            <p className="mt-1.5 text-sm leading-relaxed text-[#A9BBC2]">{subtitle}</p>
+            <p className="mt-1.5 text-sm leading-relaxed text-[var(--orix-text-muted)]">{subtitle}</p>
           </header>
 
           {error && (
             <div
               role="alert"
               aria-live="polite"
-              className="mb-5 flex items-start gap-2.5 rounded-lg border border-red-500/35 bg-red-500/10 px-3.5 py-3 text-sm text-red-200"
+              className="mb-5 flex items-start gap-2.5 rounded-[var(--orix-radius-control)] border border-[var(--orix-error)]/40 bg-[var(--orix-error-soft)] px-3.5 py-3 text-sm text-[var(--orix-error)]"
             >
-              <span className="i-ph:warning-circle mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
+              <span
+                className="i-ph:warning-circle mt-0.5 h-4 w-4 shrink-0 text-[var(--orix-error)]"
+                aria-hidden="true"
+              />
               <span>{error}</span>
             </div>
           )}
@@ -81,9 +78,12 @@ export function AuthLayout({ title, subtitle, error, statusMessage, children, fo
             <div
               role="status"
               aria-live="polite"
-              className="mb-5 flex items-start gap-2.5 rounded-lg border border-[#7DB7B0]/40 bg-[#152D35]/80 px-3.5 py-3 text-sm text-[#D4ECDD]"
+              className="mb-5 flex items-start gap-2.5 rounded-[var(--orix-radius-control)] border border-[var(--orix-accent)]/40 bg-[var(--orix-accent-soft)] px-3.5 py-3 text-sm text-[var(--orix-text)]"
             >
-              <span className="i-ph:check-circle mt-0.5 h-4 w-4 shrink-0 text-[#7DB7B0]" aria-hidden="true" />
+              <span
+                className="i-ph:check-circle mt-0.5 h-4 w-4 shrink-0 text-[var(--orix-accent)]"
+                aria-hidden="true"
+              />
               <span>{statusMessage}</span>
             </div>
           )}
@@ -91,7 +91,7 @@ export function AuthLayout({ title, subtitle, error, statusMessage, children, fo
           {children}
         </section>
 
-        {footer && <footer className="mt-5 text-center text-sm text-[#A9BBC2]">{footer}</footer>}
+        {footer && <footer className="mt-5 text-center text-sm text-[var(--orix-text-muted)]">{footer}</footer>}
       </div>
     </main>
   );

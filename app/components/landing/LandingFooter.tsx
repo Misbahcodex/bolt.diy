@@ -37,9 +37,7 @@ export function LandingFooter() {
           {/* Nav Links (Span 7) */}
           <div className="md:col-span-7 grid grid-cols-3 gap-6">
             <div>
-              <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--orix-landing-text-primary)] mb-4">
-                Product
-              </h4>
+              <h4 className="text-xs font-bold tracking-wider text-[var(--orix-landing-text-primary)] mb-4">Product</h4>
               <ul className="space-y-2.5 text-xs text-[var(--orix-landing-text-muted)]">
                 <li>
                   <a href="/#features" className="hover:text-[var(--orix-rich-teal)] transition-colors">
@@ -65,7 +63,7 @@ export function LandingFooter() {
             </div>
 
             <div>
-              <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--orix-landing-text-primary)] mb-4">
+              <h4 className="text-xs font-bold tracking-wider text-[var(--orix-landing-text-primary)] mb-4">
                 Resources
               </h4>
               <ul className="space-y-2.5 text-xs text-[var(--orix-landing-text-muted)]">
@@ -88,7 +86,7 @@ export function LandingFooter() {
             </div>
 
             <div>
-              <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--orix-landing-text-primary)] mb-4">
+              <h4 className="text-xs font-bold tracking-wider text-[var(--orix-landing-text-primary)] mb-4">
                 Account &amp; Legal
               </h4>
               <ul className="space-y-2.5 text-xs text-[var(--orix-landing-text-muted)]">

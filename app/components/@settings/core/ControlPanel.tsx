@@ -5,7 +5,6 @@ import { AvatarDropdown } from './AvatarDropdown';
 import { TAB_LABELS, TAB_ICONS, DEFAULT_TAB_CONFIG, TAB_DESCRIPTIONS } from './constants';
 import type { TabType, Profile } from './types';
 import { TabTile } from '~/components/@settings/shared/components/TabTile';
-import { isManagedAiUiEnabled } from '~/lib/ai/managed-mode';
 
 // Import all tab components
 import ConnectorsTab from '~/components/@settings/tabs/connectors/ConnectorsTab';
@@ -26,6 +25,7 @@ import SupabaseTab from '~/components/@settings/tabs/supabase/SupabaseTab';
 import VercelTab from '~/components/@settings/tabs/vercel/VercelTab';
 import { DialogTitle } from '~/components/ui/Dialog';
 import { DocumentationPanel } from '~/components/ui/DocumentationPanel';
+import { isManagedAiUiEnabled } from '~/lib/ai/managed-mode';
 import { useConnectionStatus } from '~/lib/hooks/useConnectionStatus';
 import { useFeatures } from '~/lib/hooks/useFeatures';
 import { useNotifications } from '~/lib/hooks/useNotifications';
@@ -43,8 +43,8 @@ interface ControlPanelProps {
 const BETA_TABS = new Set<TabType>(['local-providers', 'mcp']);
 
 const BetaLabel = () => (
-  <div className="absolute top-2 right-2 px-1.5 py-0.5 rounded-full bg-purple-500/10 dark:bg-purple-500/20">
-    <span className="text-[10px] font-medium text-purple-600 dark:text-purple-400">BETA</span>
+  <div className="absolute top-2 right-2 px-1.5 py-0.5 rounded-full bg-[var(--orix-accent-soft)]">
+    <span className="text-[10px] font-medium text-[var(--orix-accent)]">Beta</span>
   </div>
 );
 
@@ -290,9 +290,7 @@ export const ControlPanel = ({ open, onClose, initialTab }: ControlPanelProps) =
                   <nav className="min-h-0 flex-1 overflow-y-auto modern-scrollbar px-3 py-4">
                     {navigationTabs.map((group) => (
                       <div key={group.label} className="mb-5">
-                        <p className="mb-2 px-2 text-[11px] font-medium uppercase tracking-wide text-bolt-elements-textTertiary">
-                          {group.label}
-                        </p>
+                        <p className="mb-2 px-2 text-xs font-medium text-bolt-elements-textTertiary">{group.label}</p>
                         {group.tabs.map((tabId) => {
                           const Icon = TAB_ICONS[tabId];
                           const selected = activeTab === tabId;
