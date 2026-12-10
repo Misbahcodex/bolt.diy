@@ -9,8 +9,14 @@ import {
   tierToPolicyId,
   type AutoPilotRoutingDecision,
 } from '~/lib/.server/ai-gateway';
+import { runInBackground } from '~/lib/.server/api/background';
 import { createChatUIMessageStream } from '~/lib/.server/api/chat-stream';
-import { toApiErrorResponse, toMissingCredentialError, toSafeStreamErrorMessage } from '~/lib/.server/api/errors';
+import {
+  ApiError,
+  toApiErrorResponse,
+  toMissingCredentialError,
+  toSafeStreamErrorMessage,
+} from '~/lib/.server/api/errors';
 import { readJsonBody } from '~/lib/.server/api/read-body';
 import {
   REQUEST_LIMITS,
@@ -102,6 +108,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
     maxLLMSteps,
     webSearchEnabled = true,
     connectorEnabled,
+    conversationId,
   } = body;
 
   const messages = asMessages(body.messages);
@@ -150,6 +157,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
   let activeTurn: ChatTurnRecord | null = null;
   let isAuthenticatedTurnContinuation = false;
   let finalizedTurnAccounting = false;
+  let mainStreamErrored = false;
 
   const continuationGatewayMeta = {
     provider: PUBLIC_GATEWAY_PROVIDER_LABEL as string,
@@ -261,6 +269,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
     if (!isAuthenticatedTurnContinuation) {
       creditSession = await createCreditReservationSession({
         userId: auth.user.id,
+        conversationId,
         endpoint: '/api/chat',
         provider: PUBLIC_GATEWAY_PROVIDER_LABEL,
         model: autoPilotDecision ? `autopilot-tier-${autoPilotDecision.tier}` : 'byok',
@@ -355,6 +364,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
         recordedContinuationAudit = true;
         await recordContinuationAuditLog({
           userId: auth.user.id,
+          conversationId,
           turnId: activeTurnId,
           tier: claimedTurn.tier,
           planTier: autoPilotDecision?.planTier,
@@ -392,17 +402,21 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
     });
 
     const onClientAbort = () => {
-      void (async () => {
-        if (!finalizedTurnAccounting && !isAuthenticatedTurnContinuation && creditSession) {
-          finalizedTurnAccounting = true;
-          await creditSession.finalizeOnStreamEnd(true);
+      runInBackground(
+        context,
+        async () => {
+          if (!finalizedTurnAccounting && !isAuthenticatedTurnContinuation && creditSession) {
+            finalizedTurnAccounting = true;
+            await creditSession.finalizeOnStreamEnd(true, mainStreamErrored ? 'error' : 'aborted');
 
-          await recordTurnUsageAndContinuationAudit({
-            terminalStatus: creditSession.cancelled ? 'failed' : null,
-            statusCode: 499,
-          });
-        }
-      })();
+            await recordTurnUsageAndContinuationAudit({
+              terminalStatus: creditSession.cancelled ? 'failed' : null,
+              statusCode: creditSession.cancelled ? 499 : 200,
+            });
+          }
+        },
+        'chat.onClientAbort',
+      );
     };
     request.signal?.addEventListener('abort', onClientAbort, { once: true });
 
@@ -426,6 +440,8 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
       const part = chunk as { type?: string; error?: unknown };
 
       if (part.type === 'error') {
+        mainStreamErrored = true;
+
         const err = part.error;
         const message = err instanceof Error ? err.message : err ? String(err) : 'unknown error';
 
@@ -436,6 +452,14 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
 
         logger.error(`Streaming provider error: ${redactSensitiveText(message)}`);
         logger.error(`Streaming provider error details: ${redactSensitiveText(details)}`);
+      } else if (
+        part.type === 'text-delta' ||
+        part.type === 'reasoning-delta' ||
+        part.type === 'tool-input-start' ||
+        part.type === 'tool-call'
+      ) {
+        // A later failover target or retry emitted output, so an earlier attempt's error chunk recovered.
+        mainStreamErrored = false;
       }
     };
 
@@ -514,7 +538,12 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
                 cumulativeUsage.completionTokens += outTok;
                 cumulativeUsage.promptTokens += inTok;
                 cumulativeUsage.totalTokens += totTok;
-                creditSession?.addUsage({ inputTokens: inTok, outputTokens: outTok, totalTokens: totTok });
+                creditSession?.addUsage({
+                  inputTokens: inTok,
+                  outputTokens: outTok,
+                  totalTokens: totTok,
+                  telemetryOnly: true,
+                });
               }
             },
           });
@@ -570,7 +599,12 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
                 cumulativeUsage.completionTokens += outTok;
                 cumulativeUsage.promptTokens += inTok;
                 cumulativeUsage.totalTokens += totTok;
-                creditSession?.addUsage({ inputTokens: inTok, outputTokens: outTok, totalTokens: totTok });
+                creditSession?.addUsage({
+                  inputTokens: inTok,
+                  outputTokens: outTok,
+                  totalTokens: totTok,
+                  telemetryOnly: true,
+                });
               }
             },
           });
@@ -799,10 +833,10 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
               });
             }
 
-            if (finishReason === 'error') {
+            if (finishReason === 'error' || mainStreamErrored) {
               if (!finalizedTurnAccounting) {
                 finalizedTurnAccounting = true;
-                await creditSession?.finalizeOnStreamEnd(false);
+                await creditSession?.finalizeOnStreamEnd(false, 'error');
 
                 await recordTurnUsageAndContinuationAudit({
                   terminalStatus: 'failed',
@@ -821,7 +855,10 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
                 statusCode: 200,
               });
 
-              const settlement = await creditSession?.settle(200);
+              const settlement = await creditSession?.finalizeOnStreamEnd(
+                request.signal?.aborted ?? false,
+                mainStreamErrored ? 'error' : finishReason,
+              );
 
               if ((budgetExceeded || updatedTurn?.status === 'budget_exceeded') && activeTurnId) {
                 writer.write({
@@ -899,7 +936,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
               if (!finalizedTurnAccounting) {
                 finalizedTurnAccounting = true;
                 await recordTurnUsageAndContinuationAudit({ terminalStatus: 'failed', statusCode: 500 });
-                await creditSession?.finalizeOnStreamEnd(false);
+                await creditSession?.finalizeOnStreamEnd(false, 'length');
               }
 
               writer.write({ type: 'error', errorText: limitErr.message });
@@ -953,6 +990,12 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
                     }
                   : {}),
                 onGatewayUsage: (meta) => {
+                  if (meta.status === 'error') {
+                    mainStreamErrored = true;
+                  } else if (meta.status === 'success') {
+                    mainStreamErrored = false;
+                  }
+
                   applyGatewayCacheMetadata(meta);
 
                   creditSession?.addUsage({
@@ -991,7 +1034,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
 
               if (!finalizedTurnAccounting) {
                 finalizedTurnAccounting = true;
-                await creditSession?.finalizeOnStreamEnd(false);
+                await creditSession?.finalizeOnStreamEnd(false, 'error');
                 await recordTurnUsageAndContinuationAudit({ terminalStatus: 'failed', statusCode: 500 });
               }
 
@@ -1048,6 +1091,12 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
               }
             : {}),
           onGatewayUsage: (meta) => {
+            if (meta.status === 'error') {
+              mainStreamErrored = true;
+            } else if (meta.status === 'success') {
+              mainStreamErrored = false;
+            }
+
             applyGatewayCacheMetadata(meta);
 
             creditSession?.addUsage({
@@ -1086,30 +1135,64 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
         if (!finalizedTurnAccounting) {
           finalizedTurnAccounting = true;
 
-          void (async () => {
-            await creditSession?.finalizeOnStreamEnd(request.signal?.aborted ?? false);
+          runInBackground(
+            context,
+            async () => {
+              await creditSession?.finalizeOnStreamEnd(
+                request.signal?.aborted ?? false,
+                mainStreamErrored ? 'error' : undefined,
+              );
 
-            await recordTurnUsageAndContinuationAudit({
-              terminalStatus: creditSession?.cancelled || request.signal?.aborted ? 'failed' : null,
-              statusCode: creditSession?.cancelled ? 500 : 200,
-            });
-          })();
+              await recordTurnUsageAndContinuationAudit({
+                terminalStatus: creditSession?.cancelled || request.signal?.aborted ? 'failed' : null,
+                statusCode: creditSession?.cancelled ? 500 : 200,
+              });
+            },
+            'chat.onEnd',
+          );
         }
       },
       onError: (error: any) => {
         const msg = toSafeStreamErrorMessage(error);
 
-        if (!finalizedTurnAccounting) {
+        let cancelRan = false;
+
+        if (!finalizedTurnAccounting && creditSession) {
+          const activeCreditSession = creditSession;
           finalizedTurnAccounting = true;
+          cancelRan = true;
 
-          void (async () => {
-            await creditSession?.cancel('Stream failed before completion', 500, 'stream_error', msg);
+          const refundReason = activeCreditSession.mainOutputTokens > 0 ? 'mid_stream_error' : 'pre_stream_error';
 
-            await recordTurnUsageAndContinuationAudit({
-              terminalStatus: 'failed',
-              statusCode: 500,
-            });
-          })();
+          runInBackground(
+            context,
+            async () => {
+              await activeCreditSession.cancel(
+                'Stream failed before completion',
+                500,
+                'stream_error',
+                msg,
+                refundReason,
+              );
+
+              await recordTurnUsageAndContinuationAudit({
+                terminalStatus: 'failed',
+                statusCode: 500,
+              });
+            },
+            'chat.onError',
+          );
+        }
+
+        if (
+          cancelRan &&
+          creditSession &&
+          creditSession.mainOutputTokens === 0 &&
+          error instanceof ApiError &&
+          (error.status === 429 || error.status === 504 || error.status >= 500) &&
+          !msg.toLowerCase().includes('not charged')
+        ) {
+          return `${msg} You were not charged.`;
         }
 
         return msg;
@@ -1130,16 +1213,20 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
     logger.error('Chat route error');
 
     const message = error instanceof Error ? error.message : String(error);
-    await creditSession?.cancel(
-      'Chat request failed before streaming completed',
-      error instanceof Error && 'status' in error && typeof (error as any).status === 'number'
-        ? (error as any).status
-        : 500,
-      error instanceof Error && 'code' in error && typeof (error as any).code === 'string'
-        ? (error as any).code
-        : 'chat_error',
-      message,
-    );
+
+    let cancelRan = false;
+
+    if (creditSession && !finalizedTurnAccounting && !creditSession.settled && !creditSession.cancelled) {
+      finalizedTurnAccounting = true;
+      cancelRan = true;
+      await creditSession.cancel(
+        'Chat request failed before streaming completed',
+        error instanceof ApiError ? error.status : 500,
+        error instanceof ApiError ? error.code : 'chat_error',
+        message,
+        'request_error',
+      );
+    }
 
     if (activeTurn && !isAuthenticatedTurnContinuation) {
       await addChatTurnUsage({
@@ -1153,6 +1240,24 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
     }
 
     const errorProvider = managedMode ? PUBLIC_GATEWAY_PROVIDER_LABEL : 'unknown';
+
+    if (
+      cancelRan &&
+      error instanceof ApiError &&
+      (error.status === 429 || error.status === 504 || error.status >= 500) &&
+      !error.message.toLowerCase().includes('not charged')
+    ) {
+      return toApiErrorResponse(
+        new ApiError(`${error.message} You were not charged.`, {
+          status: error.status,
+          code: error.code,
+          isRetryable: error.isRetryable,
+          provider: error.provider ?? errorProvider,
+          cause: error,
+        }),
+        errorProvider,
+      );
+    }
 
     if (message.includes('API key')) {
       return toApiErrorResponse(toMissingCredentialError(errorProvider, message));

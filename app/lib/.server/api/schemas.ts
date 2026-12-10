@@ -161,6 +161,13 @@ export const chatRequestSchema = z
     maxLLMSteps: z.number().int().min(1).max(REQUEST_LIMITS.MAX_LLM_STEPS).optional(),
     webSearchEnabled: z.boolean().optional(),
     turnId: z.string().max(128).optional(),
+    conversationId: z
+      .string()
+      .trim()
+      .min(1)
+      .max(128)
+      .regex(/^[a-zA-Z0-9._-]+$/, 'conversationId contains invalid characters')
+      .optional(),
     requestedTier: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
     deepReasoning: z.boolean().optional(),
     connectorEnabled: z

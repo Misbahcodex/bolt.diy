@@ -423,4 +423,400 @@ describe.skipIf(!localSupabase)('Real local Postgres & Supabase RPC integration 
       cache_miss_tokens: 2_500,
     });
   });
+
+  it('stuck reservations: sweep frees expired pending holds on next reserve, past-expiry unsettled reservations still settle, and settle-after-sweep / parallel race preserve invariants', async () => {
+    const { data: accountRow, error: accErr } = await serviceClient
+      .from('credit_accounts')
+      .select('id, balance, reserved_balance, lifetime_granted, lifetime_spent')
+      .eq('user_id', userAId)
+      .single();
+    expect(accErr).toBeNull();
+
+    const accountId = String(accountRow!.id);
+    const initialTotal = Number(accountRow!.lifetime_granted) - Number(accountRow!.lifetime_spent);
+
+    // 1. Reserve 2 credits and simulate a crashed Worker by backdating expires_at past TTL + grace
+    const { data: stuckRes, error: resErr } = await serviceClient.rpc('reserve_credits', {
+      p_account_id: accountId,
+      p_user_id: userAId,
+      p_amount: 2,
+      p_idempotency_key: `stuck_${Date.now()}_1`,
+      p_provider: 'ORIX AI',
+      p_model: 'autopilot-tier-2',
+    });
+    expect(resErr).toBeNull();
+
+    const stuckResId = String((stuckRes as Record<string, unknown>).reservation_id);
+
+    // Default TTL must be ~20 minutes (at least 18 minutes ahead)
+    const expiresAtMs = Date.parse(String((stuckRes as Record<string, unknown>).expires_at));
+    expect(expiresAtMs - Date.now()).toBeGreaterThan(18 * 60_000);
+
+    const pastIso = new Date(Date.now() - 5 * 60_000).toISOString();
+
+    const { error: backdateErr } = await serviceClient
+      .from('credit_reservations')
+      .update({ expires_at: pastIso })
+      .eq('id', stuckResId);
+    expect(backdateErr).toBeNull();
+
+    // 2. Next reserve_credits atomically sweeps the stale pending reservation before reserving again
+    const { data: nextRes, error: nextErr } = await serviceClient.rpc('reserve_credits', {
+      p_account_id: accountId,
+      p_user_id: userAId,
+      p_amount: 2,
+      p_idempotency_key: `fresh_${Date.now()}_2`,
+      p_provider: 'ORIX AI',
+      p_model: 'autopilot-tier-2',
+    });
+    expect(nextErr).toBeNull();
+
+    const nextPayload = nextRes as Record<string, unknown>;
+    expect(Number(nextPayload.reserved_balance)).toBe(2);
+    expect(Number(nextPayload.available_balance) + Number(nextPayload.reserved_balance)).toBe(initialTotal);
+
+    // 3. Settling the already-swept reservation is a safe no-op (no double charge, no negative balance)
+    const { data: settleAfterSweep, error: afterSweepErr } = await serviceClient.rpc('settle_credit_reservation', {
+      p_reservation_id: stuckResId,
+      p_actual_usage: 2,
+      p_user_id: userAId,
+    });
+    expect(afterSweepErr).toBeNull();
+    expect((settleAfterSweep as Record<string, unknown>).status).toBe('already_expired');
+    expect(Number((settleAfterSweep as Record<string, unknown>).amount_settled)).toBe(0);
+
+    // Clean up fresh reservation so balance invariant starts cleanly for next subtest
+    await serviceClient.rpc('cancel_credit_reservation', {
+      p_reservation_id: String(nextPayload.reservation_id),
+      p_user_id: userAId,
+      p_reason: 'cleanup',
+    });
+
+    // 4. Settling a reservation that IS past expires_at (NOT yet swept) still succeeds
+    const { data: slowRes } = await serviceClient.rpc('reserve_credits', {
+      p_account_id: accountId,
+      p_user_id: userAId,
+      p_amount: 2,
+      p_idempotency_key: `slow_${Date.now()}_3`,
+      p_provider: 'ORIX AI',
+      p_model: 'autopilot-tier-2',
+    });
+
+    const slowResId = String((slowRes as Record<string, unknown>).reservation_id);
+    await serviceClient.from('credit_reservations').update({ expires_at: pastIso }).eq('id', slowResId);
+
+    const { data: settledLate, error: lateErr } = await serviceClient.rpc('settle_credit_reservation', {
+      p_reservation_id: slowResId,
+      p_actual_usage: 2,
+      p_user_id: userAId,
+    });
+    expect(lateErr).toBeNull();
+    expect((settledLate as Record<string, unknown>).status).toBe('success');
+    expect(Number((settledLate as Record<string, unknown>).amount_settled)).toBe(2);
+
+    // 5. Parallel race between settle and sweep on an expired reservation never double-counts
+    const { data: raceRes } = await serviceClient.rpc('reserve_credits', {
+      p_account_id: accountId,
+      p_user_id: userAId,
+      p_amount: 5,
+      p_idempotency_key: `race_${Date.now()}_4`,
+      p_provider: 'ORIX AI',
+      p_model: 'autopilot-tier-3',
+    });
+
+    const raceResId = String((raceRes as Record<string, unknown>).reservation_id);
+    await serviceClient.from('credit_reservations').update({ expires_at: pastIso }).eq('id', raceResId);
+
+    const [raceSettle, raceSweep] = await Promise.all([
+      serviceClient.rpc('settle_credit_reservation', {
+        p_reservation_id: raceResId,
+        p_actual_usage: 5,
+        p_user_id: userAId,
+      }),
+      serviceClient.rpc('sweep_expired_credit_reservations', {
+        p_account_id: accountId,
+        p_user_id: userAId,
+      }),
+    ]);
+
+    expect(raceSettle.error).toBeNull();
+    expect(raceSweep.error).toBeNull();
+
+    const { data: finalAcc, error: finalErr } = await serviceClient
+      .from('credit_accounts')
+      .select('balance, reserved_balance, lifetime_granted, lifetime_spent')
+      .eq('id', accountId)
+      .single();
+    expect(finalErr).toBeNull();
+    expect(Number(finalAcc!.balance)).toBeGreaterThanOrEqual(0);
+    expect(Number(finalAcc!.reserved_balance)).toBe(0);
+    expect(Number(finalAcc!.balance) + Number(finalAcc!.reserved_balance) + Number(finalAcc!.lifetime_spent)).toBe(
+      Number(finalAcc!.lifetime_granted),
+    );
+  });
+
+  it('api_audit_logs accepts and stores refund_reason and client_conversation_id for realistic local chatId', async () => {
+    const { data: row, error } = await serviceClient
+      .from('api_audit_logs')
+      .insert({
+        user_id: userAId,
+        conversation_id: null,
+        client_conversation_id: '1',
+        endpoint: '/api/chat',
+        provider: 'ORIX AI',
+        model: 'deepseek-flash',
+        credits_charged: 0,
+        status_code: 503,
+        error_code: 'provider_unavailable',
+        refund_reason: 'pre_stream_error',
+      })
+      .select('conversation_id, client_conversation_id, refund_reason, credits_charged')
+      .single();
+
+    expect(error).toBeNull();
+    expect(row).toMatchObject({
+      conversation_id: null,
+      client_conversation_id: '1',
+      refund_reason: 'pre_stream_error',
+      credits_charged: 0,
+    });
+
+    const { data: userRows, error: userSelectErr } = await userAClient
+      .from('api_audit_logs')
+      .select('client_conversation_id')
+      .eq('client_conversation_id', '1');
+
+    expect(userSelectErr).toBeNull();
+    expect(userRows!.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('reserve_credits, settle_credit_reservation, cancel_credit_reservation, and sweep enforce atomicity, isolation, and grace window', async () => {
+    const { data: accAInit } = await serviceClient
+      .from('credit_accounts')
+      .select('id, balance, reserved_balance, lifetime_granted, lifetime_spent')
+      .eq('user_id', userAId)
+      .single();
+    const { data: accBInit } = await serviceClient
+      .from('credit_accounts')
+      .select('id, balance, reserved_balance, lifetime_granted, lifetime_spent')
+      .eq('user_id', userBId)
+      .single();
+
+    const accountAId = String(accAInit!.id);
+    const accountBId = String(accBInit!.id);
+    const startB = Number(accBInit!.balance);
+    const startSpentB = Number(accBInit!.lifetime_spent);
+    const grantedB = Number(accBInit!.lifetime_granted);
+
+    // (a) Two parallel reserve_credits calls with balance for only one -> exactly one succeeds
+    const halfPlus = Number((startB * 0.6).toFixed(4));
+    const ts = Date.now();
+
+    const [par1, par2] = await Promise.all([
+      serviceClient.rpc('reserve_credits', {
+        p_account_id: accountBId,
+        p_user_id: userBId,
+        p_amount: halfPlus,
+        p_idempotency_key: `par_1_${ts}`,
+        p_provider: 'ORIX AI',
+        p_model: 'autopilot-tier-2',
+      }),
+      serviceClient.rpc('reserve_credits', {
+        p_account_id: accountBId,
+        p_user_id: userBId,
+        p_amount: halfPlus,
+        p_idempotency_key: `par_2_${ts}`,
+        p_provider: 'ORIX AI',
+        p_model: 'autopilot-tier-2',
+      }),
+    ]);
+
+    const succeeded = [par1, par2].filter((r) => !r.error && r.data);
+    const failed = [par1, par2].filter((r) => r.error);
+
+    expect(succeeded).toHaveLength(1);
+    expect(failed).toHaveLength(1);
+
+    const winnerId = String((succeeded[0].data as Record<string, unknown>).reservation_id);
+
+    await serviceClient.rpc('cancel_credit_reservation', {
+      p_reservation_id: winnerId,
+      p_user_id: userBId,
+      p_reason: 'parallel_test_cleanup',
+    });
+
+    // (b) Reserve then settle charges exact fixed amount once and preserves balance + reserved_balance + spent === granted
+    const { data: resB, error: errResB } = await serviceClient.rpc('reserve_credits', {
+      p_account_id: accountBId,
+      p_user_id: userBId,
+      p_amount: 5,
+      p_idempotency_key: `settle_fixed_${ts}`,
+      p_provider: 'ORIX AI',
+      p_model: 'autopilot-tier-3',
+    });
+
+    expect(errResB).toBeNull();
+
+    const settleResId = String((resB as Record<string, unknown>).reservation_id);
+
+    const { data: settleData, error: settleErr } = await serviceClient.rpc('settle_credit_reservation', {
+      p_reservation_id: settleResId,
+      p_actual_usage: 2,
+      p_user_id: userBId,
+    });
+
+    expect(settleErr).toBeNull();
+    expect(settleData).toMatchObject({ status: 'success', amount_settled: 2, amount_refunded: 3 });
+
+    const { data: afterSettleB } = await serviceClient
+      .from('credit_accounts')
+      .select('balance, reserved_balance, lifetime_granted, lifetime_spent')
+      .eq('id', accountBId)
+      .single();
+
+    expect(Number(afterSettleB!.balance)).toBe(startB - 2);
+    expect(Number(afterSettleB!.reserved_balance)).toBe(0);
+    expect(Number(afterSettleB!.lifetime_spent)).toBe(startSpentB + 2);
+    expect(
+      Number(afterSettleB!.balance) + Number(afterSettleB!.reserved_balance) + Number(afterSettleB!.lifetime_spent),
+    ).toBe(grantedB);
+
+    // (c) Reserve then cancel returns full amount without changing lifetime_spent
+    const { data: cancelTarget, error: cancelTargetErr } = await serviceClient.rpc('reserve_credits', {
+      p_account_id: accountBId,
+      p_user_id: userBId,
+      p_amount: 4,
+      p_idempotency_key: `cancel_full_${ts}`,
+      p_provider: 'ORIX AI',
+      p_model: 'autopilot-tier-2',
+    });
+
+    expect(cancelTargetErr).toBeNull();
+
+    const cancelResId = String((cancelTarget as Record<string, unknown>).reservation_id);
+
+    const { data: cancelOut, error: cancelOutErr } = await serviceClient.rpc('cancel_credit_reservation', {
+      p_reservation_id: cancelResId,
+      p_user_id: userBId,
+      p_reason: 'explicit_cancel_test',
+    });
+
+    expect(cancelOutErr).toBeNull();
+    expect(cancelOut).toMatchObject({ status: 'success', amount_refunded: 4 });
+
+    const { data: afterCancelB } = await serviceClient
+      .from('credit_accounts')
+      .select('balance, reserved_balance, lifetime_spent')
+      .eq('id', accountBId)
+      .single();
+
+    expect(Number(afterCancelB!.balance)).toBe(startB - 2);
+    expect(Number(afterCancelB!.reserved_balance)).toBe(0);
+    expect(Number(afterCancelB!.lifetime_spent)).toBe(startSpentB + 2);
+
+    // (d) Settle twice (idempotent already_settled) and cancel-after-settle never double-counts
+    const { data: settleAgain, error: settleAgainErr } = await serviceClient.rpc('settle_credit_reservation', {
+      p_reservation_id: settleResId,
+      p_actual_usage: 2,
+      p_user_id: userBId,
+    });
+
+    expect(settleAgainErr).toBeNull();
+    expect((settleAgain as Record<string, unknown>).status).toBe('already_settled');
+
+    const { error: cancelAfterSettleErr } = await serviceClient.rpc('cancel_credit_reservation', {
+      p_reservation_id: settleResId,
+      p_user_id: userBId,
+      p_reason: 'illegal_cancel_after_settle',
+    });
+
+    expect(cancelAfterSettleErr).not.toBeNull();
+
+    const { data: afterDoubleOpsB } = await serviceClient
+      .from('credit_accounts')
+      .select('balance, reserved_balance, lifetime_spent')
+      .eq('id', accountBId)
+      .single();
+
+    expect(Number(afterDoubleOpsB!.balance)).toBe(startB - 2);
+    expect(Number(afterDoubleOpsB!.reserved_balance)).toBe(0);
+    expect(Number(afterDoubleOpsB!.lifetime_spent)).toBe(startSpentB + 2);
+
+    // (e) Sweep never touches active holds, holds within 60s grace, or another account's expired holds
+    const { data: activeResB } = await serviceClient.rpc('reserve_credits', {
+      p_account_id: accountBId,
+      p_user_id: userBId,
+      p_amount: 1,
+      p_idempotency_key: `active_b_${ts}`,
+      p_provider: 'ORIX AI',
+      p_model: 'autopilot-tier-1',
+    });
+    const { data: graceResB } = await serviceClient.rpc('reserve_credits', {
+      p_account_id: accountBId,
+      p_user_id: userBId,
+      p_amount: 1,
+      p_idempotency_key: `grace_b_${ts}`,
+      p_provider: 'ORIX AI',
+      p_model: 'autopilot-tier-1',
+    });
+    const { data: expiredResA } = await serviceClient.rpc('reserve_credits', {
+      p_account_id: accountAId,
+      p_user_id: userAId,
+      p_amount: 1,
+      p_idempotency_key: `expired_other_${ts}`,
+      p_provider: 'ORIX AI',
+      p_model: 'autopilot-tier-1',
+    });
+
+    const activeBId = String((activeResB as Record<string, unknown>).reservation_id);
+    const graceBId = String((graceResB as Record<string, unknown>).reservation_id);
+    const expiredAId = String((expiredResA as Record<string, unknown>).reservation_id);
+
+    // Within 60s grace (expired only 10s ago)
+    await serviceClient
+      .from('credit_reservations')
+      .update({ expires_at: new Date(Date.now() - 10_000).toISOString() })
+      .eq('id', graceBId);
+
+    // Past expires_at + 60s grace, but belongs to account A (other account)
+    await serviceClient
+      .from('credit_reservations')
+      .update({ expires_at: new Date(Date.now() - 5 * 60_000).toISOString() })
+      .eq('id', expiredAId);
+
+    const { data: sweepB, error: sweepBErr } = await serviceClient.rpc('sweep_expired_credit_reservations', {
+      p_account_id: accountBId,
+      p_user_id: userBId,
+    });
+
+    expect(sweepBErr).toBeNull();
+    expect(Number((sweepB as Record<string, unknown>).swept_count)).toBe(0);
+
+    const { data: holdStatuses } = await serviceClient
+      .from('credit_reservations')
+      .select('id, status')
+      .in('id', [activeBId, graceBId, expiredAId]);
+
+    expect(holdStatuses).toHaveLength(3);
+    expect(holdStatuses!.every((row) => row.status === 'pending')).toBe(true);
+
+    // Clean up test reservations so both accounts end balanced
+    await Promise.all([
+      serviceClient.rpc('cancel_credit_reservation', {
+        p_reservation_id: activeBId,
+        p_user_id: userBId,
+        p_reason: 'cleanup',
+      }),
+      serviceClient.rpc('cancel_credit_reservation', {
+        p_reservation_id: graceBId,
+        p_user_id: userBId,
+        p_reason: 'cleanup',
+      }),
+      serviceClient.rpc('cancel_credit_reservation', {
+        p_reservation_id: expiredAId,
+        p_user_id: userAId,
+        p_reason: 'cleanup',
+      }),
+    ]);
+  });
 });

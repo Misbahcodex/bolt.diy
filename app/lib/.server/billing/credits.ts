@@ -15,6 +15,71 @@ import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('billing.credits');
 
+/**
+ * Reservation lifetime derived from maximum single-request duration:
+ * MAX_RESPONSE_SEGMENTS (3) * DEFAULT_ATTEMPT_LIMITS.attemptMs (5m) = 15m (matching streamText totalMs),
+ * plus a 5-minute safety margin = 20 minutes.
+ */
+export const CREDIT_RESERVATION_TTL_MINUTES = 20;
+export const CREDIT_RESERVATION_SWEEP_GRACE_SECONDS = 60;
+
+export type TurnEndReason =
+  | 'stop'
+  | 'length'
+  | 'tool-calls'
+  | 'content-filter'
+  | 'other'
+  | 'unknown'
+  | 'error'
+  | 'aborted'
+  | 'throw'
+  | (string & {})
+  | null
+  | undefined;
+
+export interface TurnSettlementDecisionInput {
+  mainOutputTokens: number;
+  endReason: TurnEndReason;
+  userAborted: boolean;
+}
+
+export interface TurnSettlementDecision {
+  action: 'settle' | 'cancel';
+  refundReason?: string;
+}
+
+/**
+ * Pure policy decision for whether a turn/request should charge (settle) or refund (cancel).
+ * Context-optimization and classifier calls are telemetry-only and never contribute to mainOutputTokens.
+ */
+export function decideTurnSettlement(input: TurnSettlementDecisionInput): TurnSettlementDecision {
+  const mainOutput = Math.max(0, Number(input.mainOutputTokens) || 0);
+  const endReason = typeof input.endReason === 'string' ? input.endReason.toLowerCase() : input.endReason;
+
+  if (endReason === 'throw') {
+    return { action: 'cancel', refundReason: 'request_error' };
+  }
+
+  if (endReason === 'error') {
+    return {
+      action: 'cancel',
+      refundReason: mainOutput > 0 ? 'mid_stream_error' : 'pre_stream_error',
+    };
+  }
+
+  const aborted = Boolean(input.userAborted) || endReason === 'aborted';
+
+  if (aborted) {
+    return mainOutput > 0 ? { action: 'settle' } : { action: 'cancel', refundReason: 'aborted_before_output' };
+  }
+
+  if (mainOutput <= 0) {
+    return { action: 'cancel', refundReason: 'zero_main_output' };
+  }
+
+  return { action: 'settle' };
+}
+
 export interface CreditAccountSummary {
   id: string;
   userId: string;
@@ -92,6 +157,7 @@ export interface CreditReservationSession {
   readonly reservation: CreditReservation | null;
   readonly settled: boolean;
   readonly cancelled: boolean;
+  readonly mainOutputTokens: number;
   setTurnId: (turnId: string | null | undefined) => void;
   addUsage: (usage: {
     inputTokens?: number | null;
@@ -101,10 +167,17 @@ export interface CreditReservationSession {
     totalTokens?: number | null;
     provider?: string;
     model?: string;
+    telemetryOnly?: boolean;
   }) => void;
   settle: (statusCode?: number) => Promise<CreditSettlementResult | null>;
-  cancel: (reason: string, statusCode?: number, errorCode?: string, internalErrorDetails?: string) => Promise<void>;
-  finalizeOnStreamEnd: (wasAborted?: boolean) => Promise<CreditSettlementResult | null>;
+  cancel: (
+    reason: string,
+    statusCode?: number,
+    errorCode?: string,
+    internalErrorDetails?: string,
+    refundReason?: string,
+  ) => Promise<void>;
+  finalizeOnStreamEnd: (wasAborted?: boolean, endReason?: TurnEndReason) => Promise<CreditSettlementResult | null>;
 }
 
 function readEnvFlag(key: string, context?: unknown): string | undefined {
@@ -512,7 +585,33 @@ export async function ensureMinimumCreditBalance(params: {
     });
   }
 
-  const availableBalance = Number(accountRow.balance ?? 0);
+  let availableBalance = Number(accountRow.balance ?? 0);
+
+  if (
+    (!Number.isFinite(availableBalance) || availableBalance < params.minCredits) &&
+    typeof supabase.rpc === 'function'
+  ) {
+    try {
+      const { data: sweptData, error: sweepErr } = await supabase.rpc('sweep_expired_credit_reservations', {
+        p_account_id: String(accountRow.id),
+        p_user_id: params.userId,
+        p_grace_interval: `${CREDIT_RESERVATION_SWEEP_GRACE_SECONDS} seconds`,
+      });
+
+      if (!sweepErr && sweptData && typeof sweptData === 'object') {
+        const sweptBalance = Number((sweptData as Record<string, unknown>).available_balance);
+
+        if (Number.isFinite(sweptBalance)) {
+          availableBalance = sweptBalance;
+        }
+      }
+    } catch (sweepException) {
+      logger.warn(
+        'sweep_expired_credit_reservations check failed; falling back to stored balance',
+        sweepException instanceof Error ? sweepException.message : String(sweepException),
+      );
+    }
+  }
 
   if (!Number.isFinite(availableBalance) || availableBalance < params.minCredits) {
     throw new ApiError('Insufficient ORIX credits remaining. Review your credit balance or plan to continue.', {
@@ -566,6 +665,7 @@ export async function reserveCreditsForRequest(params: {
     p_idempotency_key: params.idempotencyKey,
     p_provider: params.provider,
     p_model: params.model,
+    p_duration_interval: `${CREDIT_RESERVATION_TTL_MINUTES} minutes`,
   });
 
   if (error || !data) {
@@ -612,9 +712,16 @@ export async function settleCreditReservation(params: {
   }
 
   const payload = data as Record<string, unknown>;
+  const status = String(payload.status ?? 'success');
+
+  if (status === 'already_expired' || status === 'expired') {
+    logger.warn(
+      `Attempted to settle expired/already-swept reservation ${params.reservationId} for user ${params.userId}; treating as safe no-op.`,
+    );
+  }
 
   return {
-    status: String(payload.status ?? 'success'),
+    status,
     reservationId: String(payload.reservation_id ?? params.reservationId),
     amountReserved: Number(payload.amount_reserved ?? params.amountReserved),
     amountSettled: Number(payload.amount_settled ?? clampedUsage),
@@ -648,9 +755,16 @@ export async function cancelCreditReservation(params: {
   }
 
   const payload = data as Record<string, unknown>;
+  const status = String(payload.status ?? 'success');
+
+  if (status === 'already_expired' || status === 'expired') {
+    logger.warn(
+      `Attempted to settle expired/already-swept reservation ${params.reservationId} for user ${params.userId}; treating as safe no-op.`,
+    );
+  }
 
   return {
-    status: String(payload.status ?? 'success'),
+    status,
     reservationId: String(payload.reservation_id ?? params.reservationId),
     amountReserved: Number(payload.amount_reserved ?? 0),
     amountRefunded: Number(payload.amount_refunded ?? 0),
@@ -658,6 +772,8 @@ export async function cancelCreditReservation(params: {
     reservedBalance: Number(payload.reserved_balance ?? 0),
   };
 }
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function recordAiAuditLog(params: {
   userId: string;
@@ -675,6 +791,7 @@ export async function recordAiAuditLog(params: {
   durationMs: number;
   statusCode: number;
   errorCode?: string | null;
+  refundReason?: string | null;
   internalErrorDetails?: string | null;
   request?: Request;
   context?: unknown;
@@ -698,9 +815,13 @@ export async function recordAiAuditLog(params: {
         ? Math.max(0, Math.round(params.cacheMissTokens))
         : Math.max(0, promptTokens - cacheHitTokens);
 
-    await supabase.from('api_audit_logs').insert({
+    const rawConversationId = params.conversationId?.trim() || null;
+    const uuidConversationId = rawConversationId && UUID_REGEX.test(rawConversationId) ? rawConversationId : null;
+
+    const buildAuditRow = (resolvedConversationUuid: string | null) => ({
       user_id: params.userId,
-      conversation_id: params.conversationId ?? null,
+      conversation_id: resolvedConversationUuid,
+      client_conversation_id: rawConversationId,
       turn_id: params.turnId ?? null,
       endpoint: params.endpoint,
       provider: params.provider,
@@ -714,10 +835,19 @@ export async function recordAiAuditLog(params: {
       duration_ms: Math.max(0, Math.round(params.durationMs)),
       status_code: params.statusCode,
       error_code: params.errorCode ?? null,
+      refund_reason: params.refundReason ?? null,
       internal_error_details: params.internalErrorDetails ? params.internalErrorDetails.slice(0, 1000) : null,
       ip_address: ipAddress,
       user_agent: userAgent,
     });
+
+    const insertRes = await supabase.from('api_audit_logs').insert(buildAuditRow(uuidConversationId));
+    const insertError = (insertRes as { error?: { code?: string; message?: string } | null } | undefined)?.error;
+
+    if (insertError && uuidConversationId && (insertError.code === '22P02' || insertError.code === '23503')) {
+      // Unsynced cloud UUID must not drop the audit log entry; preserve client_conversation_id while clearing FK.
+      await supabase.from('api_audit_logs').insert(buildAuditRow(null));
+    }
   } catch (error) {
     logger.warn('Failed to write api_audit_logs entry', error instanceof Error ? error.message : String(error));
   }
@@ -821,6 +951,7 @@ export function buildAutoPilotMarginDetails(params: {
 
 export async function recordContinuationAuditLog(params: {
   userId: string;
+  conversationId?: string | null;
   turnId: string;
   tier: AutoPilotTier;
   planTier?: PlanTier;
@@ -870,6 +1001,7 @@ export async function recordContinuationAuditLog(params: {
 
   await recordAiAuditLog({
     userId: params.userId,
+    conversationId: params.conversationId,
     turnId: params.turnId,
     endpoint: params.endpoint,
     provider: params.provider,
@@ -938,6 +1070,7 @@ export async function createCreditReservationSession(params: {
   let activeTurnId: string | null = params.turnId ?? null;
   let inputTokens = 0;
   let outputTokens = 0;
+  let mainOutputTokens = 0;
   let cacheReadTokens = 0;
   let cacheMissTokens = 0;
   let hasCacheReadMetrics = false;
@@ -1007,12 +1140,21 @@ export async function createCreditReservationSession(params: {
     get cancelled() {
       return cancelled;
     },
+    get mainOutputTokens() {
+      return mainOutputTokens;
+    },
     setTurnId(turnId) {
       activeTurnId = turnId ?? null;
     },
     addUsage(usage) {
       inputTokens += Math.max(0, Number(usage.inputTokens ?? 0) || 0);
-      outputTokens += Math.max(0, Number(usage.outputTokens ?? 0) || 0);
+
+      const outTok = Math.max(0, Number(usage.outputTokens ?? 0) || 0);
+      outputTokens += outTok;
+
+      if (!usage.telemetryOnly) {
+        mainOutputTokens += outTok;
+      }
 
       if (typeof usage.cacheReadTokens === 'number' && Number.isFinite(usage.cacheReadTokens)) {
         hasCacheReadMetrics = true;
@@ -1101,7 +1243,13 @@ export async function createCreditReservationSession(params: {
 
       return finalizationPromise;
     },
-    async cancel(reason: string, statusCode = 500, errorCode = 'provider_error', internalErrorDetails) {
+    async cancel(
+      reason: string,
+      statusCode = 500,
+      errorCode = 'provider_error',
+      internalErrorDetails,
+      refundReason?: string,
+    ) {
       if (settled || cancelled) {
         return;
       }
@@ -1149,6 +1297,7 @@ export async function createCreditReservationSession(params: {
           durationMs: Date.now() - startedAt,
           statusCode,
           errorCode,
+          refundReason: refundReason ?? errorCode,
           internalErrorDetails: buildMarginDetails(0, internalErrorDetails),
           request: params.request,
           context: params.context,
@@ -1159,20 +1308,30 @@ export async function createCreditReservationSession(params: {
 
       await finalizationPromise;
     },
-    async finalizeOnStreamEnd(wasAborted = false) {
+    async finalizeOnStreamEnd(wasAborted = false, endReason) {
       if (settled || cancelled) {
         return null;
       }
 
-      if (totalTokens > 0 || outputTokens > 0) {
+      const decision = decideTurnSettlement({
+        mainOutputTokens,
+        endReason: endReason ?? (wasAborted ? 'aborted' : 'stop'),
+        userAborted: wasAborted,
+      });
+
+      if (decision.action === 'settle') {
         return session.settle(wasAborted ? 499 : 200);
       }
 
-      await session.cancel(
-        wasAborted ? 'Client aborted before token generation' : 'Stream ended with zero token usage',
-        wasAborted ? 499 : 500,
-        wasAborted ? 'aborted' : 'empty_stream',
-      );
+      const resolvedReason = decision.refundReason ?? (wasAborted ? 'aborted_before_output' : 'zero_main_output');
+      const statusCode = wasAborted ? 499 : 500;
+      const errorCode = wasAborted ? 'aborted' : resolvedReason;
+
+      const message = wasAborted
+        ? 'Client aborted before main output generation'
+        : `Refunded turn reservation (${resolvedReason})`;
+
+      await session.cancel(message, statusCode, errorCode, undefined, resolvedReason);
 
       return null;
     },

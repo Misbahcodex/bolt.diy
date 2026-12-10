@@ -446,10 +446,12 @@ export const ChatImpl = memo(
             nextSendIsAutoContinuationRef.current = false;
 
             const turnId = isAutoContinuation ? (activeTurnIdRef.current ?? undefined) : undefined;
+            const activeConversationId = chatId.get();
 
             return {
               ...settings,
               ...(turnId ? { turnId } : {}),
+              ...(activeConversationId ? { conversationId: activeConversationId } : {}),
               files: getChatRequestFiles(
                 workbenchStore.files.get(),
                 settings.chatMode === 'build' && settings.agentMode,

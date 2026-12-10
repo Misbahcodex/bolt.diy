@@ -1,5 +1,11 @@
 import { generateText, type UIMessage } from 'ai';
-import type { ActionFunctionArgs } from 'react-router';
+import {
+  executeGatewayGenerate,
+  getGatewayProviderOptions,
+  isManagedAiMode,
+  PUBLIC_GATEWAY_PROVIDER_LABEL,
+} from '~/lib/.server/ai-gateway';
+import { runInBackground } from '~/lib/.server/api/background';
 import {
   ApiError,
   isTokenLimitFailure,
@@ -10,6 +16,8 @@ import {
 } from '~/lib/.server/api/errors';
 import { readJsonBody } from '~/lib/.server/api/read-body';
 import { REQUEST_LIMITS, asProviderInfo, llmCallRequestSchema, parseBody } from '~/lib/.server/api/schemas';
+import { withAuthenticatedApi, type AuthenticatedRouteArgs } from '~/lib/.server/auth/guard';
+import { createCreditReservationSession, getUserPlanTier } from '~/lib/.server/billing';
 import { MAX_TOKENS, PROVIDER_COMPLETION_LIMITS, isReasoningModel } from '~/lib/.server/llm/constants';
 import { toLlmCallResponse } from '~/lib/.server/llm/llmcall-response';
 import { streamText } from '~/lib/.server/llm/stream-text';
@@ -17,14 +25,6 @@ import { getApiKeysFromCookie, getProviderSettingsFromCookie } from '~/lib/api/c
 import { LLMManager } from '~/lib/modules/llm/manager';
 import type { ModelInfo } from '~/lib/modules/llm/types';
 import { createMessage } from '~/lib/persistence/messageMigration';
-import { withAuthenticatedApi, type AuthenticatedRouteArgs } from '~/lib/.server/auth/guard';
-import {
-  executeGatewayGenerate,
-  getGatewayProviderOptions,
-  isManagedAiMode,
-  PUBLIC_GATEWAY_PROVIDER_LABEL,
-} from '~/lib/.server/ai-gateway';
-import { createCreditReservationSession } from '~/lib/.server/billing';
 import type { IProviderSetting } from '~/types/model';
 import { PROVIDER_LIST } from '~/utils/constants';
 import { createScopedLogger } from '~/utils/logger';
@@ -108,52 +108,65 @@ async function llmCallAction({ auth, context, request }: AuthenticatedRouteArgs)
   const requestId = crypto.randomUUID();
   const idempotencyKey = request.headers.get('X-Idempotency-Key')?.trim() || `llmcall:${auth.user.id}:${requestId}`;
 
-  let creditSession: Awaited<ReturnType<typeof createCreditReservationSession>> | null = null;
-
-  try {
-    creditSession = await createCreditReservationSession({
-      userId: auth.user.id,
-      endpoint: '/api/llmcall',
-      provider: managedMode ? PUBLIC_GATEWAY_PROVIDER_LABEL : body.provider?.name,
-      model: managedMode ? 'managed-auto' : body.model,
-      estimatedPromptChars: `${system ?? ''}${message}`.length,
-      idempotencyKey,
-      request,
-      context,
-    });
-  } catch (error) {
-    return toApiErrorResponse(error, PUBLIC_GATEWAY_PROVIDER_LABEL);
-  }
-
-  request.signal?.addEventListener(
-    'abort',
-    () => {
-      void creditSession?.finalizeOnStreamEnd(true);
-    },
-    { once: true },
-  );
-
   if (managedMode) {
-    if (streamOutput) {
-      try {
+    let planTier: Awaited<ReturnType<typeof getUserPlanTier>>;
+    let creditSession: Awaited<ReturnType<typeof createCreditReservationSession>> | null = null;
+    let streamReturned = false;
+
+    try {
+      planTier = await getUserPlanTier(auth.user.id, context);
+      creditSession = await createCreditReservationSession({
+        userId: auth.user.id,
+        endpoint: '/api/llmcall',
+        provider: PUBLIC_GATEWAY_PROVIDER_LABEL,
+        model: 'managed-auto',
+        estimatedPromptChars: `${system ?? ''}${message}`.length,
+        planTier,
+        idempotencyKey,
+        request,
+        context,
+      });
+    } catch (error) {
+      return toApiErrorResponse(error, PUBLIC_GATEWAY_PROVIDER_LABEL);
+    }
+
+    const activeCreditSession = creditSession;
+
+    request.signal?.addEventListener(
+      'abort',
+      () => {
+        runInBackground(context, activeCreditSession.finalizeOnStreamEnd(true, 'aborted'), 'llmcall.abort');
+      },
+      { once: true },
+    );
+
+    try {
+      if (streamOutput) {
         const result = await streamText({
           options: {
             system,
             maxRetries: 0,
             abortSignal: request.signal,
           },
-          messages: [
-            createMessage({ role: 'user', text: `${message}` }) as unknown as Omit<UIMessage, 'id'>,
-          ],
+          messages: [createMessage({ role: 'user', text: `${message}` }) as unknown as Omit<UIMessage, 'id'>],
           env: cloudflareEnv,
           userId: auth.user.id,
           endpoint: '/api/llmcall',
+          planTier,
           requestId,
           onGatewayUsage: (meta) => {
-            creditSession?.addUsage(meta);
-            void creditSession?.finalizeOnStreamEnd(meta.status === 'aborted');
+            activeCreditSession.addUsage(meta);
+
+            const endReason = meta.status === 'error' ? 'error' : meta.status === 'aborted' ? 'aborted' : 'stop';
+            runInBackground(
+              context,
+              activeCreditSession.finalizeOnStreamEnd(meta.status === 'aborted', endReason),
+              'llmcall.usage',
+            );
           },
         });
+
+        streamReturned = true;
 
         return new Response(toSafeTextStream(result.textStream), {
           status: 200,
@@ -161,20 +174,12 @@ async function llmCallAction({ auth, context, request }: AuthenticatedRouteArgs)
             'Content-Type': 'text/plain; charset=utf-8',
           },
         });
-      } catch (error: unknown) {
-        await creditSession?.cancel('LLM call stream failed', 500, 'llmcall_error', error instanceof Error ? error.message : String(error));
-        if (isTokenLimitFailure(error)) {
-          return toApiErrorResponse(toTokenLimitError(PUBLIC_GATEWAY_PROVIDER_LABEL));
-        }
-
-        return toApiErrorResponse(error, PUBLIC_GATEWAY_PROVIDER_LABEL);
       }
-    }
 
-    try {
       const generated = await executeGatewayGenerate({
         userId: auth.user.id,
         endpoint: '/api/llmcall',
+        planTier,
         requestId,
         serverEnv: cloudflareEnv,
         abortSignal: request.signal,
@@ -211,12 +216,29 @@ async function llmCallAction({ auth, context, request }: AuthenticatedRouteArgs)
         },
       });
     } catch (error: unknown) {
-      await creditSession?.cancel('LLM call generation failed', 500, 'llmcall_error', error instanceof Error ? error.message : String(error));
+      await creditSession?.cancel(
+        streamOutput ? 'LLM call stream failed' : 'LLM call generation failed',
+        error instanceof ApiError ? error.status : 500,
+        'llmcall_error',
+        error instanceof Error ? error.message : String(error),
+        'request_error',
+      );
+
       if (isTokenLimitFailure(error)) {
         return toApiErrorResponse(toTokenLimitError(PUBLIC_GATEWAY_PROVIDER_LABEL));
       }
 
       return toApiErrorResponse(error, PUBLIC_GATEWAY_PROVIDER_LABEL);
+    } finally {
+      if (!streamReturned && creditSession && !creditSession.settled && !creditSession.cancelled) {
+        await creditSession.cancel(
+          'LLM call exited before completion',
+          500,
+          'llmcall_aborted',
+          undefined,
+          'request_error',
+        );
+      }
     }
   }
 

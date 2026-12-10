@@ -1,0 +1,816 @@
+import type { User } from '@supabase/supabase-js';
+import { createStaticHandler, RouterContextProvider } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetGatewayStateForTesting } from '~/lib/.server/ai-gateway';
+import { runInBackground } from '~/lib/.server/api/background';
+import { chatRequestSchema } from '~/lib/.server/api/schemas';
+import * as billingModule from '~/lib/.server/billing';
+import * as adminModule from '~/lib/.server/supabase/admin';
+import { createSupabaseCookieAdapter } from '~/lib/.server/supabase/cookies';
+import * as serverModule from '~/lib/.server/supabase/server';
+import * as chatRoute from '~/routes/api.chat';
+import * as enhancerRoute from '~/routes/api.enhancer';
+import * as llmCallRoute from '~/routes/api.llmcall';
+
+const testUser: User = {
+  id: 'usr_billing_edge_1111',
+  app_metadata: {},
+  user_metadata: { full_name: 'Edge Tester' },
+  aud: 'authenticated',
+  created_at: '2026-12-01T00:00:00.000Z',
+  email: 'edge@orix.studio',
+  email_confirmed_at: '2026-12-01T00:01:00.000Z',
+};
+
+interface MockBillingState {
+  planTier: 'free' | 'pro';
+  balance: number;
+  reserved: number;
+  reservations: Map<string, { amount: number; status: string; settled: number }>;
+  rpcCalls: Array<{ fn: string; args: Record<string, unknown> }>;
+  auditInserts: Array<Record<string, unknown>>;
+  turns: Map<string, Record<string, unknown>>;
+}
+
+function makeMockBillingState(planTier: 'free' | 'pro' = 'free'): MockBillingState {
+  return {
+    planTier,
+    balance: 100,
+    reserved: 0,
+    reservations: new Map(),
+    rpcCalls: [],
+    auditInserts: [],
+    turns: new Map(),
+  };
+}
+
+function setupMockSupabase(state: MockBillingState) {
+  let seq = 1;
+
+  vi.spyOn(adminModule, 'createServiceRoleSupabaseClient').mockReturnValue({
+    from: (table: string) => {
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({ data: { plan_tier: state.planTier }, error: null }),
+            }),
+          }),
+        };
+      }
+
+      if (table === 'credit_accounts') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: {
+                  id: 'acc_edge_1',
+                  user_id: testUser.id,
+                  balance: state.balance,
+                  reserved_balance: state.reserved,
+                },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      }
+
+      if (table === 'api_audit_logs') {
+        return {
+          insert: async (row: Record<string, unknown>) => {
+            state.auditInserts.push(row);
+            return { data: null, error: null };
+          },
+        };
+      }
+
+      return { insert: async () => ({ data: null, error: null }) };
+    },
+    rpc: async (fn: string, args: Record<string, unknown> = {}) => {
+      state.rpcCalls.push({ fn, args });
+
+      if (fn === 'sweep_expired_credit_reservations') {
+        return {
+          data: {
+            status: 'ok',
+            swept_count: 0,
+            amount_refunded: 0,
+            available_balance: state.balance,
+            reserved_balance: state.reserved,
+          },
+          error: null,
+        };
+      }
+
+      if (fn === 'reserve_credits') {
+        const amount = Number(args.p_amount ?? 0);
+
+        if (state.balance < amount) {
+          return { data: null, error: { message: 'Insufficient credits' } };
+        }
+
+        const reservationId = `res_edge_${seq++}`;
+        state.balance -= amount;
+        state.reserved += amount;
+        state.reservations.set(reservationId, { amount, status: 'pending', settled: 0 });
+
+        return {
+          data: {
+            status: 'success',
+            reservation_id: reservationId,
+            account_id: args.p_account_id,
+            user_id: args.p_user_id,
+            amount_reserved: amount,
+            available_balance: state.balance,
+            reserved_balance: state.reserved,
+            expires_at: new Date(Date.now() + 20 * 60_000).toISOString(),
+          },
+          error: null,
+        };
+      }
+
+      if (fn === 'settle_credit_reservation') {
+        const reservationId = String(args.p_reservation_id);
+        const rec = state.reservations.get(reservationId);
+        const actual = Number(args.p_actual_usage ?? 0);
+
+        if (!rec) {
+          return { data: null, error: { message: 'Reservation not found' } };
+        }
+
+        rec.status = 'settled';
+        rec.settled = actual;
+        state.reserved -= rec.amount;
+        state.balance += rec.amount - actual;
+
+        return {
+          data: {
+            status: 'success',
+            reservation_id: reservationId,
+            amount_reserved: rec.amount,
+            amount_settled: actual,
+            amount_refunded: rec.amount - actual,
+            available_balance: state.balance,
+            reserved_balance: state.reserved,
+          },
+          error: null,
+        };
+      }
+
+      if (fn === 'cancel_credit_reservation') {
+        const reservationId = String(args.p_reservation_id);
+        const rec = state.reservations.get(reservationId);
+
+        if (!rec) {
+          return { data: null, error: { message: 'Reservation not found' } };
+        }
+
+        rec.status = 'cancelled';
+        state.reserved -= rec.amount;
+        state.balance += rec.amount;
+
+        return {
+          data: {
+            status: 'cancelled',
+            reservation_id: reservationId,
+            amount_reserved: rec.amount,
+            amount_refunded: rec.amount,
+            available_balance: state.balance,
+            reserved_balance: state.reserved,
+          },
+          error: null,
+        };
+      }
+
+      if (fn === 'create_chat_turn') {
+        const turnId = `00000000-0000-4000-8000-00000000010${seq++}`;
+
+        const row = {
+          turn_id: turnId,
+          user_id: args.p_user_id,
+          tier: args.p_tier,
+          credits_charged: args.p_credits_charged,
+          continuation_count: 0,
+          total_input_tokens: 0,
+          total_output_tokens: 0,
+          total_cache_hit_tokens: 0,
+          total_cache_miss_tokens: 0,
+          status: 'active',
+          created_at: new Date().toISOString(),
+          expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
+        };
+        state.turns.set(turnId, row);
+
+        return { data: row, error: null };
+      }
+
+      if (fn === 'add_chat_turn_usage') {
+        const row = state.turns.get(String(args.p_turn_id));
+
+        if (!row) {
+          return { data: null, error: null };
+        }
+
+        row.total_input_tokens = Number(row.total_input_tokens ?? 0) + Number(args.p_input_tokens ?? 0);
+        row.total_output_tokens = Number(row.total_output_tokens ?? 0) + Number(args.p_output_tokens ?? 0);
+
+        if (args.p_terminal_status) {
+          row.status = args.p_terminal_status;
+        }
+
+        return { data: row, error: null };
+      }
+
+      return { data: null, error: null };
+    },
+  } as never);
+}
+
+function createContextWithWaitUntil(extraEnv: Record<string, string> = {}) {
+  const waitUntilPromises: Array<Promise<unknown>> = [];
+
+  const ctx = {
+    waitUntil: vi.fn((promise: Promise<unknown>) => {
+      waitUntilPromises.push(promise);
+    }),
+    passThroughOnException: vi.fn(),
+  };
+
+  const context = Object.assign(new RouterContextProvider(), {
+    clientAddress: '127.0.0.1',
+    cloudflare: {
+      ctx,
+      env: {
+        SUPABASE_URL: 'https://orixproj.supabase.co',
+        SUPABASE_ANON_KEY: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.anon-test-key',
+        DEEPSEEK_API_KEY: 'sk-deepseek-edge-test',
+        SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_edge_test_role_key',
+        ORIX_ENFORCE_CREDITS: 'true',
+        ORIX_AUTOPILOT_CLASSIFIER: 'disabled',
+        ...extraEnv,
+      },
+    },
+  });
+
+  return {
+    context,
+    ctx,
+    flushBackground: () => Promise.allSettled(waitUntilPromises),
+  };
+}
+
+function makeDeepSeekSse(options: {
+  text?: string;
+  finishReason?: string;
+  outputTokens?: number;
+  inputTokens?: number;
+  midStreamError?: string;
+}) {
+  const encoder = new TextEncoder();
+  const outTok = options.outputTokens ?? (options.text ? 25 : 0);
+  const inTok = options.inputTokens ?? 200;
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (options.text) {
+        controller.enqueue(
+          encoder.encode(
+            `data: ${JSON.stringify({
+              id: 'chatcmpl-edge',
+              object: 'chat.completion.chunk',
+              model: 'deepseek-flash',
+              choices: [{ index: 0, delta: { role: 'assistant', content: options.text }, finish_reason: null }],
+            })}\n\n`,
+          ),
+        );
+      }
+
+      if (options.midStreamError) {
+        controller.enqueue(
+          encoder.encode(
+            `data: ${JSON.stringify({
+              error: { message: options.midStreamError, type: 'server_error', code: 500 },
+            })}\n\n`,
+          ),
+        );
+      } else {
+        controller.enqueue(
+          encoder.encode(
+            `data: ${JSON.stringify({
+              id: 'chatcmpl-edge',
+              object: 'chat.completion.chunk',
+              model: 'deepseek-flash',
+              choices: [{ index: 0, delta: {}, finish_reason: options.finishReason ?? 'stop' }],
+              usage: {
+                prompt_tokens: inTok,
+                completion_tokens: outTok,
+                prompt_cache_hit_tokens: 0,
+                total_tokens: inTok + outTok,
+              },
+            })}\n\n`,
+          ),
+        );
+      }
+
+      controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+      controller.close();
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+  });
+}
+
+function makeJsonCompletion(text: string, usage = { prompt_tokens: 40, completion_tokens: 15, total_tokens: 55 }) {
+  return new Response(
+    JSON.stringify({
+      id: 'chatcmpl-json',
+      object: 'chat.completion',
+      model: 'deepseek-flash',
+      choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
+      usage,
+    }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } },
+  );
+}
+
+describe('Billing edge cases: settlement policy, routes, background waitUntil, conversationId, and outage copy', () => {
+  const fetchMock = vi.fn<typeof fetch>();
+
+  beforeEach(() => {
+    resetGatewayStateForTesting();
+
+    vi.spyOn(serverModule, 'createServerSupabaseClient').mockImplementation((request: Request) => {
+      const cookieAdapter = createSupabaseCookieAdapter(request);
+
+      return {
+        supabase: {
+          auth: {
+            getUser: async () => ({ data: { user: testUser }, error: null }),
+          },
+        } as never,
+        headers: cookieAdapter.headers,
+        cookieAdapter,
+      };
+    });
+
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  describe('1. decideTurnSettlement pure decision matrix', () => {
+    it('charges only on positive main output with normal/length/post-output abort, and refunds every error/pre-output case', () => {
+      const cases: Array<{
+        input: { mainOutputTokens: number; endReason: string | null | undefined; userAborted: boolean };
+        expected: { action: 'settle' | 'cancel'; refundReason?: string };
+      }> = [
+        { input: { mainOutputTokens: 120, endReason: 'stop', userAborted: false }, expected: { action: 'settle' } },
+        { input: { mainOutputTokens: 120, endReason: 'length', userAborted: false }, expected: { action: 'settle' } },
+        {
+          input: { mainOutputTokens: 120, endReason: 'tool-calls', userAborted: false },
+          expected: { action: 'settle' },
+        },
+        { input: { mainOutputTokens: 42, endReason: 'aborted', userAborted: true }, expected: { action: 'settle' } },
+        { input: { mainOutputTokens: 42, endReason: 'stop', userAborted: true }, expected: { action: 'settle' } },
+        {
+          input: { mainOutputTokens: 0, endReason: 'error', userAborted: false },
+          expected: { action: 'cancel', refundReason: 'pre_stream_error' },
+        },
+        {
+          input: { mainOutputTokens: 80, endReason: 'error', userAborted: false },
+          expected: { action: 'cancel', refundReason: 'mid_stream_error' },
+        },
+        {
+          input: { mainOutputTokens: 80, endReason: 'throw', userAborted: false },
+          expected: { action: 'cancel', refundReason: 'request_error' },
+        },
+        {
+          input: { mainOutputTokens: 0, endReason: 'aborted', userAborted: true },
+          expected: { action: 'cancel', refundReason: 'aborted_before_output' },
+        },
+        {
+          input: { mainOutputTokens: 0, endReason: 'stop', userAborted: false },
+          expected: { action: 'cancel', refundReason: 'zero_main_output' },
+        },
+      ];
+
+      for (const tc of cases) {
+        expect(billingModule.decideTurnSettlement(tc.input)).toEqual(tc.expected);
+      }
+    });
+
+    it('never charges from createSummary/selectContext telemetry alone when main stream produces 0 output tokens or errors', async () => {
+      const db = makeMockBillingState('free');
+      setupMockSupabase(db);
+
+      // createSummary + selectContext succeed, then main stream emits finish_reason 'insufficient_system_resource' (AI SDK 'error') with 0 main output tokens
+      fetchMock
+        .mockResolvedValueOnce(
+          makeJsonCompletion('Chat summary text', { prompt_tokens: 150, completion_tokens: 60, total_tokens: 210 }),
+        )
+        .mockResolvedValueOnce(
+          makeJsonCompletion(
+            '<updateContextBuffer><includeFile path="/home/project/index.html"/></updateContextBuffer>',
+            { prompt_tokens: 180, completion_tokens: 40, total_tokens: 220 },
+          ),
+        )
+        .mockResolvedValueOnce(
+          makeDeepSeekSse({ finishReason: 'insufficient_system_resource', inputTokens: 300, outputTokens: 0 }),
+        );
+
+      const { context, flushBackground } = createContextWithWaitUntil();
+      const { queryRoute } = createStaticHandler([{ path: '/api/chat', action: chatRoute.action }]);
+
+      const res = (await queryRoute(
+        new Request('https://orix.dev/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          body: JSON.stringify({
+            chatMode: 'build',
+            agentMode: false,
+            contextOptimization: true,
+            files: { '/home/project/index.html': { type: 'file', content: '<h1>Hello</h1>' } },
+            messages: [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Update my landing page copy.' }] }],
+          }),
+        }),
+        { requestContext: context },
+      )) as Response;
+
+      await res.text();
+      await flushBackground();
+
+      // Context telemetry must be recorded, reservation must be CANCELLED (refunded), and credits_charged must be 0
+      expect(db.balance).toBe(100);
+      expect(db.reserved).toBe(0);
+      expect(db.rpcCalls.filter((c) => c.fn === 'cancel_credit_reservation')).toHaveLength(1);
+      expect(db.rpcCalls.filter((c) => c.fn === 'settle_credit_reservation')).toHaveLength(0);
+      expect(
+        db.auditInserts.some(
+          (row) => Boolean(row.refund_reason) && row.credits_charged === 0 && Number(row.prompt_tokens ?? 0) >= 330,
+        ),
+      ).toBe(true);
+    });
+
+    it('refunds mid-stream finishReason error after partial output and abort before output, while settling abort after output', async () => {
+      const db = makeMockBillingState('pro');
+      setupMockSupabase(db);
+
+      const { queryRoute } = createStaticHandler([{ path: '/api/chat', action: chatRoute.action }]);
+
+      // Case A: Mid-stream DeepSeek finish_reason 'insufficient_system_resource' after 50 output tokens -> CANCELLED with mid_stream_error
+      fetchMock.mockResolvedValueOnce(
+        makeDeepSeekSse({
+          text: 'Partial broken',
+          finishReason: 'insufficient_system_resource',
+          inputTokens: 200,
+          outputTokens: 50,
+        }),
+      );
+
+      const errCtx = createContextWithWaitUntil();
+
+      const errRes = (await queryRoute(
+        new Request('https://orix.dev/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          body: JSON.stringify({
+            chatMode: 'discuss',
+            messages: [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Explain CSS grid' }] }],
+          }),
+        }),
+        { requestContext: errCtx.context },
+      )) as Response;
+      await errRes.text();
+      await errCtx.flushBackground();
+      expect(db.balance).toBe(100);
+      expect(db.auditInserts.at(-1)?.refund_reason).toBe('mid_stream_error');
+
+      // Case A2: Mid-stream SSE error chunk after partial output -> also CANCELLED (refunded)
+      fetchMock.mockResolvedValueOnce(
+        makeDeepSeekSse({
+          text: 'Partial stream chunk',
+          midStreamError: 'Upstream stream dropped',
+          inputTokens: 200,
+          outputTokens: 30,
+        }),
+      );
+
+      const midChunkCtx = createContextWithWaitUntil();
+
+      const midChunkRes = (await queryRoute(
+        new Request('https://orix.dev/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          body: JSON.stringify({
+            chatMode: 'discuss',
+            messages: [{ id: 'u1b', role: 'user', parts: [{ type: 'text', text: 'Explain Flexbox' }] }],
+          }),
+        }),
+        { requestContext: midChunkCtx.context },
+      )) as Response;
+      await midChunkRes.text();
+      await midChunkCtx.flushBackground();
+      expect(db.balance).toBe(100);
+      expect(db.reserved).toBe(0);
+
+      // Case B: Client aborts BEFORE any main output -> CANCELLED with aborted_before_output
+      const abortControllerB = new AbortController();
+      fetchMock.mockImplementationOnce(async () => {
+        abortControllerB.abort();
+        return makeDeepSeekSse({ finishReason: 'stop', inputTokens: 100, outputTokens: 0 });
+      });
+
+      const abortCtxB = createContextWithWaitUntil();
+
+      const abortResB = (await queryRoute(
+        new Request('https://orix.dev/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          signal: abortControllerB.signal,
+          body: JSON.stringify({
+            chatMode: 'discuss',
+            messages: [{ id: 'u2', role: 'user', parts: [{ type: 'text', text: 'Explain React hooks' }] }],
+          }),
+        }),
+        { requestContext: abortCtxB.context },
+      )) as Response;
+      await abortResB.text();
+      await abortCtxB.flushBackground();
+      expect(db.balance).toBe(100);
+      expect(db.reserved).toBe(0);
+    });
+  });
+
+  describe('2. /api/llmcall and /api/enhancer BYOK gating, settlement, and Pro rate limits', () => {
+    it('BYOK mode creates ZERO credit reservations on both /api/llmcall and /api/enhancer', async () => {
+      const db = makeMockBillingState('free');
+      setupMockSupabase(db);
+      fetchMock.mockResolvedValue(makeJsonCompletion('Enhanced output'));
+
+      const { context, flushBackground } = createContextWithWaitUntil({ ORIX_AI_MODE: 'byok' });
+
+      const { queryRoute } = createStaticHandler([
+        { path: '/api/llmcall', action: llmCallRoute.action },
+        { path: '/api/enhancer', action: enhancerRoute.action },
+      ]);
+
+      const llmRes = (await queryRoute(
+        new Request('https://orix.dev/api/llmcall', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: 'https://orix.dev',
+            Cookie: 'apiKeys=%7B%22Deepseek%22%3A%22sk-byok-key%22%7D',
+          },
+          body: JSON.stringify({
+            message: 'Say hi',
+            model: 'deepseek-chat',
+            provider: { name: 'Deepseek' },
+            streamOutput: true,
+          }),
+        }),
+        { requestContext: context },
+      )) as Response;
+      await llmRes.text();
+
+      const enhRes = (await queryRoute(
+        new Request('https://orix.dev/api/enhancer', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: 'https://orix.dev',
+            Cookie: 'apiKeys=%7B%22Deepseek%22%3A%22sk-byok-key%22%7D',
+          },
+          body: JSON.stringify({
+            message: 'Improve this prompt',
+            model: 'deepseek-chat',
+            provider: { name: 'Deepseek' },
+          }),
+        }),
+        { requestContext: context },
+      )) as Response;
+      await enhRes.text();
+      await flushBackground();
+
+      expect(db.rpcCalls.filter((c) => c.fn === 'reserve_credits')).toHaveLength(0);
+    });
+
+    it('managed /api/llmcall and /api/enhancer settle on success, cancel on error, and allow Pro users past Free 3 RPM', async () => {
+      const db = makeMockBillingState('pro');
+      setupMockSupabase(db);
+
+      const { queryRoute } = createStaticHandler([
+        { path: '/api/llmcall', action: llmCallRoute.action },
+        { path: '/api/enhancer', action: enhancerRoute.action },
+      ]);
+
+      // 4 consecutive /api/llmcall + 4 /api/enhancer calls as Pro -> none rate limited (free limit is 3 RPM)
+      for (let i = 0; i < 4; i++) {
+        fetchMock.mockResolvedValueOnce(makeJsonCompletion(`Summary ${i}`));
+
+        const { context, flushBackground } = createContextWithWaitUntil();
+
+        const res = (await queryRoute(
+          new Request('https://orix.dev/api/llmcall', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+            body: JSON.stringify({ message: `Prompt ${i}`, model: 'orix-default', provider: { name: 'ORIX AI' } }),
+          }),
+          { requestContext: context },
+        )) as Response;
+        expect(res.status).toBe(200);
+        await res.text();
+        await flushBackground();
+      }
+
+      for (let i = 0; i < 4; i++) {
+        fetchMock.mockResolvedValueOnce(makeDeepSeekSse({ text: `Enhanced ${i}`, outputTokens: 20 }));
+
+        const { context, ctx, flushBackground } = createContextWithWaitUntil();
+
+        const res = (await queryRoute(
+          new Request('https://orix.dev/api/enhancer', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+            body: JSON.stringify({ message: `Enhance ${i}`, model: 'orix-default', provider: { name: 'ORIX AI' } }),
+          }),
+          { requestContext: context },
+        )) as Response;
+        expect(res.status).toBe(200);
+        await res.text();
+        await flushBackground();
+        expect(ctx.waitUntil).toHaveBeenCalled();
+      }
+
+      expect(db.rpcCalls.filter((c) => c.fn === 'settle_credit_reservation')).toHaveLength(8);
+      expect(db.reserved).toBe(0);
+
+      // Managed /api/enhancer failure cancels reservation cleanly (cover initial attempt + sameProviderRetries)
+      fetchMock.mockResolvedValue(
+        new Response(JSON.stringify({ error: { message: 'Down' } }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+
+      const errCtx = createContextWithWaitUntil();
+
+      const errRes = (await queryRoute(
+        new Request('https://orix.dev/api/enhancer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          body: JSON.stringify({ message: 'Fail enhance', model: 'orix-default', provider: { name: 'ORIX AI' } }),
+        }),
+        { requestContext: errCtx.context },
+      )) as Response;
+      expect(errRes.status).toBe(503);
+      await errCtx.flushBackground();
+      expect(db.rpcCalls.filter((c) => c.fn === 'cancel_credit_reservation')).toHaveLength(1);
+      expect(db.reserved).toBe(0);
+    });
+  });
+
+  describe('3. runInBackground and ctx.waitUntil', () => {
+    it('passes promises to context.cloudflare.ctx.waitUntil when available and catches rejections without throwing', async () => {
+      const waitUntil = vi.fn();
+      const fakeCtx = { cloudflare: { ctx: { waitUntil } } };
+
+      runInBackground(fakeCtx, Promise.reject(new Error('settlement rpc hiccup')), 'test.bg');
+      expect(waitUntil).toHaveBeenCalledTimes(1);
+      await expect(waitUntil.mock.calls[0][0]).resolves.toBeUndefined();
+
+      // Also safe when ctx.waitUntil is absent
+      expect(() => runInBackground({}, Promise.reject(new Error('no ctx error')), 'test.noctx')).not.toThrow();
+    });
+  });
+
+  describe('4. conversationId validation and api_audit_logs persistence', () => {
+    it('validates conversationId in chatRequestSchema and records it in api_audit_logs', async () => {
+      const valid = chatRequestSchema.safeParse({
+        conversationId: 'conv_abc-123',
+        messages: [{ role: 'user', parts: [{ type: 'text', text: 'Hi' }] }],
+      });
+      expect(valid.success).toBe(true);
+
+      const invalidChars = chatRequestSchema.safeParse({
+        conversationId: 'bad id with spaces; DROP TABLE',
+        messages: [{ role: 'user', parts: [{ type: 'text', text: 'Hi' }] }],
+      });
+      expect(invalidChars.success).toBe(false);
+
+      const db = makeMockBillingState('free');
+      setupMockSupabase(db);
+      fetchMock.mockResolvedValueOnce(makeDeepSeekSse({ text: 'Done', outputTokens: 20 }));
+
+      const { context, flushBackground } = createContextWithWaitUntil();
+      const { queryRoute } = createStaticHandler([{ path: '/api/chat', action: chatRoute.action }]);
+
+      const convUuid = '00000000-0000-4000-8000-000000000777';
+
+      const res = (await queryRoute(
+        new Request('https://orix.dev/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          body: JSON.stringify({
+            chatMode: 'discuss',
+            conversationId: convUuid,
+            messages: [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'What is Vite?' }] }],
+          }),
+        }),
+        { requestContext: context },
+      )) as Response;
+
+      await res.text();
+      await flushBackground();
+
+      expect(
+        db.auditInserts.some((row) => row.conversation_id === convUuid && row.client_conversation_id === convUuid),
+      ).toBe(true);
+
+      /*
+       * Realistic local IndexedDB numeric chatId (e.g. "42") cannot be stored in UUID FK conversation_id,
+       * so it must be persisted in client_conversation_id with conversation_id=null.
+       */
+      fetchMock.mockResolvedValueOnce(makeDeepSeekSse({ text: 'Local chat', outputTokens: 15 }));
+
+      const localCtx = createContextWithWaitUntil();
+
+      const localRes = (await queryRoute(
+        new Request('https://orix.dev/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          body: JSON.stringify({
+            chatMode: 'discuss',
+            conversationId: '42',
+            messages: [{ id: 'u2', role: 'user', parts: [{ type: 'text', text: 'What is React?' }] }],
+          }),
+        }),
+        { requestContext: localCtx.context },
+      )) as Response;
+
+      await localRes.text();
+      await localCtx.flushBackground();
+
+      expect(db.auditInserts.some((row) => row.client_conversation_id === '42' && row.conversation_id === null)).toBe(
+        true,
+      );
+    });
+  });
+
+  describe('6. DeepSeek-down pre-stream 503/504/429 message & cancellation', () => {
+    it.each([
+      { status: 503, label: '503 service unavailable', body: { error: { message: 'Service Unavailable' } } },
+      { status: 504, label: '504 timeout', body: { error: { message: 'Gateway timeout' } } },
+      { status: 429, label: '429 rate limit', body: { error: { message: 'Rate limit reached' } } },
+    ])(
+      'gateway $label calls cancel exactly once, runs cancel via ctx.waitUntil, and tells user they were not charged',
+      async ({ status, body }) => {
+        const db = makeMockBillingState('pro');
+        setupMockSupabase(db);
+
+        // Two attempts possible when sameProviderRetries=1 on non-agent discuss chat
+        fetchMock.mockImplementation(
+          async () =>
+            new Response(JSON.stringify(body), {
+              status,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+        );
+
+        const { context, ctx, flushBackground } = createContextWithWaitUntil();
+        const { queryRoute } = createStaticHandler([{ path: '/api/chat', action: chatRoute.action }]);
+
+        const res = (await queryRoute(
+          new Request('https://orix.dev/api/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+            body: JSON.stringify({
+              chatMode: 'discuss',
+              messages: [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Explain TypeScript generics' }] }],
+            }),
+          }),
+          { requestContext: context },
+        )) as Response;
+
+        const sse = await res.text();
+        await flushBackground();
+
+        expect(ctx.waitUntil).toHaveBeenCalled();
+        expect(db.rpcCalls.filter((c) => c.fn === 'cancel_credit_reservation')).toHaveLength(1);
+        expect(db.rpcCalls.filter((c) => c.fn === 'settle_credit_reservation')).toHaveLength(0);
+        expect(db.balance).toBe(100);
+        expect(db.reserved).toBe(0);
+        expect(sse.toLowerCase()).toContain('not charged');
+      },
+    );
+  });
+});

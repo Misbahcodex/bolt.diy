@@ -21,9 +21,12 @@ export {
   type PlanTierId,
 } from './subscriptions';
 export {
+  CREDIT_RESERVATION_SWEEP_GRACE_SECONDS,
+  CREDIT_RESERVATION_TTL_MINUTES,
   buildAutoPilotMarginDetails,
   cancelCreditReservation,
   createCreditReservationSession,
+  decideTurnSettlement,
   ensureMinimumCreditBalance,
   getCreditSummaryForUser,
   getUserPlanTier,
@@ -39,6 +42,9 @@ export {
   type CreditSettlementResult,
   type CreditTransactionEntry,
   type CreditUsageLogEntry,
+  type TurnEndReason,
+  type TurnSettlementDecision,
+  type TurnSettlementDecisionInput,
   type UserCreditsPayload,
 } from './credits';
 export {

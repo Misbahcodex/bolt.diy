@@ -1,10 +1,11 @@
 import type { UIMessage } from 'ai';
 import { isManagedAiMode, PUBLIC_GATEWAY_PROVIDER_LABEL } from '~/lib/.server/ai-gateway';
-import { withAuthenticatedApi, type AuthenticatedRouteArgs } from '~/lib/.server/auth/guard';
-import { createCreditReservationSession } from '~/lib/.server/billing';
+import { runInBackground } from '~/lib/.server/api/background';
 import { ApiError, toApiErrorResponse, toMissingCredentialError } from '~/lib/.server/api/errors';
 import { readJsonBody } from '~/lib/.server/api/read-body';
 import { REQUEST_LIMITS, enhancerRequestSchema, parseBody } from '~/lib/.server/api/schemas';
+import { withAuthenticatedApi, type AuthenticatedRouteArgs } from '~/lib/.server/auth/guard';
+import { createCreditReservationSession, getUserPlanTier } from '~/lib/.server/billing';
 import { streamText } from '~/lib/.server/llm/stream-text';
 import { getApiKeysFromCookie, getProviderSettingsFromCookie } from '~/lib/api/cookies';
 import { createMessage } from '~/lib/persistence/messageMigration';
@@ -32,9 +33,8 @@ async function enhancerAction({ auth, context, request }: AuthenticatedRouteArgs
   const cloudflareEnv = (context as unknown as { cloudflare?: { env?: Env } })?.cloudflare?.env;
   const managedMode = isManagedAiMode(cloudflareEnv);
   const { message, model } = body;
-  const providerName = managedMode
-    ? PUBLIC_GATEWAY_PROVIDER_LABEL
-    : (body.provider?.name ?? '');
+
+  const providerName = managedMode ? PUBLIC_GATEWAY_PROVIDER_LABEL : (body.provider?.name ?? '');
 
   if (!managedMode && (!model || !providerName)) {
     return toApiErrorResponse(
@@ -51,27 +51,37 @@ async function enhancerAction({ auth, context, request }: AuthenticatedRouteArgs
   const providerSettings = managedMode ? {} : getProviderSettingsFromCookie(cookieHeader);
   const requestId = crypto.randomUUID();
   const idempotencyKey = request.headers.get('X-Idempotency-Key')?.trim() || `enhancer:${auth.user.id}:${requestId}`;
+
   let creditSession: Awaited<ReturnType<typeof createCreditReservationSession>> | null = null;
+  let streamReturned = false;
 
   try {
-    creditSession = await createCreditReservationSession({
-      userId: auth.user.id,
-      endpoint: '/api/enhancer',
-      provider: providerName || PUBLIC_GATEWAY_PROVIDER_LABEL,
-      model: managedMode ? 'managed-auto' : model || 'byok',
-      estimatedPromptChars: message.length,
-      idempotencyKey,
-      request,
-      context,
-    });
+    let planTier: Awaited<ReturnType<typeof getUserPlanTier>> | undefined;
 
-    request.signal?.addEventListener(
-      'abort',
-      () => {
-        void creditSession?.finalizeOnStreamEnd(true);
-      },
-      { once: true },
-    );
+    if (managedMode) {
+      planTier = await getUserPlanTier(auth.user.id, context);
+      creditSession = await createCreditReservationSession({
+        userId: auth.user.id,
+        endpoint: '/api/enhancer',
+        provider: providerName || PUBLIC_GATEWAY_PROVIDER_LABEL,
+        model: 'managed-auto',
+        estimatedPromptChars: message.length,
+        planTier,
+        idempotencyKey,
+        request,
+        context,
+      });
+
+      const activeCreditSession = creditSession;
+
+      request.signal?.addEventListener(
+        'abort',
+        () => {
+          runInBackground(context, activeCreditSession.finalizeOnStreamEnd(true, 'aborted'), 'enhancer.abort');
+        },
+        { once: true },
+      );
+    }
 
     const userPromptContent = stripIndents`
             You are a professional prompt engineer specializing in crafting precise, effective prompts.
@@ -106,7 +116,9 @@ async function enhancerAction({ auth, context, request }: AuthenticatedRouteArgs
       messages: [
         createMessage({
           role: 'user',
-          text: managedMode ? userPromptContent : `[Model: ${model}]\n\n[Provider: ${providerName}]\n\n${userPromptContent}`,
+          text: managedMode
+            ? userPromptContent
+            : `[Model: ${model}]\n\n[Provider: ${providerName}]\n\n${userPromptContent}`,
         }) as unknown as Omit<UIMessage, 'id'>,
       ],
       env: cloudflareEnv,
@@ -114,11 +126,27 @@ async function enhancerAction({ auth, context, request }: AuthenticatedRouteArgs
       providerSettings,
       userId: auth.user.id,
       endpoint: '/api/enhancer',
+      ...(planTier ? { planTier } : {}),
       requestId,
-      onGatewayUsage: (meta) => {
-        creditSession?.addUsage(meta);
-        void creditSession?.finalizeOnStreamEnd(meta.status === 'aborted');
-      },
+      ...(managedMode
+        ? {
+            onGatewayUsage: (meta) => {
+              if (!creditSession) {
+                return;
+              }
+
+              const activeCreditSession = creditSession;
+              activeCreditSession.addUsage(meta);
+
+              const endReason = meta.status === 'error' ? 'error' : meta.status === 'aborted' ? 'aborted' : 'stop';
+              runInBackground(
+                context,
+                activeCreditSession.finalizeOnStreamEnd(meta.status === 'aborted', endReason),
+                'enhancer.usage',
+              );
+            },
+          }
+        : {}),
       options: {
         abortSignal: request.signal,
         system:
@@ -128,6 +156,7 @@ async function enhancerAction({ auth, context, request }: AuthenticatedRouteArgs
 
     // Encode string text stream chunks to Uint8Array bytes for Node/Web Response compatibility
     const byteStream = result.textStream.pipeThrough(new TextEncoderStream());
+    streamReturned = true;
 
     return new Response(byteStream, {
       status: 200,
@@ -145,6 +174,7 @@ async function enhancerAction({ auth, context, request }: AuthenticatedRouteArgs
         : 500,
       'enhancer_error',
       error instanceof Error ? error.message : String(error),
+      'request_error',
     );
 
     if (error instanceof Error && error.message?.includes('API key')) {
@@ -152,5 +182,15 @@ async function enhancerAction({ auth, context, request }: AuthenticatedRouteArgs
     }
 
     return toApiErrorResponse(error, providerName);
+  } finally {
+    if (!streamReturned && creditSession && !creditSession.settled && !creditSession.cancelled) {
+      await creditSession.cancel(
+        'Prompt enhancer exited before streaming',
+        500,
+        'enhancer_aborted',
+        undefined,
+        'request_error',
+      );
+    }
   }
 }
