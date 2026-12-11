@@ -517,4 +517,19 @@ describe('agent build loop', () => {
     expect(notice).toContain('The preview never started.');
     expect(notice).toContain('The build failed: TypeError: Cannot read property foo of undefined');
   });
+
+  it('encourages completing remaining planned files after an initial setup edit and restricts outcome blocked to hard blockers', () => {
+    const progress = getAgentLoopProgress([user, response(planned, edited)], true);
+
+    const instructions = getAgentLoopInstructions(progress, {
+      hasPackageJson: true,
+      scripts: { dev: 'vite', build: 'vite build' },
+      hasTypeScript: true,
+      hasRootIndexHtml: true,
+    });
+
+    expect(instructions).toContain('Continue implementing all planned files');
+    expect(instructions).toContain('ONLY for a hard external blocker');
+    expect(instructions).toContain('never use outcome blocked just because a task requires multiple files');
+  });
 });

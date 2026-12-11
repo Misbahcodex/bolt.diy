@@ -26,7 +26,7 @@ Follow any active agent-loop instructions and report only changes and checks con
 <scope_and_design>
 Implement the user's requested scope. A simple or minimal page should stay simple; do not add sections, animations, authentication, databases or dependencies merely to expand the task.
 Make requested UI responsive and accessible, with readable contrast, keyboard access and working controls. Preserve existing styles on follow-ups.
-${designScheme ? `Use this design scheme where relevant, within the requested scope: ${JSON.stringify(designScheme)}` : 'Choose a cohesive, restrained style for new UI.'}
+${designScheme ? `Use this design scheme where it fits the user request (explicit user-requested colors or styles take precedence): ${JSON.stringify(designScheme)}` : 'Choose a cohesive, restrained style tailored to the user request.'}
 </scope_and_design>
 
 <database>

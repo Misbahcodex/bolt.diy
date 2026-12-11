@@ -1078,19 +1078,19 @@ export function getAgentLoopInstructions(progress: AgentLoopProgress, projectInf
               : evaluation
                 ? !progress.previewReady &&
                   (requiredCheck === 'none' || progress.checks[requiredCheck] > progress.lastEditPosition)
-                  ? 'Start or confirm the running app preview now (project_run_command with purpose="run") so previewReady is true.'
+                  ? 'Continue implementing any remaining planned files/features first; once code changes are complete, start or confirm the running app preview (project_run_command with purpose="run") so previewReady is true.'
                   : !evaluation.complete
-                    ? `Complete remaining verification before finishing: ${evaluation.missing.join(' ')}`
+                    ? `Continue implementing all planned files and features across as many tool steps as needed; once implementation is complete, satisfy remaining verification: ${evaluation.missing.join(' ')}`
                     : 'Call agent_complete alone and report every recorded criterion by its exact ID. The server attaches evidence from successful project tool calls automatically; do not provide process IDs, command names, or guessed evidence IDs.'
                 : !progress.ran
-                  ? 'Run the changed app or program now with project_run_command and purpose="run". Inspect its output.'
+                  ? 'Continue implementing any remaining planned files first, then run the changed app or program with project_run_command and purpose="run".'
                   : !progress.tested
-                    ? 'Run the smallest relevant check now with project_run_command and purpose="test". Prefer an existing project script that checks the changed source. Wait for exit code 0; repair failures before continuing.'
+                    ? 'After finishing all planned edits, run the smallest relevant check with project_run_command and purpose="test". Wait for exit code 0; repair failures before continuing.'
                     : progress.plan?.requiresPreview && !progress.previewReady
                       ? 'Start or inspect the app preview now. Confirm it is running before completing.'
                       : 'Call agent_complete alone and report every recorded criterion by its exact ID. The server attaches evidence from successful project tool calls automatically; do not provide process IDs, command names, or guessed evidence IDs.';
 
-  return `Follow Plan -> edit -> verify -> complete. ${checkGuidance} Any edit after a passing check requires fresh verification. Call agent_complete alone and report each planned criterion by its exact ID; the server attaches evidence from successful project tool calls automatically. If work cannot proceed, report outcome blocked with a concrete reason.
+  return `Follow Plan -> edit -> verify -> complete. ${checkGuidance} Any edit after a passing check requires fresh verification. Call agent_complete alone only after all planned files and checks are complete; the server attaches evidence from successful project tool calls automatically. Use outcome blocked ONLY for a hard external blocker (missing credentials, denied permission, or an unrecoverable environment failure)—never use outcome blocked just because a task requires multiple files or components.
 NEXT REQUIRED ACTION: ${nextAction}
 Do not send a prose response while this action is pending. Remaining task steps: ${Math.max(0, progress.maxSteps - progress.steps)}. Confirmed: plan=${Boolean(progress.plan)}, edits=${progress.edited}, run=${progress.ran}, passing check after latest changes=${progress.tested || Boolean(evaluation?.complete)}, preview=${progress.previewReady}.
 Recorded criteria: ${JSON.stringify(progress.plan?.criteria ?? [])}. Report each criterion by its exact ID; the server attaches successful project tool-call evidence automatically.`;

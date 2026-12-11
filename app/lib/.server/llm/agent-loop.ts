@@ -119,7 +119,7 @@ export function createAgentLoopTools<TaskToolName extends string = never>(
     }),
     agent_complete: tool({
       description:
-        'Finish the current task only after running it and passing relevant checks after the latest edit. Report every planned criterion by its exact ID. The server attaches evidence from successful project tool calls automatically; do not provide process IDs, command names, or guessed evidence IDs. Use outcome blocked with a concrete reason if completion is impossible.',
+        'Finish the current task only after all planned files are written, the app runs, and checks pass after the latest edit. Report every planned criterion by its exact ID. The server attaches evidence from successful project tool calls automatically; do not provide process IDs, command names, or guessed evidence IDs. Use outcome blocked ONLY for a hard external blocker (missing credentials, denied permission, or broken environment), never because multiple files or sections remain.',
       inputSchema: z.object({
         outcome: z.enum(['complete', 'blocked']),
         summary: z.string().min(1).max(1000),

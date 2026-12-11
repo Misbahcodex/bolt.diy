@@ -26,4 +26,26 @@ describe('native tool prompt', () => {
   it('retains the legacy prompt for builds without project tools', () => {
     expect(PromptLibrary.getPromptFromLibrary('default', options)).toContain('<boltArtifact');
   });
+
+  it('does not inject a palette unless designScheme is provided, and lets user colors take precedence', () => {
+    const withoutScheme = PromptLibrary.getPromptFromLibrary('default', {
+      ...options,
+      projectTools: true,
+    });
+
+    expect(withoutScheme).not.toContain('#9E7FFF');
+    expect(withoutScheme).toContain('tailored to the user request');
+
+    const withScheme = PromptLibrary.getPromptFromLibrary('default', {
+      ...options,
+      projectTools: true,
+      designScheme: {
+        palette: { primary: '#9E7FFF' },
+        features: ['rounded'],
+        font: ['sans-serif'],
+      },
+    });
+
+    expect(withScheme).toContain('user-requested');
+  });
 });

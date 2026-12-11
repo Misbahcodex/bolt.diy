@@ -65,7 +65,7 @@ import { workbenchStore } from '~/lib/stores/workbench';
 import { webcontainer } from '~/lib/webcontainer';
 import type { LlmErrorAlertType } from '~/types/actions';
 import type { ProgressAnnotation } from '~/types/context';
-import { defaultDesignScheme, type DesignScheme } from '~/types/design-scheme';
+import type { DesignScheme } from '~/types/design-scheme';
 import type { ProviderInfo } from '~/types/model';
 import { shouldPreserveChatMessagesOnRefresh } from '~/utils/chatHistoryRefresh';
 import {
@@ -211,7 +211,7 @@ export const ChatImpl = memo(
     const [imageDataList, setImageDataList] = useState<string[]>([]);
     const [searchParams, setSearchParams] = useSearchParams();
     const [fakeLoading, setFakeLoading] = useState(false);
-    const [designScheme, setDesignScheme] = useState<DesignScheme>(defaultDesignScheme);
+    const [designScheme, setDesignScheme] = useState<DesignScheme | undefined>(undefined);
     const actionAlert = useStore(workbenchStore.alert);
     const deployAlert = useStore(workbenchStore.deployAlert);
     const supabaseConn = useStore(supabaseConnection);
@@ -356,7 +356,7 @@ export const ChatImpl = memo(
       contextOptimization: contextOptimizationEnabled,
       chatMode,
       agentMode,
-      designScheme,
+      ...(designScheme ? { designScheme } : {}),
       supabase: {
         isConnected: mcpSettings.connectorEnabled.supabase && supabaseConn.isConnected,
         hasSelectedProject: mcpSettings.connectorEnabled.supabase && !!selectedProject,

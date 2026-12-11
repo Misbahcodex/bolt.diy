@@ -167,4 +167,64 @@ describe('ChatImpl snapshot restore guard', () => {
 
     releaseStream();
   });
+
+  it('does not send defaultDesignScheme on initial /api/chat requests when no custom palette was chosen', async () => {
+    const capturedBodies: Array<Record<string, unknown>> = [];
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.includes('/api/chat') && init?.method?.toUpperCase() === 'POST') {
+        const body = typeof init.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+        capturedBodies.push(body);
+
+        const encoder = new TextEncoder();
+
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(`data: ${JSON.stringify({ type: 'start', messageId: 'msg-scheme' })}\n\n`),
+            );
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'start-step' })}\n\n`));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'text-start', id: 'txt-s' })}\n\n`));
+            controller.enqueue(
+              encoder.encode(`data: ${JSON.stringify({ type: 'text-delta', id: 'txt-s', delta: 'OK' })}\n\n`),
+            );
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'text-end', id: 'txt-s' })}\n\n`));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'finish-step' })}\n\n`));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'finish' })}\n\n`));
+            controller.close();
+          },
+        });
+
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream', 'x-vercel-ai-ui-message-stream': 'v1' },
+        });
+      }
+
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    render(
+      <MemoryRouter>
+        <ChatImpl
+          initialMessages={[]}
+          archivedMessages={[]}
+          chatChanged={false}
+          storeMessageHistory={vi.fn().mockResolvedValue(undefined)}
+          importChat={vi.fn().mockResolvedValue(undefined)}
+          exportChat={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    fireEvent.change(screen.getByPlaceholderText('Build a web app that...'), {
+      target: { value: 'Build a warm espresso coffee shop website' },
+    });
+    fireEvent.click(screen.getByTitle('Run prompt'));
+
+    await waitFor(() => expect(capturedBodies.length).toBeGreaterThanOrEqual(1));
+    expect(capturedBodies[0].designScheme).toBeUndefined();
+  });
 });
