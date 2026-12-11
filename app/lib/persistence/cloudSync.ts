@@ -1,13 +1,8 @@
 import type { UIMessage } from 'ai';
-import type { FileMap } from '~/lib/stores/files';
-import {
-  base64ToUint8Array,
-  exportSnapshotToZip,
-  importSnapshotFromZip,
-  uint8ArrayToBase64,
-} from './snapshotZip';
-import type { Snapshot } from './types';
 import type { IChatMetadata } from './db';
+import { base64ToUint8Array, exportSnapshotToZip, importSnapshotFromZip, uint8ArrayToBase64 } from './snapshotZip';
+import type { Snapshot } from './types';
+import type { FileMap } from '~/lib/stores/files';
 
 export interface CloudProjectSummary {
   id: string;
@@ -31,6 +26,7 @@ export interface LoadedCloudProject {
 }
 
 const projectVersionCache = new Map<string, number>();
+const syncQueuesByProject = new Map<string, Promise<unknown>>();
 
 export function getKnownCloudVersion(localOrCloudId: string): number | undefined {
   return projectVersionCache.get(localOrCloudId);
@@ -58,8 +54,14 @@ export async function fetchCloudProjects(): Promise<{ configured: boolean; proje
 
     for (const p of data.projects ?? []) {
       projectVersionCache.set(p.id, p.version);
-      if (p.localId) projectVersionCache.set(p.localId, p.version);
-      if (p.urlId) projectVersionCache.set(p.urlId, p.version);
+
+      if (p.localId) {
+        projectVersionCache.set(p.localId, p.version);
+      }
+
+      if (p.urlId) {
+        projectVersionCache.set(p.urlId, p.version);
+      }
     }
 
     return {
@@ -98,10 +100,17 @@ export async function fetchCloudProject(projectOrUrlId: string): Promise<LoadedC
     }
 
     projectVersionCache.set(data.project.id, data.project.version);
-    if (data.project.localId) projectVersionCache.set(data.project.localId, data.project.version);
-    if (data.project.urlId) projectVersionCache.set(data.project.urlId, data.project.version);
+
+    if (data.project.localId) {
+      projectVersionCache.set(data.project.localId, data.project.version);
+    }
+
+    if (data.project.urlId) {
+      projectVersionCache.set(data.project.urlId, data.project.version);
+    }
 
     let snapshot: Snapshot | undefined;
+
     if (data.snapshotZipBase64) {
       snapshot = await importSnapshotFromZip(base64ToUint8Array(data.snapshotZipBase64));
     }
@@ -121,7 +130,7 @@ async function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export async function syncProjectToCloud(params: {
+async function executeSyncProjectToCloud(params: {
   localId: string;
   urlId?: string;
   title: string;
@@ -133,11 +142,8 @@ export async function syncProjectToCloud(params: {
   metadata?: IChatMetadata;
   forceOverwrite?: boolean;
 }): Promise<{ status: 'synced' | 'unconfigured' | 'conflict' | 'error'; version?: number }> {
-  if (typeof window === 'undefined' || typeof fetch === 'undefined') {
-    return { status: 'unconfigured' };
-  }
-
   let snapshotZipBase64: string | undefined;
+
   if (params.files && Object.keys(params.files).length > 0) {
     const zipBytes = await exportSnapshotToZip(params.files, {
       chatIndex: params.chatIndex ?? '',
@@ -149,7 +155,7 @@ export async function syncProjectToCloud(params: {
 
   const expectedVersion = params.forceOverwrite
     ? undefined
-    : getKnownCloudVersion(params.localId) ?? (params.urlId ? getKnownCloudVersion(params.urlId) : undefined);
+    : (getKnownCloudVersion(params.localId) ?? (params.urlId ? getKnownCloudVersion(params.urlId) : undefined));
 
   const payload = {
     localId: params.localId,
@@ -187,11 +193,16 @@ export async function syncProjectToCloud(params: {
 
       if (response.ok) {
         const result = (await response.json()) as { project?: { id: string; version: number } };
+
         if (result.project) {
           projectVersionCache.set(result.project.id, result.project.version);
           projectVersionCache.set(params.localId, result.project.version);
-          if (params.urlId) projectVersionCache.set(params.urlId, result.project.version);
+
+          if (params.urlId) {
+            projectVersionCache.set(params.urlId, result.project.version);
+          }
         }
+
         return { status: 'synced', version: result.project?.version };
       }
 
@@ -206,11 +217,38 @@ export async function syncProjectToCloud(params: {
         await sleep(500);
         continue;
       }
+
       return { status: 'error' };
     }
   }
 
   return { status: 'error' };
+}
+
+export async function syncProjectToCloud(
+  params: Parameters<typeof executeSyncProjectToCloud>[0],
+): Promise<{ status: 'synced' | 'unconfigured' | 'conflict' | 'error'; version?: number }> {
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') {
+    return { status: 'unconfigured' };
+  }
+
+  const queueKey = params.localId || params.urlId || '';
+  const previous = queueKey ? (syncQueuesByProject.get(queueKey) ?? Promise.resolve()) : Promise.resolve();
+  const current = previous.catch(() => undefined).then(() => executeSyncProjectToCloud(params));
+
+  if (!queueKey) {
+    return current;
+  }
+
+  const tracked = current.finally(() => {
+    if (syncQueuesByProject.get(queueKey) === tracked) {
+      syncQueuesByProject.delete(queueKey);
+    }
+  });
+
+  syncQueuesByProject.set(queueKey, tracked);
+
+  return tracked;
 }
 
 export async function deleteCloudProject(projectOrUrlId: string): Promise<boolean> {
