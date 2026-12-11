@@ -5,6 +5,7 @@ import { toast } from 'react-toastify';
 import type { TabType } from '~/components/@settings/core/types';
 import { Dialog, DialogButton, DialogDescription, DialogRoot, DialogTitle } from '~/components/ui/Dialog';
 import { DocumentationPanel } from '~/components/ui/DocumentationPanel';
+import WithTooltip from '~/components/ui/Tooltip';
 import { isManagedAiUiEnabled } from '~/lib/ai/managed-mode';
 import { useSearchFilter } from '~/lib/hooks/useSearchFilter';
 import { db, deleteById, getAll, chatId, type ChatHistoryItem } from '~/lib/persistence';
@@ -49,6 +50,8 @@ export const OrixSidebar: React.FC<OrixSidebarProps> = ({
   const [settingsInitialTab, setSettingsInitialTab] = useState<TabType | undefined>(undefined);
   const [deleteDialogItem, setDeleteDialogItem] = useState<ChatHistoryItem | null>(null);
   const [showHistoryPane, setShowHistoryPane] = useState(false);
+  const [hoverExpanded, setHoverExpanded] = useState(false);
+  const effectiveCollapsed = collapsed && !hoverExpanded;
 
   const loadEntries = useCallback(() => {
     const loadLocalAndCloud = async () => {
@@ -126,9 +129,18 @@ export const OrixSidebar: React.FC<OrixSidebarProps> = ({
     onSectionChange?.(section);
 
     if (section === 'explorer') {
-      setShowHistoryPane((prev) => !prev);
+      if (collapsed) {
+        setShowHistoryPane(true);
+        onToggleCollapse?.();
+      } else {
+        setShowHistoryPane((prev) => !prev);
+      }
     } else if (section === 'search') {
       setShowHistoryPane(true);
+
+      if (collapsed) {
+        onToggleCollapse?.();
+      }
     } else if (section === 'git') {
       if (onOpenGitModal) {
         onOpenGitModal();
@@ -192,7 +204,7 @@ export const OrixSidebar: React.FC<OrixSidebarProps> = ({
       {/* Mobile Backdrop */}
       {isMobileOpen && (
         <div
-          className="fixed inset-0 bg-black/40 z-40 lg:hidden backdrop-blur-xs"
+          className="fixed inset-0 bg-black/40 z-40 md:hidden backdrop-blur-xs"
           onClick={onCloseMobile}
           aria-hidden="true"
         />
@@ -200,71 +212,114 @@ export const OrixSidebar: React.FC<OrixSidebarProps> = ({
 
       {/* Main Sidebar Shell */}
       <aside
+        aria-label="Workspace navigation"
+        onMouseEnter={() => {
+          if (collapsed) {
+            setHoverExpanded(true);
+          }
+        }}
+        onMouseLeave={() => {
+          if (hoverExpanded) {
+            setHoverExpanded(false);
+          }
+        }}
         className={classNames(
-          'h-full flex flex-col justify-between shrink-0 select-none transition-all duration-200 z-30',
+          'h-full flex flex-col justify-between shrink-0 select-none transition-[width,background-color,border-color] duration-150 z-30',
           'bg-[var(--orix-panel)] border-r border-[var(--orix-border)] text-[var(--orix-text)]',
-          collapsed ? 'w-[64px]' : 'w-[230px]',
-          'fixed lg:relative inset-y-0 left-0',
-          isMobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0',
+          effectiveCollapsed ? 'w-[56px]' : 'w-[230px]',
+          'fixed md:relative inset-y-0 left-0',
+          isMobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0',
         )}
       >
         {/* Top Brand Header */}
         <div>
-          <div className="flex items-center justify-between h-14 px-4 border-b border-[var(--orix-border)]">
-            <Link
-              to="/studio"
-              className="flex items-center gap-2.5 overflow-hidden group focus-visible:outline-none"
-              title="ORIX Studio"
-            >
-              {/* ORIX Geometric Prism Icon */}
-              <div className="w-7 h-7 rounded-[var(--orix-radius-control)] bg-[var(--orix-raised)] border border-[var(--orix-border)] flex items-center justify-center text-[var(--orix-accent)] shrink-0 shadow-sm group-hover:border-[var(--orix-accent)] transition-all">
-                <div className="i-ph:sparkle-fill text-sm text-[var(--orix-accent)]" />
-              </div>
+          <div
+            className={classNames(
+              'flex items-center h-12 border-b border-[var(--orix-border)]',
+              effectiveCollapsed ? 'justify-center px-2 gap-1' : 'justify-between px-3',
+            )}
+          >
+            {!effectiveCollapsed && (
+              <Link
+                to="/studio"
+                className="flex items-center gap-2.5 overflow-hidden group rounded-[var(--orix-radius-control)] focus-visible:outline-none focus-visible:shadow-[var(--orix-focus-ring)]"
+                title="ORIX Studio"
+              >
+                <div className="w-7 h-7 rounded-[var(--orix-radius-control)] bg-[var(--orix-raised)] border border-[var(--orix-border)] flex items-center justify-center text-[var(--orix-accent)] shrink-0 shadow-[var(--orix-shadow-sm)] group-hover:border-[var(--orix-accent)] transition-colors">
+                  <div className="i-ph:sparkle-fill text-sm text-[var(--orix-accent)]" />
+                </div>
 
-              {!collapsed && (
                 <div className="flex flex-col truncate">
                   <span className="font-bold text-sm tracking-tight text-[var(--orix-text)]">ORIX Studio</span>
                 </div>
-              )}
-            </Link>
+              </Link>
+            )}
 
-            {/* Collapse / Expand Toggle Button */}
-            <button
-              type="button"
-              onClick={onToggleCollapse}
-              className={classNames(
-                'p-1.5 rounded-[var(--orix-radius-control)] text-[var(--orix-text-muted)] hover:text-[var(--orix-text)] hover:bg-[var(--orix-raised)] transition-colors bg-transparent border-0',
-                collapsed && 'mx-auto',
-              )}
-              title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-              aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            >
-              <div
-                className={classNames('text-lg', collapsed ? 'i-ph:sidebar-simple' : 'i-ph:sidebar-simple-duotone')}
-              />
-            </button>
+            {/* Collapse / Expand / Pin Toggle Button */}
+            <WithTooltip tooltip={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} position="right">
+              <button
+                type="button"
+                onClick={onToggleCollapse}
+                className={classNames(
+                  'p-1.5 rounded-[var(--orix-radius-control)] text-[var(--orix-text-muted)] hover:text-[var(--orix-text)] hover:bg-[var(--orix-raised)] transition-colors bg-transparent border-0 focus-visible:outline-none focus-visible:shadow-[var(--orix-focus-ring)]',
+                  effectiveCollapsed && 'mx-auto',
+                )}
+                title={collapsed ? (hoverExpanded ? 'Pin sidebar open' : 'Expand sidebar') : 'Collapse sidebar'}
+                aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              >
+                <div
+                  className={classNames(
+                    'text-lg',
+                    collapsed
+                      ? hoverExpanded
+                        ? 'i-ph:push-pin'
+                        : 'i-ph:sidebar-simple'
+                      : 'i-ph:sidebar-simple-duotone',
+                  )}
+                />
+              </button>
+            </WithTooltip>
           </div>
 
           {/* Navigation Section */}
-          <div className="px-2.5 py-3">
-            {!collapsed && <div className="px-2 pb-1.5 text-xs font-medium text-[var(--orix-text-muted)]">Menu</div>}
+          <div className="px-2 py-2.5">
+            {!effectiveCollapsed && (
+              <div className="px-2 pb-1.5 text-xs font-medium text-[var(--orix-text-muted)]">Workspace</div>
+            )}
 
-            <nav className="flex flex-col gap-0.5">
+            <nav className="flex flex-col gap-0.5" aria-label="Sidebar sections">
+              <WithTooltip tooltip={effectiveCollapsed ? 'New chat' : ''} position="right">
+                <Link
+                  to="/studio"
+                  aria-label="New chat"
+                  title="New chat"
+                  className={classNames(
+                    'flex items-center gap-2.5 rounded-[var(--orix-radius-control)] px-2.5 py-2 text-xs font-medium transition-colors text-[var(--orix-text)] bg-[var(--orix-raised)]/60 hover:bg-[var(--orix-raised)] border border-[var(--orix-border)] mb-1 focus-visible:outline-none focus-visible:shadow-[var(--orix-focus-ring)]',
+                    effectiveCollapsed && 'justify-center px-0',
+                  )}
+                >
+                  <div className="i-ph:plus text-base shrink-0 text-[var(--orix-accent)]" />
+                  {!effectiveCollapsed && <span>New chat</span>}
+                </Link>
+              </WithTooltip>
+
               {navItems.map((item) => {
                 const isActive = activeSection === item.id;
-                return (
+
+                const buttonEl = (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => handleNavClick(item.id)}
+                    aria-label={item.id === 'explorer' ? 'History' : item.label}
                     className={classNames(
-                      'group relative flex items-center gap-2.5 rounded-[var(--orix-radius-control)] px-2.5 py-2 text-xs font-medium transition-colors text-left w-full border-0 outline-none',
+                      'group relative flex items-center gap-2.5 rounded-[var(--orix-radius-control)] px-2.5 py-2 text-xs font-medium transition-colors text-left w-full border-0 outline-none focus-visible:outline-none focus-visible:shadow-[var(--orix-focus-ring)]',
                       isActive
                         ? 'bg-[var(--orix-accent-soft)] text-[var(--orix-text)] font-semibold border-l-2! border-[var(--orix-accent)]!'
                         : 'bg-transparent text-[var(--orix-text-muted)] hover:bg-[var(--orix-raised)] hover:text-[var(--orix-text)]',
-                      collapsed && 'justify-center px-0',
+                      effectiveCollapsed && 'justify-center px-0',
                     )}
-                    title={collapsed ? item.label : undefined}
+                    title={item.id === 'explorer' ? 'History & files' : item.label}
                   >
                     <div
                       className={classNames(
@@ -276,21 +331,29 @@ export const OrixSidebar: React.FC<OrixSidebarProps> = ({
                       )}
                     />
 
-                    {!collapsed && <span className="truncate flex-1">{item.label}</span>}
+                    {!effectiveCollapsed && <span className="truncate flex-1">{item.label}</span>}
 
-                    {!collapsed && item.badge !== undefined && (
-                      <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-[var(--orix-accent-soft)] text-[var(--orix-accent)] font-medium">
+                    {!effectiveCollapsed && item.badge !== undefined && (
+                      <span className="px-1.5 py-0.2 rounded-full text-[11px] bg-[var(--orix-accent-soft)] text-[var(--orix-accent)] font-medium">
                         {item.badge}
                       </span>
                     )}
                   </button>
+                );
+
+                return effectiveCollapsed ? (
+                  <WithTooltip key={item.id} tooltip={item.id === 'explorer' ? 'History' : item.label} position="right">
+                    {buttonEl}
+                  </WithTooltip>
+                ) : (
+                  buttonEl
                 );
               })}
             </nav>
           </div>
 
           {/* Optional Inline History / Explorer Pane */}
-          {showHistoryPane && !collapsed && (
+          {showHistoryPane && !effectiveCollapsed && (
             <div className="px-2.5 py-2 border-t border-[var(--orix-border)] max-h-[260px] overflow-y-auto orix-scrollbar">
               <div className="flex items-center justify-between pb-1.5 px-2">
                 <span className="text-xs font-medium text-[var(--orix-text-muted)]">Recent projects</span>
@@ -360,9 +423,9 @@ export const OrixSidebar: React.FC<OrixSidebarProps> = ({
         </div>
 
         {/* Bottom Section: Plan / Usage Card & Account */}
-        <div className="p-2.5 border-t border-[var(--orix-border)] flex flex-col gap-2.5">
+        <div className="p-2 border-t border-[var(--orix-border)] flex flex-col gap-2">
           {/* Credits & Account Summary Card */}
-          {!collapsed && (
+          {!effectiveCollapsed && (
             <div className="rounded-[var(--orix-radius-panel)] border border-[var(--orix-border)] bg-[var(--orix-raised)] p-3">
               <div className="flex items-center justify-between mb-1.5">
                 <div className="flex items-center gap-1.5">
@@ -398,7 +461,7 @@ export const OrixSidebar: React.FC<OrixSidebarProps> = ({
               </p>
               <Link
                 to="/account"
-                className="w-full inline-flex items-center justify-center gap-1.5 rounded-[var(--orix-radius-control)] bg-[var(--orix-panel)] hover:border-[var(--orix-accent)] text-[var(--orix-text)] text-xs font-semibold py-1.5 px-3 transition-all border border-[var(--orix-border)]"
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-[var(--orix-radius-control)] bg-[var(--orix-panel)] hover:border-[var(--orix-accent)] text-[var(--orix-text)] text-xs font-semibold py-1.5 px-3 transition-colors border border-[var(--orix-border)] focus-visible:outline-none focus-visible:shadow-[var(--orix-focus-ring)]"
               >
                 <span>Usage &amp; Account</span>
                 <div className="i-ph:arrow-up-right text-xs" />
@@ -408,62 +471,76 @@ export const OrixSidebar: React.FC<OrixSidebarProps> = ({
 
           {/* Account & Settings Links */}
           <div>
-            {!collapsed && <div className="px-2 pb-1 text-xs font-medium text-[var(--orix-text-muted)]">Other</div>}
+            {!effectiveCollapsed && (
+              <div className="px-2 pb-1 text-xs font-medium text-[var(--orix-text-muted)]">Other</div>
+            )}
             <div className="flex flex-col gap-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setSettingsInitialTab(undefined);
-                  setIsSettingsOpen(true);
-                }}
-                className={classNames(
-                  'flex items-center gap-2.5 rounded-[var(--orix-radius-control)] px-2.5 py-1.5 text-xs font-medium bg-transparent border-0 outline-none text-[var(--orix-text-muted)] hover:bg-[var(--orix-raised)] hover:text-[var(--orix-text)] transition-colors w-full text-left',
-                  collapsed && 'justify-center px-0',
-                )}
-                title="Settings"
-              >
-                <div className="i-ph:gear text-base shrink-0 text-[var(--orix-text-muted)]" />
-                {!collapsed && <span>Settings</span>}
-              </button>
+              <WithTooltip tooltip={effectiveCollapsed ? 'Settings' : ''} position="right">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsInitialTab(undefined);
+                    setIsSettingsOpen(true);
+                  }}
+                  aria-label="Settings"
+                  className={classNames(
+                    'flex items-center gap-2.5 rounded-[var(--orix-radius-control)] px-2.5 py-1.5 text-xs font-medium bg-transparent border-0 outline-none text-[var(--orix-text-muted)] hover:bg-[var(--orix-raised)] hover:text-[var(--orix-text)] transition-colors w-full text-left focus-visible:outline-none focus-visible:shadow-[var(--orix-focus-ring)]',
+                    effectiveCollapsed && 'justify-center px-0',
+                  )}
+                  title="Settings"
+                >
+                  <div className="i-ph:gear text-base shrink-0 text-[var(--orix-text-muted)]" />
+                  {!effectiveCollapsed && <span>Settings</span>}
+                </button>
+              </WithTooltip>
 
-              <button
-                type="button"
-                onClick={() => setIsDocumentationOpen(true)}
-                className={classNames(
-                  'flex items-center gap-2.5 rounded-[var(--orix-radius-control)] px-2.5 py-1.5 text-xs font-medium bg-transparent border-0 outline-none text-[var(--orix-text-muted)] hover:bg-[var(--orix-raised)] hover:text-[var(--orix-text)] transition-colors w-full text-left',
-                  collapsed && 'justify-center px-0',
-                )}
-                title="Get Help & Documentation"
-              >
-                <div className="i-ph:question text-base shrink-0 text-[var(--orix-text-muted)]" />
-                {!collapsed && <span>Help &amp; Support</span>}
-              </button>
+              <WithTooltip tooltip={effectiveCollapsed ? 'Help & support' : ''} position="right">
+                <button
+                  type="button"
+                  onClick={() => setIsDocumentationOpen(true)}
+                  aria-label="Help & support"
+                  className={classNames(
+                    'flex items-center gap-2.5 rounded-[var(--orix-radius-control)] px-2.5 py-1.5 text-xs font-medium bg-transparent border-0 outline-none text-[var(--orix-text-muted)] hover:bg-[var(--orix-raised)] hover:text-[var(--orix-text)] transition-colors w-full text-left focus-visible:outline-none focus-visible:shadow-[var(--orix-focus-ring)]',
+                    effectiveCollapsed && 'justify-center px-0',
+                  )}
+                  title="Help & support"
+                >
+                  <div className="i-ph:question text-base shrink-0 text-[var(--orix-text-muted)]" />
+                  {!effectiveCollapsed && <span>Help &amp; support</span>}
+                </button>
+              </WithTooltip>
 
-              <Link
-                to="/account"
-                className={classNames(
-                  'flex items-center gap-2.5 rounded-[var(--orix-radius-control)] px-2.5 py-1.5 text-xs font-medium bg-transparent border-0 outline-none text-[var(--orix-text-muted)] hover:bg-[var(--orix-raised)] hover:text-[var(--orix-text)] transition-colors w-full',
-                  collapsed && 'justify-center px-0',
-                )}
-                title="User Account"
-              >
-                <div className="i-ph:user-circle text-base shrink-0 text-[var(--orix-text-muted)]" />
-                {!collapsed && <span className="truncate flex-1">{profile.username || 'Account'}</span>}
-              </Link>
+              <WithTooltip tooltip={effectiveCollapsed ? profile.username || 'Account' : ''} position="right">
+                <Link
+                  to="/account"
+                  aria-label="Account"
+                  className={classNames(
+                    'flex items-center gap-2.5 rounded-[var(--orix-radius-control)] px-2.5 py-1.5 text-xs font-medium bg-transparent border-0 outline-none text-[var(--orix-text-muted)] hover:bg-[var(--orix-raised)] hover:text-[var(--orix-text)] transition-colors w-full focus-visible:outline-none focus-visible:shadow-[var(--orix-focus-ring)]',
+                    effectiveCollapsed && 'justify-center px-0',
+                  )}
+                  title="Account"
+                >
+                  <div className="i-ph:user-circle text-base shrink-0 text-[var(--orix-text-muted)]" />
+                  {!effectiveCollapsed && <span className="truncate flex-1">{profile.username || 'Account'}</span>}
+                </Link>
+              </WithTooltip>
 
               <Form method="post" action="/auth/logout" className="w-full">
                 <input type="hidden" name="redirectTo" value="/" />
-                <button
-                  type="submit"
-                  className={classNames(
-                    'flex items-center gap-2.5 rounded-[var(--orix-radius-control)] px-2.5 py-1.5 text-xs font-medium bg-transparent border-0 outline-none text-[var(--orix-text-muted)] hover:bg-[var(--orix-raised)] hover:text-[var(--orix-text)] transition-colors w-full text-left',
-                    collapsed && 'justify-center px-0',
-                  )}
-                  title="Sign out"
-                >
-                  <div className="i-ph:sign-out text-base shrink-0 text-[var(--orix-text-muted)]" />
-                  {!collapsed && <span>Sign out</span>}
-                </button>
+                <WithTooltip tooltip={effectiveCollapsed ? 'Sign out' : ''} position="right">
+                  <button
+                    type="submit"
+                    aria-label="Sign out"
+                    className={classNames(
+                      'flex items-center gap-2.5 rounded-[var(--orix-radius-control)] px-2.5 py-1.5 text-xs font-medium bg-transparent border-0 outline-none text-[var(--orix-text-muted)] hover:bg-[var(--orix-raised)] hover:text-[var(--orix-text)] transition-colors w-full text-left focus-visible:outline-none focus-visible:shadow-[var(--orix-focus-ring)]',
+                      effectiveCollapsed && 'justify-center px-0',
+                    )}
+                    title="Sign out"
+                  >
+                    <div className="i-ph:sign-out text-base shrink-0 text-[var(--orix-text-muted)]" />
+                    {!effectiveCollapsed && <span>Sign out</span>}
+                  </button>
+                </WithTooltip>
               </Form>
             </div>
           </div>

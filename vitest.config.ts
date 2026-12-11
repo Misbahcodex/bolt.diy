@@ -49,6 +49,7 @@ const DOM_TESTS = [
   'app/components/chat/UpgradeModal.spec.tsx',
   'app/components/deploy/DeployPolling.spec.tsx',
   'app/components/workbench/WorkbenchReopenButton.spec.tsx',
+  'app/components/workbench/WorkspaceShell.spec.tsx',
   'app/lib/hooks/useMessageParser.spec.ts',
   'app/lib/persistence/useChatHistory.spec.tsx',
   'app/lib/stores/toolAccess.spec.tsx',

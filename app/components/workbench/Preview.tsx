@@ -155,10 +155,6 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
     };
   }, []);
 
-  const toggleDeviceMode = () => {
-    setIsDeviceModeOn((prev) => !prev);
-  };
-
   const startResizing = (e: React.PointerEvent, side: ResizeSide) => {
     if (!isDeviceModeOn) {
       return;
@@ -602,16 +598,9 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
     };
   }, [isDeviceModeOn, showDeviceFrameInPreview, getDeviceScale, isLandscape, selectedWindowSize]);
 
-  // Function to get the frame color based on dark mode
+  // Function to get the frame color using theme tokens
   const getFrameColor = useCallback(() => {
-    // Check if the document has a dark class or data-theme="dark"
-    const isDarkMode =
-      document.documentElement.classList.contains('dark') ||
-      document.documentElement.getAttribute('data-theme') === 'dark' ||
-      window.matchMedia('(prefers-color-scheme: dark)').matches;
-
-    // Return a darker color for light mode, lighter color for dark mode
-    return isDarkMode ? '#555' : '#111';
+    return 'var(--orix-raised)';
   }, []);
 
   // Effect to handle color scheme changes
@@ -831,27 +820,63 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
     }
   };
 
+  const activeDeviceKind = !isDeviceModeOn
+    ? 'desktop'
+    : selectedWindowSize.frameType === 'tablet'
+      ? 'tablet'
+      : 'mobile';
+
+  const selectDevicePreset = (kind: 'desktop' | 'tablet' | 'mobile') => {
+    if (kind === 'desktop') {
+      setIsDeviceModeOn(false);
+      return;
+    }
+
+    if (kind === 'tablet') {
+      const tabletPreset = WINDOW_SIZES.find((size) => size.frameType === 'tablet') ?? WINDOW_SIZES[3];
+      setSelectedWindowSize(tabletPreset);
+      setIsDeviceModeOn(true);
+      setShowDeviceFrameInPreview(true);
+
+      return;
+    }
+
+    const mobilePreset =
+      WINDOW_SIZES.find((size) => size.frameType === 'mobile' && size.width === 390) ?? WINDOW_SIZES[0];
+    setSelectedWindowSize(mobilePreset);
+    setIsDeviceModeOn(true);
+    setShowDeviceFrameInPreview(true);
+  };
+
   return (
-    <div ref={containerRef} className={`w-full h-full flex flex-col relative`}>
+    <div ref={containerRef} className="w-full h-full flex flex-col relative bg-[var(--orix-bg)]">
       {isPortDropdownOpen && (
         <div className="z-iframe-overlay w-full h-full absolute" onClick={() => setIsPortDropdownOpen(false)} />
       )}
-      <div className="bg-bolt-elements-background-depth-2 p-2 flex items-center gap-2">
-        <div className="flex items-center gap-2">
-          <IconButton icon="i-ph:arrow-clockwise" onClick={reloadPreview} />
+      <div className="bg-[var(--orix-panel)] border-b border-[var(--orix-border)] px-3 py-1.5 flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1">
+          <IconButton
+            icon="i-ph:arrow-clockwise"
+            onClick={reloadPreview}
+            title="Reload preview"
+            aria-label="Reload preview"
+          />
           <IconButton
             icon={isPreviewPaused ? 'i-ph:play' : 'i-ph:pause'}
             onClick={() => setIsPreviewPaused((prev) => !prev)}
-            title={isPreviewPaused ? 'Resume Preview' : 'Pause Preview'}
+            title={isPreviewPaused ? 'Resume preview' : 'Pause preview'}
+            aria-label={isPreviewPaused ? 'Resume preview' : 'Pause preview'}
           />
           <IconButton
             icon="i-ph:selection"
             onClick={() => setIsSelectionMode(!isSelectionMode)}
-            className={isSelectionMode ? 'bg-bolt-elements-background-depth-3' : ''}
+            className={isSelectionMode ? 'bg-[var(--orix-raised)] text-[var(--orix-accent)]' : ''}
+            title="Select element"
+            aria-label="Select element"
           />
         </div>
 
-        <div className="flex-grow flex items-center gap-1 bg-bolt-elements-preview-addressBar-background border border-bolt-elements-borderColor text-bolt-elements-preview-addressBar-text rounded-full px-1 py-1 text-sm hover:bg-bolt-elements-preview-addressBar-backgroundHover hover:focus-within:bg-bolt-elements-preview-addressBar-backgroundActive focus-within:bg-bolt-elements-preview-addressBar-backgroundActive focus-within-border-bolt-elements-borderColorActive focus-within:text-bolt-elements-preview-addressBar-textActive">
+        <div className="flex-grow min-w-0 flex items-center gap-1 bg-[var(--orix-bg)] border border-[var(--orix-border)] text-[var(--orix-text)] rounded-full px-2 py-1 text-xs focus-within:border-[var(--orix-accent)]">
           <PortDropdown
             activePreviewIndex={activePreviewIndex}
             setActivePreviewIndex={setActivePreviewIndex}
@@ -862,8 +887,9 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
           />
           <input
             title="URL Path"
+            aria-label="Preview URL path"
             ref={inputRef}
-            className="w-full bg-transparent outline-none"
+            className="w-full bg-transparent outline-none text-xs text-[var(--orix-text)]"
             type="text"
             value={displayPath}
             onChange={(event) => {
@@ -890,11 +916,47 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
           />
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
+          {/* Device Viewport Toggle: Desktop / Tablet / Mobile */}
+          <div
+            role="group"
+            aria-label="Preview device size"
+            className="hidden sm:flex items-center rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] bg-[var(--orix-bg)] p-0.5"
+          >
+            {(
+              [
+                { id: 'desktop', icon: 'i-ph:desktop', label: 'Desktop preview' },
+                { id: 'tablet', icon: 'i-ph:device-tablet', label: 'Tablet preview' },
+                { id: 'mobile', icon: 'i-ph:device-mobile', label: 'Mobile preview' },
+              ] as const
+            ).map((device) => {
+              const selected = activeDeviceKind === device.id;
+              return (
+                <button
+                  key={device.id}
+                  type="button"
+                  aria-label={device.label}
+                  aria-pressed={selected}
+                  title={device.label}
+                  onClick={() => selectDevicePreset(device.id)}
+                  className={`p-1 rounded-[var(--orix-radius-control)] border-0 transition-colors focus-visible:outline-none focus-visible:shadow-[var(--orix-focus-ring)] ${
+                    selected
+                      ? 'bg-[var(--orix-raised)] text-[var(--orix-text)]'
+                      : 'bg-transparent text-[var(--orix-text-muted)] hover:text-[var(--orix-text)]'
+                  }`}
+                >
+                  <div className={`${device.icon} text-sm`} />
+                </button>
+              );
+            })}
+          </div>
+
           <IconButton
-            icon="i-ph:devices"
-            onClick={toggleDeviceMode}
-            title={isDeviceModeOn ? 'Switch to Responsive Mode' : 'Switch to Device Mode'}
+            icon="i-ph:arrow-square-out"
+            onClick={openInNewTab}
+            disabled={!activePreview}
+            title="Open preview in new tab"
+            aria-label="Open preview in new tab"
           />
 
           {expoUrl && <IconButton icon="i-ph:qr-code" onClick={() => setIsExpoQrModalOpen(true)} title="Show QR" />}
@@ -907,26 +969,28 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
                 icon="i-ph:device-rotate"
                 onClick={() => setIsLandscape(!isLandscape)}
                 title={isLandscape ? 'Switch to Portrait' : 'Switch to Landscape'}
+                aria-label={isLandscape ? 'Switch to portrait' : 'Switch to landscape'}
               />
               <IconButton
                 icon={showDeviceFrameInPreview ? 'i-ph:device-mobile' : 'i-ph:device-mobile-slash'}
                 onClick={() => setShowDeviceFrameInPreview(!showDeviceFrameInPreview)}
                 title={showDeviceFrameInPreview ? 'Hide Device Frame' : 'Show Device Frame'}
+                aria-label={showDeviceFrameInPreview ? 'Hide device frame' : 'Show device frame'}
               />
             </>
           )}
           <IconButton
             icon="i-ph:cursor-click"
             onClick={toggleInspectorMode}
-            className={
-              isInspectorMode ? 'bg-bolt-elements-background-depth-3 !text-bolt-elements-item-contentAccent' : ''
-            }
+            className={isInspectorMode ? 'bg-[var(--orix-raised)] text-[var(--orix-accent)]' : ''}
             title={isInspectorMode ? 'Disable Element Inspector' : 'Enable Element Inspector'}
+            aria-label={isInspectorMode ? 'Disable element inspector' : 'Enable element inspector'}
           />
           <IconButton
             icon={isFullscreen ? 'i-ph:arrows-in' : 'i-ph:arrows-out'}
             onClick={toggleFullscreen}
             title={isFullscreen ? 'Exit Full Screen' : 'Full Screen'}
+            aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
           />
 
           <div className="flex items-center relative">
@@ -1077,13 +1141,12 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
         </div>
       </div>
 
-      <div className="flex-1 border-t border-bolt-elements-borderColor flex justify-center items-center overflow-auto">
+      <div className="flex-1 flex justify-center items-center overflow-auto bg-[var(--orix-bg)] p-2">
         <div
           style={{
             width: isDeviceModeOn ? (showDeviceFrameInPreview ? '100%' : `${widthPercent}%`) : '100%',
             height: '100%',
             overflow: 'auto',
-            background: 'var(--bolt-elements-background-depth-1)',
             position: 'relative',
             display: 'flex',
             justifyContent: 'center',
@@ -1093,37 +1156,21 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
           {activePreview ? (
             <>
               {isPreviewPaused ? (
-                <div className="flex h-full w-full items-center justify-center text-sm text-bolt-elements-textSecondary">
+                <div className="flex h-full w-full items-center justify-center rounded-[var(--orix-radius-panel)] border border-[var(--orix-border)] bg-[var(--orix-panel)] text-sm text-[var(--orix-text-muted)]">
                   Preview paused. Click the play icon to resume.
                 </div>
               ) : isDeviceModeOn && showDeviceFrameInPreview ? (
-                <div
-                  className="device-wrapper"
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'center',
-                    alignItems: 'center',
-                    width: '100%',
-                    height: '100%',
-                    padding: '0',
-                    overflow: 'auto',
-                    transition: 'all 0.3s ease',
-                    position: 'relative',
-                  }}
-                >
+                <div className="device-wrapper flex justify-center items-center w-full h-full overflow-auto relative">
                   <div
-                    className="device-frame-container"
+                    className="device-frame-container relative overflow-hidden border border-[var(--orix-border)]"
                     style={{
-                      position: 'relative',
                       borderRadius: selectedWindowSize.frameType === 'mobile' ? '36px' : '20px',
                       background: getFrameColor(),
                       padding: getFramePadding(),
-                      boxShadow: '0 10px 30px rgba(0,0,0,0.2)',
-                      overflow: 'hidden',
+                      boxShadow: 'var(--orix-shadow-md)',
                       transform: 'scale(1)',
                       transformOrigin: 'center center',
-                      transition: 'all 0.3s ease',
-                      margin: '40px',
+                      margin: '24px',
                       width: isLandscape
                         ? `${selectedWindowSize.height + (selectedWindowSize.frameType === 'mobile' ? 120 : 60)}px`
                         : `${selectedWindowSize.width + (selectedWindowSize.frameType === 'mobile' ? 40 : 60)}px`,
@@ -1141,7 +1188,7 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
                         transform: isLandscape ? 'translateY(-50%)' : 'translateX(-50%)',
                         width: isLandscape ? '8px' : selectedWindowSize.frameType === 'mobile' ? '60px' : '80px',
                         height: isLandscape ? (selectedWindowSize.frameType === 'mobile' ? '60px' : '80px') : '8px',
-                        background: '#333',
+                        background: 'var(--orix-border)',
                         borderRadius: '4px',
                         zIndex: 2,
                       }}
@@ -1156,39 +1203,43 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
                         transform: isLandscape ? 'translateY(50%)' : 'translateX(50%)',
                         width: isLandscape ? '4px' : '40px',
                         height: isLandscape ? '40px' : '4px',
-                        background: '#333',
+                        background: 'var(--orix-border)',
                         borderRadius: '50%',
                         zIndex: 2,
                       }}
                     />
 
-                    <iframe
-                      key={iframeKey}
-                      ref={iframeRef}
-                      title="preview"
-                      style={{
-                        border: 'none',
-                        width: isLandscape ? `${selectedWindowSize.height}px` : `${selectedWindowSize.width}px`,
-                        height: isLandscape ? `${selectedWindowSize.width}px` : `${selectedWindowSize.height}px`,
-                        background: 'white',
-                        display: 'block',
-                      }}
-                      src={iframeUrl}
-                      sandbox="allow-scripts allow-forms allow-popups allow-modals allow-storage-access-by-user-activation allow-same-origin"
-                      allow="cross-origin-isolated"
-                    />
+                    <div className="rounded-[var(--orix-radius-panel)] border border-[var(--orix-border)] overflow-hidden bg-[var(--orix-panel)]">
+                      <iframe
+                        key={iframeKey}
+                        ref={iframeRef}
+                        title="preview"
+                        style={{
+                          border: 'none',
+                          width: isLandscape ? `${selectedWindowSize.height}px` : `${selectedWindowSize.width}px`,
+                          height: isLandscape ? `${selectedWindowSize.width}px` : `${selectedWindowSize.height}px`,
+                          background: 'white',
+                          display: 'block',
+                        }}
+                        src={iframeUrl}
+                        sandbox="allow-scripts allow-forms allow-popups allow-modals allow-storage-access-by-user-activation allow-same-origin"
+                        allow="cross-origin-isolated"
+                      />
+                    </div>
                   </div>
                 </div>
               ) : (
-                <iframe
-                  key={iframeKey}
-                  ref={iframeRef}
-                  title="preview"
-                  className="border-none w-full h-full bg-bolt-elements-background-depth-1"
-                  src={iframeUrl}
-                  sandbox="allow-scripts allow-forms allow-popups allow-modals allow-storage-access-by-user-activation allow-same-origin"
-                  allow="geolocation; ch-ua-full-version-list; cross-origin-isolated; screen-wake-lock; publickey-credentials-get; shared-storage-select-url; ch-ua-arch; bluetooth; compute-pressure; ch-prefers-reduced-transparency; deferred-fetch; usb; ch-save-data; publickey-credentials-create; shared-storage; deferred-fetch-minimal; run-ad-auction; ch-ua-form-factors; ch-downlink; otp-credentials; payment; ch-ua; ch-ua-model; ch-ect; autoplay; camera; private-state-token-issuance; accelerometer; ch-ua-platform-version; idle-detection; private-aggregation; interest-cohort; ch-viewport-height; local-fonts; ch-ua-platform; midi; ch-ua-full-version; xr-spatial-tracking; clipboard-read; gamepad; display-capture; keyboard-map; join-ad-interest-group; ch-width; ch-prefers-reduced-motion; browsing-topics; encrypted-media; gyroscope; serial; ch-rtt; ch-ua-mobile; window-management; unload; ch-dpr; ch-prefers-color-scheme; ch-ua-wow64; attribution-reporting; fullscreen; identity-credentials-get; private-state-token-redemption; hid; ch-ua-bitness; storage-access; sync-xhr; ch-device-memory; ch-viewport-width; picture-in-picture; magnetometer; clipboard-write; microphone"
-                />
+                <div className="w-full h-full rounded-[var(--orix-radius-panel)] border border-[var(--orix-border)] overflow-hidden bg-[var(--orix-panel)]">
+                  <iframe
+                    key={iframeKey}
+                    ref={iframeRef}
+                    title="preview"
+                    className="border-none w-full h-full bg-[var(--orix-panel)] block"
+                    src={iframeUrl}
+                    sandbox="allow-scripts allow-forms allow-popups allow-modals allow-storage-access-by-user-activation allow-same-origin"
+                    allow="geolocation; ch-ua-full-version-list; cross-origin-isolated; screen-wake-lock; publickey-credentials-get; shared-storage-select-url; ch-ua-arch; bluetooth; compute-pressure; ch-prefers-reduced-transparency; deferred-fetch; usb; ch-save-data; publickey-credentials-create; shared-storage; deferred-fetch-minimal; run-ad-auction; ch-ua-form-factors; ch-downlink; otp-credentials; payment; ch-ua; ch-ua-model; ch-ect; autoplay; camera; private-state-token-issuance; accelerometer; ch-ua-platform-version; idle-detection; private-aggregation; interest-cohort; ch-viewport-height; local-fonts; ch-ua-platform; midi; ch-ua-full-version; xr-spatial-tracking; clipboard-read; gamepad; display-capture; keyboard-map; join-ad-interest-group; ch-width; ch-prefers-reduced-motion; browsing-topics; encrypted-media; gyroscope; serial; ch-rtt; ch-ua-mobile; window-management; unload; ch-dpr; ch-prefers-color-scheme; ch-ua-wow64; attribution-reporting; fullscreen; identity-credentials-get; private-state-token-redemption; hid; ch-ua-bitness; storage-access; sync-xhr; ch-device-memory; ch-viewport-width; picture-in-picture; magnetometer; clipboard-write; microphone"
+                  />
+                </div>
               )}
               {!isPreviewPaused && (
                 <ScreenshotSelector
@@ -1199,8 +1250,8 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
               )}
             </>
           ) : (
-            <div className="flex w-full h-full justify-center items-center bg-bolt-elements-background-depth-1 text-bolt-elements-textPrimary">
-              No preview available
+            <div className="flex w-full h-full justify-center items-center rounded-[var(--orix-radius-panel)] border border-[var(--orix-border)] bg-[var(--orix-panel)] text-xs text-[var(--orix-text-muted)] px-4 text-center">
+              Preview appears here once the dev server is running.
             </div>
           )}
 

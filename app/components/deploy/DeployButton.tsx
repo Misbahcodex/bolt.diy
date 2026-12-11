@@ -21,6 +21,7 @@ interface DeployButtonProps {
   onNetlifyDeploy?: () => Promise<void>;
   onGitHubDeploy?: () => Promise<void>;
   onGitLabDeploy?: () => Promise<void>;
+  label?: string;
 }
 
 export const DeployButton = ({
@@ -28,6 +29,7 @@ export const DeployButton = ({
   onNetlifyDeploy,
   onGitHubDeploy,
   onGitLabDeploy,
+  label = 'Deploy',
 }: DeployButtonProps) => {
   const netlifyConn = useStore(netlifyConnection);
   const vercelConn = useStore(vercelConnection);
@@ -131,9 +133,9 @@ export const DeployButton = ({
         <DropdownMenu.Root>
           <DropdownMenu.Trigger
             disabled={isDeploying || !activePreview || isStreaming}
-            className="rounded-lg items-center justify-center [&:is(:disabled,.disabled)]:cursor-not-allowed [&:is(:disabled,.disabled)]:opacity-50 px-3.5 py-1.5 text-xs font-semibold bg-gradient-to-r from-[#112031] to-[#345B63] hover:from-[#152D35] hover:to-[#2e525a] text-white transition-all shadow-xs flex items-center gap-1.5 border border-[#345B63]/40"
+            className="rounded-[var(--orix-radius-control)] items-center justify-center [&:is(:disabled,.disabled)]:cursor-not-allowed [&:is(:disabled,.disabled)]:opacity-50 px-3 py-1.5 text-xs font-semibold bg-[var(--orix-accent)] hover:bg-[var(--orix-accent-hover)] text-[var(--orix-on-accent)] transition-colors shadow-[var(--orix-shadow-sm)] flex items-center gap-1.5 border border-transparent focus-visible:outline-none focus-visible:shadow-[var(--orix-focus-ring)]"
           >
-            {isDeploying ? `Deploying to ${deployingTo}...` : 'Deploy'}
+            {isDeploying ? `Publishing to ${deployingTo}...` : label}
             <span className={classNames('i-ph:caret-down text-xs transition-transform')} />
           </DropdownMenu.Trigger>
           <DropdownMenu.Content

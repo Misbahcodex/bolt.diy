@@ -1,28 +1,18 @@
 import { useStore } from '@nanostores/react';
-import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import * as Popover from '@radix-ui/react-popover';
 import { diffLines, type Change } from 'diff';
-import { motion, type HTMLMotionProps, type Variants } from 'framer-motion';
-import { computed } from 'nanostores';
 import { memo, useCallback, useEffect, useState, useMemo, useRef, lazy, Suspense } from 'react';
-import type { JSX } from 'react';
 import { Group, Panel, Separator } from 'react-resizable-panels';
 import { toast } from 'react-toastify';
 import { EditorPanel } from './EditorPanel';
 import type { ElementInfo } from './Inspector';
 import { DEFAULT_TERMINAL_SIZE, TerminalTabs } from './terminal/TerminalTabs';
 
-import { ExportChatButton } from '~/components/chat/chatExportAndImport/ExportChatButton';
 import {
   type OnChangeCallback as OnEditorChange,
   type OnScrollCallback as OnEditorScroll,
 } from '~/components/editor/codemirror/CodeMirrorEditor';
-import { IconButton } from '~/components/ui/IconButton';
-import { Slider, type SliderOptions } from '~/components/ui/Slider';
-import useViewport from '~/lib/hooks';
-import { chatStore } from '~/lib/stores/chat';
 import { usePreviewStore } from '~/lib/stores/previews';
-import { streamingState } from '~/lib/stores/streaming';
 import { workbenchStore, type WorkbenchViewType } from '~/lib/stores/workbench';
 import type { FileHistory } from '~/types/actions';
 import { classNames } from '~/utils/classNames';
@@ -31,7 +21,6 @@ import { debounce } from '~/utils/debounce';
 // Lazy load heavy components for better initial load performance
 const DiffView = lazy(() => import('./DiffView').then((m) => ({ default: m.DiffView })));
 const Preview = lazy(() => import('./Preview').then((m) => ({ default: m.Preview })));
-import { cubicEasingFn } from '~/utils/easings';
 import { getLanguageFromExtension } from '~/utils/getLanguageFromExtension';
 import { renderLogger } from '~/utils/logger';
 
@@ -46,40 +35,6 @@ interface WorkspaceProps {
   setSelectedElement?: (element: ElementInfo | null) => void;
   exportChat?: () => void;
 }
-
-const viewTransition = { ease: cubicEasingFn };
-
-const sliderOptions: SliderOptions<WorkbenchViewType> = {
-  left: {
-    value: 'code',
-    text: 'Code',
-  },
-  middle: {
-    value: 'diff',
-    text: 'Diff',
-  },
-  right: {
-    value: 'preview',
-    text: 'Preview',
-  },
-};
-
-const workbenchVariants = {
-  closed: {
-    width: 0,
-    transition: {
-      duration: 0.2,
-      ease: cubicEasingFn,
-    },
-  },
-  open: {
-    width: 'var(--workbench-width)',
-    transition: {
-      duration: 0.2,
-      ease: cubicEasingFn,
-    },
-  },
-} satisfies Variants;
 
 const FileModifiedDropdown = memo(
   ({
@@ -299,7 +254,7 @@ export const Workbench = memo(
     updateChatMestaData: _updateChatMestaData,
     selectedElement,
     setSelectedElement,
-    exportChat,
+    exportChat: _exportChat,
   }: WorkspaceProps) => {
     renderLogger.trace('Workbench');
 
@@ -307,9 +262,8 @@ export const Workbench = memo(
 
     // const modifiedFiles = Array.from(useStore(workbenchStore.unsavedFiles).keys());
 
-    const hasReadyPreview = useStore(
-      computed(workbenchStore.previews, (previews) => previews.some((preview) => preview.ready)),
-    );
+    const previews = useStore(workbenchStore.previews);
+    const hasReadyPreview = useMemo(() => previews.some((preview) => preview.ready), [previews]);
 
     const showWorkbench = useStore(workbenchStore.showWorkbench);
     const selectedFile = useStore(workbenchStore.selectedFile);
@@ -319,14 +273,15 @@ export const Workbench = memo(
     const selectedView = useStore(workbenchStore.currentView);
     const showTerminal = useStore(workbenchStore.showTerminal);
     const userSelectedView = useStore(workbenchStore.userSelectedView);
-    const { showChat } = useStore(chatStore);
-    const canHideChat = showWorkbench || !showChat;
 
-    const isSmallViewport = useViewport(1024);
-    const streaming = useStore(streamingState);
     const [isSyncing, setIsSyncing] = useState(false);
     const [loadedViews, setLoadedViews] = useState<Set<WorkbenchViewType>>(() => new Set(['code']));
     const previousHasReadyPreviewRef = useRef(hasReadyPreview);
+
+    const hasProjectContent = useMemo(
+      () => Object.values(files ?? {}).some((entry) => entry?.type === 'file') || previews.length > 0,
+      [files, previews.length],
+    );
 
     const setSelectedView = useCallback((view: WorkbenchViewType) => {
       workbenchStore.selectWorkbenchView(view, { userInitiated: true });
@@ -426,168 +381,88 @@ export const Workbench = memo(
 
     return (
       chatStarted && (
-        <motion.div
-          initial="closed"
-          animate={showWorkbench ? 'open' : 'closed'}
-          variants={workbenchVariants}
-          className="z-workbench"
+        <section
+          aria-label="Workbench"
+          className={classNames(
+            'h-full w-full flex flex-col bg-[var(--orix-bg)] min-w-0 overflow-hidden',
+            !showWorkbench && 'hidden',
+          )}
         >
-          <div
-            className={classNames(
-              'fixed top-[calc(var(--header-height)+1.2rem)] bottom-6 w-[var(--workbench-inner-width)] z-0 transition-[left,width] duration-200 bolt-ease-cubic-bezier',
-              {
-                'w-full': isSmallViewport,
-                'left-0': showWorkbench && isSmallViewport,
-                'left-[var(--workbench-left)]': showWorkbench,
-                'left-[100%]': !showWorkbench,
-              },
-            )}
-          >
-            <div className="absolute inset-0 px-2 lg:px-4">
-              <div className="h-full flex flex-col bg-bolt-elements-background-depth-2 border border-bolt-elements-borderColor shadow-sm rounded-lg overflow-hidden">
-                <div className="flex items-center px-3 py-2 border-b border-bolt-elements-borderColor gap-1.5">
-                  <button
-                    className={`${showChat ? 'i-ph:sidebar-simple-fill' : 'i-ph:sidebar-simple'} text-lg text-bolt-elements-textSecondary mr-1`}
-                    disabled={!canHideChat || isSmallViewport}
-                    onClick={() => {
-                      if (canHideChat) {
-                        chatStore.setKey('showChat', !showChat);
-                      }
-                    }}
-                  />
-                  <Slider selected={selectedView} options={sliderOptions} setSelected={setSelectedView} />
-                  <div className="ml-auto" />
-                  {selectedView === 'code' && (
-                    <div className="flex overflow-y-auto">
-                      {/* Export Chat Button */}
-                      <ExportChatButton exportChat={exportChat} />
-
-                      {/* Sync Button */}
-                      <div className="flex border border-bolt-elements-borderColor rounded-md overflow-hidden ml-1">
-                        <DropdownMenu.Root>
-                          <DropdownMenu.Trigger
-                            disabled={isSyncing || streaming}
-                            className="rounded-md items-center justify-center [&:is(:disabled,.disabled)]:cursor-not-allowed [&:is(:disabled,.disabled)]:opacity-60 px-3 py-1.5 text-xs bg-accent-500 text-white hover:text-bolt-elements-item-contentAccent [&:not(:disabled,.disabled)]:hover:bg-bolt-elements-button-primary-backgroundHover outline-accent-500 flex gap-1.7"
-                          >
-                            {isSyncing ? 'Syncing...' : 'Sync'}
-                            <span className={classNames('i-ph:caret-down transition-transform')} />
-                          </DropdownMenu.Trigger>
-                          <DropdownMenu.Content
-                            className={classNames(
-                              'min-w-[240px] z-[250]',
-                              'bg-bolt-elements-background-depth-1',
-                              'rounded-lg shadow-lg',
-                              'border border-bolt-elements-borderColor',
-                              'animate-in fade-in-0 zoom-in-95',
-                              'py-1',
-                            )}
-                            sideOffset={5}
-                            align="end"
-                          >
-                            <DropdownMenu.Item
-                              className={classNames(
-                                'cursor-pointer flex items-center w-full px-4 py-2 text-sm text-bolt-elements-textPrimary hover:bg-bolt-elements-item-backgroundActive gap-2 rounded-md group relative',
-                              )}
-                              onClick={handleSyncFiles}
-                              disabled={isSyncing}
-                            >
-                              <div className="flex items-center gap-2">
-                                {isSyncing ? (
-                                  <div className="i-ph:spinner" />
-                                ) : (
-                                  <div className="i-ph:cloud-arrow-down" />
-                                )}
-                                <span>{isSyncing ? 'Syncing...' : 'Sync Files'}</span>
-                              </div>
-                            </DropdownMenu.Item>
-                          </DropdownMenu.Content>
-                        </DropdownMenu.Root>
-                      </div>
-                    </div>
-                  )}
-
-                  {selectedView === 'diff' && (
-                    <FileModifiedDropdown fileHistory={fileHistory} onSelectFile={handleSelectFile} />
-                  )}
-                  <IconButton
-                    icon="i-ph:x-circle"
-                    className="-mr-1"
-                    size="xl"
-                    onClick={() => {
-                      workbenchStore.showWorkbench.set(false);
-                    }}
-                  />
-                </div>
-                <Group orientation="vertical" className="flex-1 min-h-0">
-                  <Panel defaultSize={showTerminal ? 100 - DEFAULT_TERMINAL_SIZE : '100%'} minSize={20}>
-                    <div className="relative h-full overflow-hidden">
-                      <View initial={{ x: '0%' }} animate={{ x: selectedView === 'code' ? '0%' : '-100%' }}>
-                        <EditorPanel
-                          editorDocument={currentDocument}
-                          isStreaming={isStreaming}
-                          selectedFile={selectedFile}
-                          files={files}
-                          unsavedFiles={unsavedFiles}
-                          fileHistory={fileHistory}
-                          onFileSelect={onFileSelect}
-                          onEditorScroll={onEditorScroll}
-                          onEditorChange={onEditorChange}
-                          onFileSave={onFileSave}
-                          onFileReset={onFileReset}
-                        />
-                      </View>
-                      {loadedViews.has('diff') ? (
-                        <View
-                          initial={{ x: '100%' }}
-                          animate={{ x: selectedView === 'diff' ? '0%' : selectedView === 'code' ? '100%' : '-100%' }}
-                        >
-                          <Suspense
-                            fallback={
-                              <div className="flex items-center justify-center h-full">
-                                <div className="i-ph:spinner animate-spin text-2xl text-bolt-elements-textTertiary" />
-                              </div>
-                            }
-                          >
-                            <DiffView fileHistory={fileHistory} setFileHistory={setFileHistory} />
-                          </Suspense>
-                        </View>
-                      ) : null}
-                      {loadedViews.has('preview') ? (
-                        <View initial={{ x: '100%' }} animate={{ x: selectedView === 'preview' ? '0%' : '100%' }}>
-                          <Suspense
-                            fallback={
-                              <div className="flex items-center justify-center h-full">
-                                <div className="i-ph:spinner animate-spin text-2xl text-bolt-elements-textTertiary" />
-                              </div>
-                            }
-                          >
-                            <Preview selectedElement={selectedElement} setSelectedElement={setSelectedElement} />
-                          </Suspense>
-                        </View>
-                      ) : null}
-                    </div>
-                  </Panel>
-                  <Separator />
-                  <TerminalTabs />
-                </Group>
+          {!hasProjectContent ? (
+            <div className="flex flex-1 flex-col items-center justify-center p-6 text-center bg-[var(--orix-bg)]">
+              <div className="max-w-xs rounded-[var(--orix-radius-panel)] border border-[var(--orix-border)] bg-[var(--orix-panel)] px-5 py-4">
+                <div className="i-ph:browser text-xl text-[var(--orix-text-muted)] mx-auto mb-2" />
+                <p className="text-sm font-medium text-[var(--orix-text)]">Workspace preview</p>
+                <p className="mt-1 text-xs text-[var(--orix-text-muted)]">
+                  Your live preview and project files appear here once generation starts.
+                </p>
               </div>
             </div>
-          </div>
-        </motion.div>
+          ) : (
+            <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
+              {selectedView === 'diff' && (
+                <div className="flex items-center justify-between px-3 py-1.5 border-b border-[var(--orix-border)] bg-[var(--orix-panel)] shrink-0">
+                  <FileModifiedDropdown fileHistory={fileHistory} onSelectFile={handleSelectFile} />
+                </div>
+              )}
+
+              <div className="relative flex-1 min-h-0 overflow-hidden">
+                <div className={selectedView === 'code' ? 'h-full w-full' : 'hidden'}>
+                  <Group orientation="vertical" className="h-full min-h-0">
+                    <Panel defaultSize={showTerminal ? 100 - DEFAULT_TERMINAL_SIZE : '100%'} minSize={20}>
+                      <EditorPanel
+                        editorDocument={currentDocument}
+                        isStreaming={isStreaming}
+                        selectedFile={selectedFile}
+                        files={files}
+                        unsavedFiles={unsavedFiles}
+                        fileHistory={fileHistory}
+                        onFileSelect={onFileSelect}
+                        onEditorScroll={onEditorScroll}
+                        onEditorChange={onEditorChange}
+                        onFileSave={onFileSave}
+                        onFileReset={onFileReset}
+                        onSyncFiles={handleSyncFiles}
+                        isSyncing={isSyncing}
+                      />
+                    </Panel>
+                    <Separator />
+                    <TerminalTabs />
+                  </Group>
+                </div>
+
+                {loadedViews.has('diff') && (
+                  <div className={selectedView === 'diff' ? 'h-full w-full' : 'hidden'}>
+                    <Suspense
+                      fallback={
+                        <div className="flex items-center justify-center h-full">
+                          <div className="i-ph:spinner animate-spin text-2xl text-[var(--orix-text-muted)]" />
+                        </div>
+                      }
+                    >
+                      <DiffView fileHistory={fileHistory} setFileHistory={setFileHistory} />
+                    </Suspense>
+                  </div>
+                )}
+
+                {loadedViews.has('preview') && (
+                  <div className={selectedView === 'preview' ? 'h-full w-full' : 'hidden'}>
+                    <Suspense
+                      fallback={
+                        <div className="flex items-center justify-center h-full">
+                          <div className="i-ph:spinner animate-spin text-2xl text-[var(--orix-text-muted)]" />
+                        </div>
+                      }
+                    >
+                      <Preview selectedElement={selectedElement} setSelectedElement={setSelectedElement} />
+                    </Suspense>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
       )
     );
   },
 );
-
-// View component for rendering content with motion transitions
-interface ViewProps extends HTMLMotionProps<'div'> {
-  children: JSX.Element;
-}
-
-const View = memo(({ children, ...props }: ViewProps) => {
-  return (
-    <motion.div className="absolute inset-0" transition={viewTransition} {...props}>
-      {children}
-    </motion.div>
-  );
-});

@@ -1,5 +1,6 @@
 import type { WebContainer, WebContainerProcess } from '@webcontainer/api';
 import { atom, type WritableAtom } from 'nanostores';
+import { readStoredTerminalOpen, writeStoredTerminalOpen } from '~/components/workbench/workspaceShell';
 import type { ITerminal } from '~/types/terminal';
 import { newBoltShellProcess, newShellProcess } from '~/utils/shell';
 import { coloredText } from '~/utils/terminal';
@@ -11,7 +12,7 @@ export class TerminalStore {
   #pendingBoltOutput = '';
   #boltOutputReady = false;
 
-  showTerminal: WritableAtom<boolean> = import.meta.hot?.data.showTerminal ?? atom(true);
+  showTerminal: WritableAtom<boolean> = import.meta.hot?.data.showTerminal ?? atom(readStoredTerminalOpen() ?? true);
 
   constructor(webcontainerPromise: Promise<WebContainer>) {
     this.#webcontainer = webcontainerPromise;
@@ -25,7 +26,9 @@ export class TerminalStore {
   }
 
   toggleTerminal(value?: boolean) {
-    this.showTerminal.set(value !== undefined ? value : !this.showTerminal.get());
+    const next = value !== undefined ? value : !this.showTerminal.get();
+    this.showTerminal.set(next);
+    writeStoredTerminalOpen(next);
   }
 
   writeToBoltTerminal(data: string) {

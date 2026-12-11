@@ -6,6 +6,9 @@ import { Panel, type PanelImperativeHandle } from 'react-resizable-panels';
 import { Terminal, type TerminalRef } from './Terminal';
 import { TerminalManager } from './TerminalManager';
 import { IconButton } from '~/components/ui/IconButton';
+import { readStoredTerminalSize, writeStoredTerminalSize } from '~/components/workbench/workspaceShell';
+import { BRANDING } from '~/config/branding';
+import { shortcutEventEmitter } from '~/lib/hooks/useShortcuts';
 import {
   addTerminalContext,
   terminalCommandHistory,
@@ -16,8 +19,6 @@ import { themeStore } from '~/lib/stores/theme';
 import { workbenchStore } from '~/lib/stores/workbench';
 import { classNames } from '~/utils/classNames';
 import { createScopedLogger } from '~/utils/logger';
-
-import { BRANDING } from '~/config/branding';
 
 const logger = createScopedLogger('Terminal');
 
@@ -38,6 +39,17 @@ export const TerminalTabs = memo(() => {
   const [activeTerminal, setActiveTerminal] = useState(0);
   const [terminalCount, setTerminalCount] = useState(0);
   const [isMinimized, setIsMinimized] = useState(!showTerminal);
+  const [terminalSizePercent, setTerminalSizePercent] = useState<number>(DEFAULT_TERMINAL_SIZE);
+
+  useEffect(() => {
+    setTerminalSizePercent(readStoredTerminalSize());
+  }, []);
+
+  useEffect(() => {
+    return shortcutEventEmitter.on('toggleTerminal', () => {
+      workbenchStore.toggleTerminal();
+    });
+  }, []);
 
   const addTerminal = () => {
     if (terminalCount < MAX_TERMINALS) {
@@ -103,9 +115,9 @@ export const TerminalTabs = memo(() => {
     if (!showTerminal && terminalSize > MINIMIZED_TERMINAL_HEIGHT) {
       terminal.resize(MINIMIZED_TERMINAL_SIZE);
     } else if (showTerminal && terminalSize <= MINIMIZED_TERMINAL_HEIGHT) {
-      terminal.resize(`${DEFAULT_TERMINAL_SIZE}%`);
+      terminal.resize(`${terminalSizePercent}%`);
     }
-  }, [showTerminal]);
+  }, [showTerminal, terminalSizePercent]);
 
   useEffect(() => {
     const unsubscribeFromThemeStore = themeStore.subscribe(() => {
@@ -122,11 +134,16 @@ export const TerminalTabs = memo(() => {
   return (
     <Panel
       panelRef={terminalPanelRef}
-      defaultSize={showTerminal ? DEFAULT_TERMINAL_SIZE : MINIMIZED_TERMINAL_SIZE}
+      defaultSize={showTerminal ? `${terminalSizePercent}%` : MINIMIZED_TERMINAL_SIZE}
       minSize={MINIMIZED_TERMINAL_SIZE}
       onResize={(size) => {
         const minimized = size.inPixels <= MINIMIZED_TERMINAL_HEIGHT + 1;
         setIsMinimized(minimized);
+
+        if (!minimized && typeof size.asPercentage === 'number' && size.asPercentage >= 15) {
+          setTerminalSizePercent(Math.round(size.asPercentage));
+          writeStoredTerminalSize(size.asPercentage);
+        }
 
         if (workbenchStore.showTerminal.get() !== !minimized) {
           workbenchStore.toggleTerminal(!minimized);
@@ -138,9 +155,9 @@ export const TerminalTabs = memo(() => {
           <button
             type="button"
             className="flex items-center gap-2 px-3 py-1 rounded-md bg-transparent text-sm text-bolt-elements-textPrimary hover:bg-bolt-elements-terminals-buttonBackground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bolt-elements-focus"
-            title="Expand terminal"
+            title="Expand terminal (Ctrl+`)"
             onClick={() => {
-              terminalPanelRef.current?.resize(`${DEFAULT_TERMINAL_SIZE}%`);
+              terminalPanelRef.current?.resize(`${terminalSizePercent}%`);
               workbenchStore.toggleTerminal(true);
             }}
           >
@@ -396,7 +413,9 @@ function TerminalContextMenu({
           {commands.length > 0 && (
             <>
               <DropdownMenu.Separator className="my-1 h-px bg-bolt-elements-borderColor" />
-              <div className="px-3 py-1 text-xs text-bolt-elements-textTertiary">Recent {BRANDING.shortName} commands</div>
+              <div className="px-3 py-1 text-xs text-bolt-elements-textTertiary">
+                Recent {BRANDING.shortName} commands
+              </div>
               {commands.slice(0, 10).map((command) => (
                 <DropdownMenu.Item
                   key={command.id}
