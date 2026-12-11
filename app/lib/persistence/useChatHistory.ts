@@ -17,7 +17,7 @@ import {
   setSnapshot,
   type IChatMetadata,
 } from './db';
-import { createMessage, getMessageAnnotations, getMessageText, hasMessageFlag, type AnyPart } from './messageMigration';
+import { createMessage, getMessageAnnotations, hasMessageFlag, type AnyPart } from './messageMigration';
 import type { Snapshot } from './types';
 import type { FileMap } from '~/lib/stores/files';
 import { logStore } from '~/lib/stores/logs'; // Import logStore
@@ -26,6 +26,7 @@ import { webcontainer } from '~/lib/webcontainer';
 import type { ContextAnnotation } from '~/types/context';
 import { WORK_DIR } from '~/utils/constants';
 import { detectProjectCommands, type ProjectCommands } from '~/utils/projectCommands';
+import { buildStaticServerCommand, STATIC_PREVIEW_PORT } from '~/utils/staticServer';
 
 export interface ChatHistoryItem {
   id: string;
@@ -267,11 +268,14 @@ export function useChatHistory({ loadHistory = true }: { loadHistory?: boolean }
             let archivedMessages: UIMessage[] = [];
             let restoredProject: ProjectCommands | undefined;
 
+            const hasSnapshotFiles = Object.values(validSnapshot.files ?? {}).some((entry) => entry?.type === 'file');
+            const hasRestorableSnapshot = startingIdx >= 0 || (!rewindId && hasSnapshotFiles);
+
             if (startingIdx >= 0) {
               archivedMessages = storedMessages.messages.slice(0, startingIdx + 1);
             }
 
-            if (startingIdx >= 0 && (switchedChat || rewindId)) {
+            if (hasRestorableSnapshot && (switchedChat || rewindId)) {
               await restoreSnapshot(validSnapshot, isCurrentLoad);
 
               if (!isCurrentLoad()) {
@@ -348,27 +352,29 @@ export function useChatHistory({ loadHistory = true }: { loadHistory?: boolean }
               ];
             }
 
-            if (startingIdx >= 0 && switchedChat) {
-              // Existing import setup actions are already handled by the message parser.
-              const hasSetupActions = filteredMessages.some(
-                (message) =>
-                  message.role === 'assistant' &&
-                  /<boltAction\b[^>]*\btype\s*=\s*["']start["']/.test(getMessageText(message)),
-              );
+            if (hasRestorableSnapshot && switchedChat) {
+              /*
+               * Reloaded messages are marked in `workbenchStore.setReloadedMessages`,
+               * so their <boltAction> tags never execute on reload. Always detect
+               * project commands from the restored snapshot files so npm install
+               * and the dev/static server restart automatically.
+               */
+              const files = Object.entries(validSnapshot.files).flatMap(([path, file]) => {
+                const relativePath = path.startsWith(`${WORK_DIR}/`) ? path.slice(WORK_DIR.length + 1) : path;
+                return file?.type === 'file' && !relativePath.split('/').includes('node_modules')
+                  ? [{ path: relativePath, content: file.content }]
+                  : [];
+              });
 
-              if (!hasSetupActions) {
-                const files = Object.entries(validSnapshot.files).flatMap(([path, file]) => {
-                  const relativePath = path.startsWith(`${WORK_DIR}/`) ? path.slice(WORK_DIR.length + 1) : path;
-                  return file?.type === 'file' && !relativePath.split('/').includes('node_modules')
-                    ? [{ path: relativePath, content: file.content }]
-                    : [];
-                });
+              const commands = await detectProjectCommands(files);
 
-                const commands = await detectProjectCommands(files);
-
-                if (commands.setupCommand || commands.startCommand) {
-                  restoredProject = commands;
-                }
+              if (commands.type === 'Static') {
+                restoredProject = {
+                  ...commands,
+                  startCommand: buildStaticServerCommand(STATIC_PREVIEW_PORT),
+                };
+              } else if (commands.setupCommand || commands.startCommand) {
+                restoredProject = commands;
               }
             }
 

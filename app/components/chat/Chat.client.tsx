@@ -941,6 +941,18 @@ export const ChatImpl = memo(
 
         const generation = workbenchStore.projectGeneration.get();
 
+        setProgressAnnotations([
+          {
+            type: 'progress',
+            label: 'restore-preview',
+            status: 'in-progress',
+            order: 1,
+            message: restoredProject.setupCommand
+              ? 'Installing dependencies & starting preview...'
+              : 'Starting preview...',
+          },
+        ]);
+
         void workbenchStore
           .waitForExecutionQueue()
           .then(() => startRestoredProject(restoredProject, { generation, chatId: activeChatId }))
@@ -948,6 +960,11 @@ export const ChatImpl = memo(
             if (workbenchStore.projectGeneration.get() === generation && chatId.get() === activeChatId) {
               logStore.logError('Failed to start the restored project', error);
               toast.error(`Could not start the restored project. See ${BRANDING.terminalName} for details.`);
+            }
+          })
+          .finally(() => {
+            if (workbenchStore.projectGeneration.get() === generation && chatId.get() === activeChatId) {
+              setProgressAnnotations((prev) => prev.filter((item) => item.label !== 'restore-preview'));
             }
           });
       }

@@ -711,4 +711,84 @@ describe('useChatHistory chat switching', () => {
     await waitFor(() => expect(result.current.archivedMessages).toEqual([]));
     expect(result.current.initialMessages.map(getMessageText)).toEqual(['hi', 'hello']);
   });
+
+  it('still sets restoredProject on reload even when persisted messages contain starter <boltAction type="start"> markup', async () => {
+    const manifest = JSON.stringify({ scripts: { dev: 'vite' } });
+    const { getCachedMessages } = await import('./chatCache');
+
+    vi.mocked(getCachedMessages).mockResolvedValueOnce({
+      id: '1',
+      urlId: 'chat-a',
+      description: 'coffee shop',
+      timestamp: '2026-12-11T00:00:00.000Z',
+      messages: [
+        { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Build a coffee shop website' }] },
+        {
+          id: 'a-setup',
+          role: 'assistant',
+          parts: [
+            {
+              type: 'text',
+              text: '<boltArtifact id="project-setup" title="Setup"><boltAction type="start">npm run dev</boltAction></boltArtifact>',
+            },
+          ],
+        },
+        { id: 'a-done', role: 'assistant', parts: [{ type: 'text', text: 'Corner & Crema is ready.' }] },
+      ],
+    });
+    vi.mocked(getCachedSnapshot).mockResolvedValueOnce({
+      chatIndex: 'a-done',
+      preserveMessagesOnRestore: true,
+      files: {
+        '/home/project/package.json': { type: 'file' as const, content: manifest, isBinary: false },
+      },
+    });
+
+    const useChatHistory = await importHook();
+    const { result } = renderHook(() => useChatHistory());
+    await waitFor(() => expect(result.current.ready).toBe(true));
+
+    expect(result.current.restoredProject).toMatchObject({
+      setupCommand: 'npm install --no-audit --no-fund',
+      startCommand: 'npm run dev',
+    });
+  });
+
+  it('restores snapshot files and sets restoredProject even when snapshot.chatIndex does not match a message ID', async () => {
+    const manifest = JSON.stringify({ scripts: { dev: 'vite' } });
+    vi.mocked(getCachedSnapshot).mockResolvedValueOnce({
+      chatIndex: 'missing-msg-id',
+      files: {
+        '/home/project/package.json': { type: 'file' as const, content: manifest, isBinary: false },
+      },
+    });
+
+    const useChatHistory = await importHook();
+    const { result } = renderHook(() => useChatHistory());
+    await waitFor(() => expect(result.current.ready).toBe(true));
+
+    expect(writeFile).toHaveBeenCalledWith('package.json', manifest, { encoding: 'utf8' });
+    expect(result.current.restoredProject).toMatchObject({
+      setupCommand: 'npm install --no-audit --no-fund',
+      startCommand: 'npm run dev',
+    });
+  });
+
+  it('uses the built-in static server command when restoring a plain static HTML snapshot', async () => {
+    vi.mocked(getCachedSnapshot).mockResolvedValueOnce({
+      chatIndex: 'chat-a-assistant',
+      preserveMessagesOnRestore: true,
+      files: {
+        '/home/project/index.html': { type: 'file' as const, content: '<h1>Coffee</h1>', isBinary: false },
+      },
+    });
+
+    const useChatHistory = await importHook();
+    const { result } = renderHook(() => useChatHistory());
+    await waitFor(() => expect(result.current.ready).toBe(true));
+
+    expect(result.current.restoredProject?.type).toBe('Static');
+    expect(result.current.restoredProject?.startCommand).toContain('ORIX_STATIC_PREVIEW_SERVER');
+    expect(result.current.restoredProject?.startCommand).not.toContain('npx --yes serve');
+  });
 });
