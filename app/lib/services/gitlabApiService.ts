@@ -1,3 +1,4 @@
+import { isBinaryAssetPath } from '~/components/deploy/deployProjectHelpers';
 import type {
   GitLabUserResponse,
   GitLabProjectInfo,
@@ -462,46 +463,72 @@ export class GitLabApiService {
     return project;
   }
 
-  async updateProjectWithFiles(projectId: number, files: Record<string, string>): Promise<void> {
-    if (Object.keys(files).length === 0) {
+  async updateProjectWithFiles(
+    projectId: number,
+    files: Record<string, string>,
+    defaultBranch = 'main',
+    binaryFiles?: Record<string, string>,
+  ): Promise<void> {
+    const branch = defaultBranch || 'main';
+    const textEntries = Object.entries(files);
+    const binaryEntries = Object.entries(binaryFiles ?? {});
+
+    if (textEntries.length === 0 && binaryEntries.length === 0) {
       return;
     }
 
-    // For existing projects, we need to determine which files exist and which are new
-    const actions = Object.entries(files).map(([filePath, content]) => ({
-      action: 'create' as const, // Start with create, we'll handle conflicts in the API response
-      file_path: filePath,
-      content,
-    }));
+    const existingPaths = new Set<string>();
 
-    const commitRequest: GitLabCommitRequest = {
-      branch: 'main',
-      commit_message: 'Update from Bolt.diy',
-      actions,
-    };
+    for (let page = 1; page <= 10; page++) {
+      const treeResponse = await this._request(
+        `/projects/${projectId}/repository/tree?ref=${encodeURIComponent(branch)}&recursive=true&per_page=100&page=${page}`,
+      );
 
-    try {
-      await this.commitFiles(projectId, commitRequest);
-    } catch (error) {
-      // If we get file conflicts, retry with update actions
-      if (error instanceof Error && error.message.includes('already exists')) {
-        const updateActions = Object.entries(files).map(([filePath, content]) => ({
-          action: 'update' as const,
-          file_path: filePath,
-          content,
-        }));
+      if (!treeResponse.ok) {
+        break;
+      }
 
-        const updateCommitRequest: GitLabCommitRequest = {
-          branch: 'main',
-          commit_message: 'Update from Bolt.diy',
-          actions: updateActions,
-        };
+      const treeItems = (await treeResponse.json()) as Array<{ path?: string; type?: string }>;
 
-        await this.commitFiles(projectId, updateCommitRequest);
-      } else {
-        throw error;
+      if (!Array.isArray(treeItems) || treeItems.length === 0) {
+        break;
+      }
+
+      for (const item of treeItems) {
+        if (item.type === 'blob' && item.path) {
+          existingPaths.add(item.path);
+        }
+      }
+
+      if (treeItems.length < 100) {
+        break;
       }
     }
+
+    const actions = [
+      ...textEntries.map(([filePath, content]) => {
+        const isBase64 = isBinaryAssetPath(filePath) && /^[A-Za-z0-9+/=]+$/.test(content);
+
+        return {
+          action: (existingPaths.has(filePath) ? 'update' : 'create') as 'create' | 'update',
+          file_path: filePath,
+          content,
+          encoding: (isBase64 ? 'base64' : 'text') as 'text' | 'base64',
+        };
+      }),
+      ...binaryEntries.map(([filePath, base64Content]) => ({
+        action: (existingPaths.has(filePath) ? 'update' : 'create') as 'create' | 'update',
+        file_path: filePath,
+        content: base64Content,
+        encoding: 'base64' as const,
+      })),
+    ];
+
+    await this.commitFiles(projectId, {
+      branch,
+      commit_message: 'Update from ORIX Studio',
+      actions,
+    });
   }
 }
 

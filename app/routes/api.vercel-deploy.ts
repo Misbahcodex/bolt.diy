@@ -19,11 +19,24 @@ const vercelDeployBodySchema = z.object({
   action: z.literal('deploy').optional(),
   projectId: z.string().trim().min(1).max(200).optional(),
   files: z.record(z.string(), z.string()),
+  binaryFiles: z.record(z.string(), z.string()).optional(),
   sourceFiles: z.record(z.string(), z.string()).optional(),
   chatId: z.string().trim().min(1).max(128),
   framework: z.string().trim().min(1).max(64).optional(),
   token: z.string().trim().min(1).optional(),
 });
+
+function sanitizeVercelProjectName(chatId: string): string {
+  const safeChatId =
+    chatId
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^[.-]+|[.-]+$/g, '')
+      .slice(0, 60) || 'app';
+
+  return `orix-${safeChatId}-${Date.now()}`.slice(0, 100);
+}
 
 const vercelActionRequestSchema = z.union([vercelStatusSchema, vercelDeployBodySchema]);
 
@@ -359,7 +372,7 @@ async function vercelDeployAction({ request }: ActionFunctionArgs) {
       });
     }
 
-    const { projectId, files, sourceFiles, chatId, framework } = parsed.data;
+    const { projectId, files, binaryFiles, sourceFiles, chatId, framework } = parsed.data;
 
     let targetProjectId = projectId;
     let projectInfo: VercelProjectInfo | undefined;
@@ -374,7 +387,7 @@ async function vercelDeployAction({ request }: ActionFunctionArgs) {
 
     // If no projectId provided, create a new project
     if (!targetProjectId) {
-      const projectName = `orix-${chatId}-${Date.now()}`;
+      const projectName = sanitizeVercelProjectName(chatId);
 
       const createProjectResponse = await fetch('https://api.vercel.com/v9/projects', {
         method: 'POST',
@@ -422,7 +435,7 @@ async function vercelDeployAction({ request }: ActionFunctionArgs) {
         };
       } else {
         // If project doesn't exist, create a new one
-        const projectName = `orix-${chatId}-${Date.now()}`;
+        const projectName = sanitizeVercelProjectName(chatId);
 
         const createProjectResponse = await fetch('https://api.vercel.com/v9/projects', {
           method: 'POST',
@@ -484,6 +497,17 @@ async function vercelDeployAction({ request }: ActionFunctionArgs) {
         deploymentFiles.push({
           file: normalizedPath,
           data: content,
+        });
+      }
+    }
+
+    if (binaryFiles) {
+      for (const [filePath, base64Content] of Object.entries(binaryFiles)) {
+        const normalizedPath = filePath.startsWith('/') ? filePath.substring(1) : filePath;
+        deploymentFiles.push({
+          file: normalizedPath,
+          data: base64Content,
+          encoding: 'base64',
         });
       }
     }

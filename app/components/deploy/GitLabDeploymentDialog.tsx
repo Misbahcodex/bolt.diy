@@ -13,8 +13,8 @@ const GitLabIcon = () => (
   </svg>
 );
 
-export function GitLabDeploymentDialog({ isOpen, onClose, projectName, files }: DeploymentDialogProps) {
-  const deployment = useDeployment(gitlabDeploymentService, isOpen, projectName);
+export function GitLabDeploymentDialog({ isOpen, onClose, projectName, files, onPrepareFiles }: DeploymentDialogProps) {
+  const deployment = useDeployment(gitlabDeploymentService, isOpen, projectName, onPrepareFiles);
 
   const handleDeploy = async () => {
     await deployment.handleDeploy(files);

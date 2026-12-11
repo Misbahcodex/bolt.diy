@@ -1,6 +1,8 @@
 import { useStore } from '@nanostores/react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { useState } from 'react';
+import { ProviderTokenDialog } from './ProviderTokenDialog';
+import { hasDeployableProjectFiles } from './deployProjectHelpers';
 import { NetlifyDeploymentLink } from '~/components/chat/NetlifyDeploymentLink.client';
 import { VercelDeploymentLink } from '~/components/chat/VercelDeploymentLink.client';
 import { useGitHubDeploy } from '~/components/deploy/GitHubDeploy.client';
@@ -9,6 +11,7 @@ import { useGitLabDeploy } from '~/components/deploy/GitLabDeploy.client';
 import { GitLabDeploymentDialog } from '~/components/deploy/GitLabDeploymentDialog';
 import { useNetlifyDeploy } from '~/components/deploy/NetlifyDeploy.client';
 import { useVercelDeploy } from '~/components/deploy/VercelDeploy.client';
+import { getLocalStorage } from '~/lib/persistence/localStorage';
 import { isGitLabConnected } from '~/lib/stores/gitlabConnection';
 import { netlifyConnection } from '~/lib/stores/netlify';
 import { streamingState } from '~/lib/stores/streaming';
@@ -34,11 +37,18 @@ export const DeployButton = ({
   const netlifyConn = useStore(netlifyConnection);
   const vercelConn = useStore(vercelConnection);
   const gitlabIsConnected = useStore(isGitLabConnected);
+  const githubIsConnected = !!getLocalStorage('github_connection')?.user;
   const [activePreviewIndex] = useState(0);
   const previews = useStore(workbenchStore.previews);
+  const filesMap = useStore(workbenchStore.files);
   const activePreview = previews[activePreviewIndex];
+
+  const canPublishProject =
+    Boolean(activePreview) || hasDeployableProjectFiles() || Object.keys(filesMap ?? {}).length > 0;
+
   const [isDeploying, setIsDeploying] = useState(false);
   const [deployingTo, setDeployingTo] = useState<'netlify' | 'vercel' | 'github' | 'gitlab' | null>(null);
+  const [authDialogProvider, setAuthDialogProvider] = useState<'vercel' | 'netlify' | null>(null);
   const isStreaming = useStore(streamingState);
   const { handleVercelDeploy } = useVercelDeploy();
   const { handleNetlifyDeploy } = useNetlifyDeploy();
@@ -51,7 +61,14 @@ export const DeployButton = ({
   const [githubProjectName, setGithubProjectName] = useState('');
   const [gitlabProjectName, setGitlabProjectName] = useState('');
 
-  const handleVercelDeployClick = async () => {
+  const handleVercelDeployClick = async (skipAuthPrompt = false) => {
+    const liveVercelConn = vercelConnection.get();
+
+    if (!onVercelDeploy && !skipAuthPrompt && (!liveVercelConn.user || !liveVercelConn.token)) {
+      setAuthDialogProvider('vercel');
+      return;
+    }
+
     setIsDeploying(true);
     setDeployingTo('vercel');
 
@@ -67,7 +84,14 @@ export const DeployButton = ({
     }
   };
 
-  const handleNetlifyDeployClick = async () => {
+  const handleNetlifyDeployClick = async (skipAuthPrompt = false) => {
+    const liveNetlifyConn = netlifyConnection.get();
+
+    if (!onNetlifyDeploy && !skipAuthPrompt && (!liveNetlifyConn.user || !liveNetlifyConn.token)) {
+      setAuthDialogProvider('netlify');
+      return;
+    }
+
     setIsDeploying(true);
     setDeployingTo('netlify');
 
@@ -84,20 +108,40 @@ export const DeployButton = ({
   };
 
   const handleGitHubDeployClick = async () => {
+    if (onGitHubDeploy) {
+      setIsDeploying(true);
+      setDeployingTo('github');
+
+      try {
+        await onGitHubDeploy();
+      } finally {
+        setIsDeploying(false);
+        setDeployingTo(null);
+      }
+
+      return;
+    }
+
+    const connection = getLocalStorage('github_connection');
+
+    if (!connection?.token || !connection?.user) {
+      setGithubDeploymentFiles({});
+      setGithubProjectName(workbenchStore.firstArtifact?.title || 'orix-project');
+      setShowGitHubDeploymentDialog(true);
+
+      return;
+    }
+
     setIsDeploying(true);
     setDeployingTo('github');
 
     try {
-      if (onGitHubDeploy) {
-        await onGitHubDeploy();
-      } else {
-        const result = await handleGitHubDeploy();
+      const result = await handleGitHubDeploy();
 
-        if (result && result.success && result.files) {
-          setGithubDeploymentFiles(result.files);
-          setGithubProjectName(result.projectName);
-          setShowGitHubDeploymentDialog(true);
-        }
+      if (result && result.success && result.files) {
+        setGithubDeploymentFiles(result.files);
+        setGithubProjectName(result.projectName);
+        setShowGitHubDeploymentDialog(true);
       }
     } finally {
       setIsDeploying(false);
@@ -106,20 +150,40 @@ export const DeployButton = ({
   };
 
   const handleGitLabDeployClick = async () => {
+    if (onGitLabDeploy) {
+      setIsDeploying(true);
+      setDeployingTo('gitlab');
+
+      try {
+        await onGitLabDeploy();
+      } finally {
+        setIsDeploying(false);
+        setDeployingTo(null);
+      }
+
+      return;
+    }
+
+    const connection = getLocalStorage('gitlab_connection');
+
+    if (!connection?.token || !connection?.user) {
+      setGitlabDeploymentFiles({});
+      setGitlabProjectName(workbenchStore.firstArtifact?.title || 'orix-project');
+      setShowGitLabDeploymentDialog(true);
+
+      return;
+    }
+
     setIsDeploying(true);
     setDeployingTo('gitlab');
 
     try {
-      if (onGitLabDeploy) {
-        await onGitLabDeploy();
-      } else {
-        const result = await handleGitLabDeploy();
+      const result = await handleGitLabDeploy();
 
-        if (result && result.success && result.files) {
-          setGitlabDeploymentFiles(result.files);
-          setGitlabProjectName(result.projectName);
-          setShowGitLabDeploymentDialog(true);
-        }
+      if (result && result.success && result.files) {
+        setGitlabDeploymentFiles(result.files);
+        setGitlabProjectName(result.projectName);
+        setShowGitLabDeploymentDialog(true);
       }
     } finally {
       setIsDeploying(false);
@@ -132,7 +196,7 @@ export const DeployButton = ({
       <div className="flex items-center text-xs">
         <DropdownMenu.Root>
           <DropdownMenu.Trigger
-            disabled={isDeploying || !activePreview || isStreaming}
+            disabled={isDeploying || !canPublishProject || isStreaming}
             className="rounded-[var(--orix-radius-control)] items-center justify-center [&:is(:disabled,.disabled)]:cursor-not-allowed [&:is(:disabled,.disabled)]:opacity-50 px-3 py-1.5 text-xs font-semibold bg-[var(--orix-accent)] hover:bg-[var(--orix-accent-hover)] text-[var(--orix-on-accent)] transition-colors shadow-[var(--orix-shadow-sm)] flex items-center gap-1.5 border border-transparent focus-visible:outline-none focus-visible:shadow-[var(--orix-focus-ring)]"
           >
             {isDeploying ? `Publishing to ${deployingTo}...` : label}
@@ -154,11 +218,11 @@ export const DeployButton = ({
               className={classNames(
                 'cursor-pointer flex items-center w-full px-4 py-2 text-sm text-bolt-elements-textPrimary hover:bg-bolt-elements-item-backgroundActive gap-2 rounded-md group relative',
                 {
-                  'opacity-60 cursor-not-allowed': isDeploying || !activePreview || !netlifyConn.user,
+                  'opacity-60 cursor-not-allowed': isDeploying || !canPublishProject,
                 },
               )}
-              disabled={isDeploying || !activePreview || !netlifyConn.user}
-              onClick={handleNetlifyDeployClick}
+              disabled={isDeploying || !canPublishProject}
+              onClick={() => void handleNetlifyDeployClick()}
             >
               <img
                 className="w-5 h-5"
@@ -167,9 +231,7 @@ export const DeployButton = ({
                 crossOrigin="anonymous"
                 src="https://cdn.simpleicons.org/netlify"
               />
-              <span className="mx-auto">
-                {!netlifyConn.user ? 'No Netlify Account Connected' : 'Deploy to Netlify'}
-              </span>
+              <span className="mx-auto">{!netlifyConn.user ? 'Connect & Deploy to Netlify' : 'Deploy to Netlify'}</span>
               {netlifyConn.user && <NetlifyDeploymentLink />}
             </DropdownMenu.Item>
 
@@ -177,11 +239,11 @@ export const DeployButton = ({
               className={classNames(
                 'cursor-pointer flex items-center w-full px-4 py-2 text-sm text-bolt-elements-textPrimary hover:bg-bolt-elements-item-backgroundActive gap-2 rounded-md group relative',
                 {
-                  'opacity-60 cursor-not-allowed': isDeploying || !activePreview || !vercelConn.user,
+                  'opacity-60 cursor-not-allowed': isDeploying || !canPublishProject,
                 },
               )}
-              disabled={isDeploying || !activePreview || !vercelConn.user}
-              onClick={handleVercelDeployClick}
+              disabled={isDeploying || !canPublishProject}
+              onClick={() => void handleVercelDeployClick()}
             >
               <img
                 className="w-5 h-5 bg-black p-1 rounded"
@@ -191,7 +253,7 @@ export const DeployButton = ({
                 src="https://cdn.simpleicons.org/vercel/white"
                 alt="vercel"
               />
-              <span className="mx-auto">{!vercelConn.user ? 'No Vercel Account Connected' : 'Deploy to Vercel'}</span>
+              <span className="mx-auto">{!vercelConn.user ? 'Connect & Deploy to Vercel' : 'Deploy to Vercel'}</span>
               {vercelConn.user && <VercelDeploymentLink />}
             </DropdownMenu.Item>
 
@@ -199,11 +261,11 @@ export const DeployButton = ({
               className={classNames(
                 'cursor-pointer flex items-center w-full px-4 py-2 text-sm text-bolt-elements-textPrimary hover:bg-bolt-elements-item-backgroundActive gap-2 rounded-md group relative',
                 {
-                  'opacity-60 cursor-not-allowed': isDeploying || !activePreview,
+                  'opacity-60 cursor-not-allowed': isDeploying || !canPublishProject,
                 },
               )}
-              disabled={isDeploying || !activePreview}
-              onClick={handleGitHubDeployClick}
+              disabled={isDeploying || !canPublishProject}
+              onClick={() => void handleGitHubDeployClick()}
             >
               <img
                 className="w-5 h-5"
@@ -213,18 +275,18 @@ export const DeployButton = ({
                 src="https://cdn.simpleicons.org/github"
                 alt="github"
               />
-              <span className="mx-auto">Deploy to GitHub</span>
+              <span className="mx-auto">{!githubIsConnected ? 'Connect & Deploy to GitHub' : 'Deploy to GitHub'}</span>
             </DropdownMenu.Item>
 
             <DropdownMenu.Item
               className={classNames(
                 'cursor-pointer flex items-center w-full px-4 py-2 text-sm text-bolt-elements-textPrimary hover:bg-bolt-elements-item-backgroundActive gap-2 rounded-md group relative',
                 {
-                  'opacity-60 cursor-not-allowed': isDeploying || !activePreview || !gitlabIsConnected,
+                  'opacity-60 cursor-not-allowed': isDeploying || !canPublishProject,
                 },
               )}
-              disabled={isDeploying || !activePreview || !gitlabIsConnected}
-              onClick={handleGitLabDeployClick}
+              disabled={isDeploying || !canPublishProject}
+              onClick={() => void handleGitLabDeployClick()}
             >
               <img
                 className="w-5 h-5"
@@ -234,7 +296,7 @@ export const DeployButton = ({
                 src="https://cdn.simpleicons.org/gitlab"
                 alt="gitlab"
               />
-              <span className="mx-auto">{!gitlabIsConnected ? 'No GitLab Account Connected' : 'Deploy to GitLab'}</span>
+              <span className="mx-auto">{!gitlabIsConnected ? 'Connect & Deploy to GitLab' : 'Deploy to GitLab'}</span>
             </DropdownMenu.Item>
 
             <DropdownMenu.Item
@@ -262,6 +324,16 @@ export const DeployButton = ({
           onClose={() => setShowGitHubDeploymentDialog(false)}
           projectName={githubProjectName}
           files={githubDeploymentFiles}
+          onPrepareFiles={async () => {
+            const result = await handleGitHubDeploy();
+
+            if (result && result.success && result.files) {
+              setGithubDeploymentFiles(result.files);
+              return result.files;
+            }
+
+            return null;
+          }}
         />
       )}
 
@@ -272,8 +344,26 @@ export const DeployButton = ({
           onClose={() => setShowGitLabDeploymentDialog(false)}
           projectName={gitlabProjectName}
           files={gitlabDeploymentFiles}
+          onPrepareFiles={async () => {
+            const result = await handleGitLabDeploy();
+
+            if (result && result.success && result.files) {
+              setGitlabDeploymentFiles(result.files);
+              return result.files;
+            }
+
+            return null;
+          }}
         />
       )}
+
+      <ProviderTokenDialog
+        provider={authDialogProvider}
+        onClose={() => setAuthDialogProvider(null)}
+        onConnected={(provider) =>
+          provider === 'vercel' ? handleVercelDeployClick(true) : handleNetlifyDeployClick(true)
+        }
+      />
     </>
   );
 };

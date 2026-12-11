@@ -200,4 +200,68 @@ describe('Vercel client deploy polling and header token transport (Fix F / Overr
       expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer vercel-pat-secret');
     }
   }, 8_000);
+
+  it('deploys a plain static site when firstArtifact is missing without requiring npm run build', async () => {
+    vi.useRealTimers();
+
+    const { workbenchStore } = await import('~/lib/stores/workbench');
+    const prevFirstArtifact = workbenchStore.firstArtifact;
+    (workbenchStore as { firstArtifact: unknown }).firstArtifact = undefined;
+
+    const webcontainerMod = await import('~/lib/webcontainer');
+    const container = await webcontainerMod.webcontainer;
+    const origReaddir = container.fs.readdir;
+    const origReadFile = container.fs.readFile;
+
+    container.fs.readdir = vi.fn(async (dir: string) => {
+      if (dir === '.' || dir === '/home/project') {
+        return [{ name: 'index.html', isFile: () => true, isDirectory: () => false }];
+      }
+
+      throw new Error('ENOENT');
+    }) as never;
+
+    container.fs.readFile = vi.fn(async (filePath: string) => {
+      if (filePath.includes('package.json')) {
+        throw new Error('ENOENT');
+      }
+
+      return '<h1>Static Coffee</h1>';
+    }) as never;
+
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      Response.json({
+        status: 'ready',
+        deploymentId: 'dpl_static',
+        projectId: 'prj_static',
+        project: { id: 'prj_static', name: 'static-site', url: 'https://static-site.vercel.app' },
+        deploy: { id: 'dpl_static', state: 'READY', url: 'https://static-site.vercel.app' },
+      }),
+    );
+
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      const { result } = renderHook(() => useVercelDeploy());
+
+      let ok = false;
+
+      await act(async () => {
+        ok = await result.current.handleVercelDeploy();
+      });
+
+      expect(ok).toBe(true);
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/vercel-deploy',
+        expect.objectContaining({
+          method: 'POST',
+          body: expect.stringContaining('"index.html":"<h1>Static Coffee</h1>"'),
+        }),
+      );
+    } finally {
+      (workbenchStore as { firstArtifact: unknown }).firstArtifact = prevFirstArtifact;
+      container.fs.readdir = origReaddir;
+      container.fs.readFile = origReadFile;
+    }
+  });
 });

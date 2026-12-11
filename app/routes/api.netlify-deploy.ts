@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { ActionFunctionArgs } from 'react-router';
+import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
 import { z } from 'zod';
 import { extractBearerToken, readValidatedJsonBody } from '~/lib/.server/api/proxy-helpers';
 import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
@@ -12,9 +12,22 @@ const NETLIFY_DEPLOY_MAX_BODY_BYTES = 10 * 1024 * 1024;
 const netlifyDeployBodySchema = z.object({
   siteId: z.string().trim().min(1).max(200).optional(),
   files: z.record(z.string(), z.string()),
+  binaryFiles: z.record(z.string(), z.string()).optional(),
   chatId: z.string().trim().min(1).max(128),
   token: z.string().trim().min(1).optional(),
 });
+
+function sanitizeNetlifySiteName(chatId: string): string {
+  const safeChatId =
+    chatId
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 40) || 'app';
+
+  return `orix-${safeChatId}-${Date.now()}`.slice(0, 63);
+}
 
 async function readNetlifyError(response: Response) {
   try {
@@ -44,7 +57,7 @@ async function netlifyDeployAction({ request }: ActionFunctionArgs) {
   }
 
   try {
-    const { siteId, files, chatId } = parsed.data;
+    const { siteId, files, binaryFiles, chatId } = parsed.data;
     const token = parsed.data.token || extractBearerToken(request);
 
     if (!token) {
@@ -56,7 +69,7 @@ async function netlifyDeployAction({ request }: ActionFunctionArgs) {
 
     // If no siteId provided, create a new site
     if (!targetSiteId) {
-      const siteName = `orix-${chatId}-${Date.now()}`;
+      const siteName = sanitizeNetlifySiteName(chatId);
 
       const createSiteResponse = await fetch('https://api.netlify.com/api/v1/sites', {
         method: 'POST',
@@ -110,7 +123,7 @@ async function netlifyDeployAction({ request }: ActionFunctionArgs) {
 
       // If no siteId provided or site doesn't exist, create a new site
       if (!targetSiteId) {
-        const siteName = `orix-${chatId}-${Date.now()}`;
+        const siteName = sanitizeNetlifySiteName(chatId);
 
         const createSiteResponse = await fetch('https://api.netlify.com/api/v1/sites', {
           method: 'POST',
@@ -147,14 +160,25 @@ async function netlifyDeployAction({ request }: ActionFunctionArgs) {
       return Response.json({ error: 'Failed to resolve Netlify site ID' }, { status: 500 });
     }
 
-    // Create file digests
+    // Create file digests (text + base64 binary assets)
     const fileDigests: Record<string, string> = {};
+    const uploadEntries: Array<{ normalizedPath: string; body: string | Uint8Array }> = [];
 
     for (const [filePath, content] of Object.entries(files)) {
-      // Ensure file path starts with a forward slash
       const normalizedPath = filePath.startsWith('/') ? filePath : '/' + filePath;
       const hash = crypto.createHash('sha1').update(content).digest('hex');
       fileDigests[normalizedPath] = hash;
+      uploadEntries.push({ normalizedPath, body: content });
+    }
+
+    if (binaryFiles) {
+      for (const [filePath, base64Content] of Object.entries(binaryFiles)) {
+        const normalizedPath = filePath.startsWith('/') ? filePath : '/' + filePath;
+        const bytes = Buffer.from(base64Content, 'base64');
+        const hash = crypto.createHash('sha1').update(bytes).digest('hex');
+        fileDigests[normalizedPath] = hash;
+        uploadEntries.push({ normalizedPath, body: new Uint8Array(bytes) });
+      }
     }
 
     // Create a new deploy with digests
@@ -216,9 +240,7 @@ async function netlifyDeployAction({ request }: ActionFunctionArgs) {
 
       if (!filesUploaded && (status.state === 'prepared' || status.state === 'uploaded')) {
         // Upload all files regardless of required array
-        for (const [filePath, content] of Object.entries(files)) {
-          const normalizedPath = filePath.startsWith('/') ? filePath : '/' + filePath;
-
+        for (const { normalizedPath, body } of uploadEntries) {
           const encodedPath = normalizedPath
             .split('/')
             .map((segment) => encodeURIComponent(segment))
@@ -237,7 +259,7 @@ async function netlifyDeployAction({ request }: ActionFunctionArgs) {
                     Authorization: `Bearer ${token}`,
                     'Content-Type': 'application/octet-stream',
                   },
-                  body: content,
+                  body: body as BodyInit,
                 },
               );
 
@@ -256,7 +278,7 @@ async function netlifyDeployAction({ request }: ActionFunctionArgs) {
           }
 
           if (!uploadSuccess) {
-            return Response.json({ error: `Failed to upload file ${filePath}` }, { status: 500 });
+            return Response.json({ error: `Failed to upload file ${normalizedPath}` }, { status: 500 });
           }
         }
 
@@ -305,6 +327,72 @@ async function netlifyDeployAction({ request }: ActionFunctionArgs) {
     return Response.json({ error: 'Deployment failed' }, { status: 500 });
   }
 }
+
+async function netlifyDeployLoader({ request }: LoaderFunctionArgs) {
+  const url = new URL(request.url);
+
+  if (url.searchParams.has('token')) {
+    return Response.json({ error: 'Token must not be sent in query string' }, { status: 400 });
+  }
+
+  const siteId = url.searchParams.get('siteId')?.trim();
+  const deployId = url.searchParams.get('deployId')?.trim();
+  const token = extractBearerToken(request);
+
+  if (!token) {
+    return Response.json({ error: 'Not connected to Netlify' }, { status: 401 });
+  }
+
+  if (!siteId || !deployId) {
+    return Response.json({ error: 'Missing siteId or deployId' }, { status: 400 });
+  }
+
+  try {
+    const statusResponse = await fetch(
+      `https://api.netlify.com/api/v1/sites/${encodeURIComponent(siteId)}/deploys/${encodeURIComponent(deployId)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      },
+    );
+
+    if (!statusResponse.ok) {
+      const errorDetail = await readNetlifyError(statusResponse);
+      return Response.json(
+        { error: `Failed to check deployment status${errorDetail ? `: ${errorDetail}` : ''}` },
+        { status: statusResponse.status },
+      );
+    }
+
+    const status = (await statusResponse.json()) as {
+      id?: string;
+      state?: string;
+      url?: string;
+      ssl_url?: string;
+      error_message?: string;
+    };
+
+    return Response.json({
+      status:
+        status.state === 'ready' || status.state === 'uploaded'
+          ? 'ready'
+          : status.state === 'error'
+            ? 'error'
+            : 'pending',
+      deploy: status,
+    });
+  } catch (error) {
+    console.error('Netlify status error:', error);
+    return Response.json({ error: 'Failed to check deployment status' }, { status: 500 });
+  }
+}
+
+export const loader = withAuthenticatedApi(netlifyDeployLoader, {
+  allowedMethods: ['GET'],
+  authSource: 'cookie',
+  rateLimit: false,
+});
 
 export const action = withAuthenticatedApi(netlifyDeployAction, {
   allowedMethods: ['POST'],

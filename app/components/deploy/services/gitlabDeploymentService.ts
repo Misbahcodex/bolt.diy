@@ -135,12 +135,15 @@ export class GitLabDeploymentService implements DeploymentService<GitLabReposito
     const gitlabUrl = connection.gitlabUrl || 'https://gitlab.com';
     const apiService = new GitLabApiService(token, gitlabUrl);
 
-    /*
-     * Extract project ID from the repo URL or get it from the existing project
-     * The repoUrl is the http_url_to_repo, we need to find the project
-     */
-    const repoName = repoUrl.split('/').pop()?.replace('.git', '') || '';
-    const projectPath = `${connection.user.username}/${repoName}`;
+    let projectPath = '';
+
+    try {
+      const parsedUrl = new URL(repoUrl);
+      projectPath = parsedUrl.pathname.replace(/^\/+|\/+$/g, '').replace(/\.git$/, '');
+    } catch {
+      const repoName = repoUrl.split('/').pop()?.replace('.git', '') || '';
+      projectPath = `${connection.user.username}/${repoName}`;
+    }
 
     const project = await apiService.getProjectByPath(projectPath);
 
@@ -148,8 +151,7 @@ export class GitLabDeploymentService implements DeploymentService<GitLabReposito
       throw new Error(`Project ${projectPath} not found`);
     }
 
-    // Use the GitLab API service's updateProjectWithFiles method
-    await apiService.updateProjectWithFiles(project.id, files);
+    await apiService.updateProjectWithFiles(project.id, files, project.default_branch || 'main');
 
     // Build the list of pushed files
     const pushedFiles = Object.entries(files).map(([path, content]) => ({

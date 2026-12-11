@@ -8,7 +8,11 @@ import * as serverModule from '~/lib/.server/supabase/server';
 
 const { queryRoute } = createStaticHandler([
   { path: '/api/vercel-deploy', loader: vercelDeployRoute.loader, action: vercelDeployRoute.action },
-  { path: '/api/netlify-deploy', action: netlifyDeployRoute.action },
+  {
+    path: '/api/netlify-deploy',
+    loader: (netlifyDeployRoute as { loader?: unknown }).loader as never,
+    action: netlifyDeployRoute.action,
+  },
 ]);
 
 const mockFetch = vi.fn<typeof fetch>();
@@ -189,5 +193,74 @@ describe('Deploy timeout caps & header/POST status endpoint (Fix F / Override 3)
       deploy: { id: 'dep_1' },
       site: { id: 'site_1' },
     });
+  });
+
+  it('sanitizes Vercel/Netlify project names and uploads binaryFiles with base64 / raw bytes', async () => {
+    let vercelProjectName = '';
+    let vercelFilesSent: Array<{ file: string; data: string; encoding?: string }> = [];
+
+    mockFetch.mockImplementation(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const urlStr = String(url);
+
+      if (urlStr === 'https://api.vercel.com/v9/projects' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as { name: string };
+        vercelProjectName = body.name;
+
+        return Response.json({ id: 'prj_new', name: body.name });
+      }
+
+      if (urlStr === 'https://api.vercel.com/v13/deployments') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { files: typeof vercelFilesSent };
+        vercelFilesSent = body.files;
+
+        return Response.json({ id: 'dpl_bin' });
+      }
+
+      if (urlStr.includes('/v13/deployments/dpl_bin')) {
+        return Response.json({ id: 'dpl_bin', readyState: 'READY', url: 'clean.vercel.app' });
+      }
+
+      return Response.json({});
+    });
+
+    const vercelRes = (await queryRoute(
+      new Request('https://orix.dev/api/vercel-deploy', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://orix.dev',
+          Cookie: 'sb-orixproj-auth-token=user-a',
+        },
+        body: JSON.stringify({
+          files: { 'index.html': '<h1>Coffee</h1>' },
+          binaryFiles: { 'assets/logo.png': 'AQID' },
+          token: 'vrc-user-token',
+          chatId: 'Chat With Spaces & CAPS!!',
+        }),
+      }),
+      { requestContext: makeContext() },
+    )) as Response;
+
+    expect(vercelRes.status).toBe(200);
+    expect(vercelProjectName).toMatch(/^[a-z0-9._-]+$/);
+    expect(vercelProjectName.length).toBeLessThanOrEqual(100);
+    expect(vercelFilesSent).toEqual(
+      expect.arrayContaining([
+        { file: 'index.html', data: '<h1>Coffee</h1>' },
+        { file: 'assets/logo.png', data: 'AQID', encoding: 'base64' },
+      ]),
+    );
+
+    const netlifyStatusRes = (await queryRoute(
+      new Request('https://orix.dev/api/netlify-deploy?siteId=site_1&deployId=dep_1', {
+        headers: {
+          Cookie: 'sb-orixproj-auth-token=user-a',
+          Authorization: 'Bearer ntl-user-token',
+        },
+      }),
+      { requestContext: makeContext() },
+    )) as Response;
+
+    expect(netlifyStatusRes.status).toBe(200);
   });
 });

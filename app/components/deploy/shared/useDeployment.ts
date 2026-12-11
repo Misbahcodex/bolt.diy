@@ -7,6 +7,7 @@ export function useDeployment<TRepo extends BaseRepository = BaseRepository>(
   service: DeploymentService<TRepo>,
   isOpen: boolean,
   projectName: string,
+  onPrepareFiles?: () => Promise<Record<string, string> | null>,
 ) {
   const [state, setState] = useState<DeploymentState>({
     repoName: '',
@@ -24,13 +25,13 @@ export function useDeployment<TRepo extends BaseRepository = BaseRepository>(
   const [recentRepos, setRecentRepos] = useState<TRepo[]>([]);
   const [filteredRepos, setFilteredRepos] = useState<TRepo[]>([]);
 
-  // Initialize on open
+  // Initialize on open, and re-sync when auth dialog closes after connecting
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && !state.showAuthDialog) {
       const connection = service.getConnection();
       const sanitizedName = service.sanitizeRepoName(projectName);
 
-      setState((prev) => ({ ...prev, repoName: sanitizedName }));
+      setState((prev) => ({ ...prev, repoName: prev.repoName || sanitizedName }));
 
       if (connection?.user && connection?.token) {
         setUser(connection.user);
@@ -38,9 +39,11 @@ export function useDeployment<TRepo extends BaseRepository = BaseRepository>(
         if (connection.token.trim()) {
           fetchRepositories(connection.token);
         }
+      } else {
+        setUser(null);
       }
     }
-  }, [isOpen, projectName, service]);
+  }, [isOpen, projectName, service, state.showAuthDialog]);
 
   // Filter repositories based on search query
   useEffect(() => {
@@ -110,6 +113,19 @@ export function useDeployment<TRepo extends BaseRepository = BaseRepository>(
       setState((prev) => ({ ...prev, isLoading: true }));
 
       try {
+        let deployFiles = files;
+
+        if (Object.keys(deployFiles).length === 0 && onPrepareFiles) {
+          const prepared = await onPrepareFiles();
+
+          if (!prepared) {
+            setState((prev) => ({ ...prev, isLoading: false }));
+            return { success: false, error: 'Build failed' };
+          }
+
+          deployFiles = prepared;
+        }
+
         const sanitizedName = service.sanitizeRepoName(state.repoName);
 
         // Warn if name was changed
@@ -142,7 +158,7 @@ export function useDeployment<TRepo extends BaseRepository = BaseRepository>(
         }
 
         // Push files
-        const pushedFiles = await service.pushFiles(repo.url, files, connection.token, (current, total) => {
+        const pushedFiles = await service.pushFiles(repo.url, deployFiles, connection.token, (current, total) => {
           // Progress callback - could be used for UI updates
           console.log(`Pushing files: ${current}/${total}`);
         });
@@ -168,7 +184,7 @@ export function useDeployment<TRepo extends BaseRepository = BaseRepository>(
         return { success: false, error: errorMessage };
       }
     },
-    [service, state.repoName, state.isPrivate],
+    [onPrepareFiles, service, state.repoName, state.isPrivate],
   );
 
   return {

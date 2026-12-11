@@ -1,5 +1,6 @@
 import { Octokit } from '@octokit/rest';
 import { GitHubAuthDialog } from '~/components/@settings/tabs/github/components/GitHubAuthDialog';
+import { isBinaryAssetPath, toBase64Utf8 } from '~/components/deploy/deployProjectHelpers';
 import type { DeploymentService, BaseRepository, DeploymentConnection } from '~/components/deploy/shared/types';
 import { getLocalStorage } from '~/lib/persistence/localStorage';
 import type { GitHubRepoInfo } from '~/types/GitHub';
@@ -164,12 +165,12 @@ export class GitHubDeploymentService implements DeploymentService<GitHubReposito
 
       latestCommitSha = refData.object.sha;
     } catch (error: any) {
-      if (error.status === 404) {
-        // Branch doesn't exist, create it with an initial commit
+      if (error.status === 404 || error.status === 409) {
+        // Branch doesn't exist or repo is empty, initialize main with README
         const { data: blobData } = await octokit.git.createBlob({
           owner: connection.user.login,
           repo: repoName,
-          content: btoa('# ' + repoName),
+          content: toBase64Utf8('# ' + repoName),
           encoding: 'base64',
         });
 
@@ -206,34 +207,45 @@ export class GitHubDeploymentService implements DeploymentService<GitHubReposito
       }
     }
 
-    // Create blobs for all files
+    // Create blobs in bounded batches (UTF-8 safe base64)
     const fileEntries = Object.entries(files);
     const pushedFiles: Array<{ path: string; size: number }> = [];
+    const blobs: Array<{ path: string; mode: '100644'; type: 'blob'; sha: string }> = [];
+    const batchSize = 5;
 
-    const blobs = await Promise.all(
-      fileEntries.map(async ([path, content], index) => {
-        onProgress?.(index + 1, fileEntries.length);
+    for (let start = 0; start < fileEntries.length; start += batchSize) {
+      const batch = fileEntries.slice(start, start + batchSize);
 
-        const { data } = await octokit.git.createBlob({
-          owner: connection.user.login,
-          repo: repoName,
-          content: btoa(content),
-          encoding: 'base64',
-        });
+      const batchResults = await Promise.all(
+        batch.map(async ([filePath, content], offset) => {
+          onProgress?.(start + offset + 1, fileEntries.length);
 
-        pushedFiles.push({
-          path,
-          size: new Blob([content]).size,
-        });
+          const encoded =
+            isBinaryAssetPath(filePath) && /^[A-Za-z0-9+/=]+$/.test(content) ? content : toBase64Utf8(content);
 
-        return {
-          path,
-          mode: '100644' as const,
-          type: 'blob' as const,
-          sha: data.sha,
-        };
-      }),
-    );
+          const { data } = await octokit.git.createBlob({
+            owner: connection.user.login,
+            repo: repoName,
+            content: encoded,
+            encoding: 'base64',
+          });
+
+          pushedFiles.push({
+            path: filePath,
+            size: new Blob([content]).size,
+          });
+
+          return {
+            path: filePath,
+            mode: '100644' as const,
+            type: 'blob' as const,
+            sha: data.sha,
+          };
+        }),
+      );
+
+      blobs.push(...batchResults);
+    }
 
     // Create a new tree with all files
     const { data: newTree } = await octokit.git.createTree({
@@ -247,7 +259,7 @@ export class GitHubDeploymentService implements DeploymentService<GitHubReposito
     const { data: newCommit } = await octokit.git.createCommit({
       owner: connection.user.login,
       repo: repoName,
-      message: `Deploy from Bolt.diy`,
+      message: `Deploy from ORIX Studio`,
       tree: newTree.sha,
       parents: [latestCommitSha],
     });

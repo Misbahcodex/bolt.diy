@@ -13,6 +13,7 @@ export interface DeploymentDialogProps {
   onClose: () => void;
   projectName: string;
   files: Record<string, string>;
+  onPrepareFiles?: () => Promise<Record<string, string> | null>;
 }
 
 export interface DeploymentState {
