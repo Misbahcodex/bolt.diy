@@ -175,4 +175,27 @@ describe('ChatBox SendButton and Enter-key submission guard', () => {
     expect(handleSendMessage).not.toHaveBeenCalled();
     expect(creditsStore.get().upgradeModalOpen).toBe(false);
   });
+
+  it('6. Discuss mode notice: shown in Discuss, hidden in Agent, and Switch to Agent calls mode setters', () => {
+    vi.stubEnv('VITE_ORIX_AI_MODE', 'managed');
+    setCreditsBalance(100);
+
+    const setAgentMode = vi.fn();
+    const setChatMode = vi.fn();
+
+    const agentView = renderChatBox({ chatMode: 'build', agentMode: true, setAgentMode, setChatMode });
+    expect(
+      screen.queryByText("Discuss mode answers questions but doesn't write code. Switch to Agent to build."),
+    ).toBeNull();
+    agentView.unmount();
+
+    renderChatBox({ chatMode: 'discuss', agentMode: false, setAgentMode, setChatMode });
+    expect(
+      screen.getByText("Discuss mode answers questions but doesn't write code. Switch to Agent to build."),
+    ).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to Agent' }));
+    expect(setAgentMode).toHaveBeenCalledWith(true);
+    expect(setChatMode).toHaveBeenCalledWith('build');
+  });
 });

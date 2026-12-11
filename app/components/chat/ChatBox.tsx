@@ -5,6 +5,7 @@ import { ClientOnly } from 'remix-utils/client-only';
 import { APIKeyManager } from './APIKeyManager';
 import { AttachmentMenu } from './AttachmentMenu';
 import styles from './BaseChat.module.scss';
+import { DiscussModeNotice } from './DiscussModeNotice';
 import FilePreview from './FilePreview';
 import { McpTools } from './MCPTools';
 import { ScreenshotStateManager } from './ScreenshotStateManager';
@@ -295,6 +296,14 @@ export const ChatBox: React.FC<ChatBoxProps> = (props) => {
             Clear
           </button>
         </div>
+      )}
+      {!modeState.agentMode && (
+        <DiscussModeNotice
+          onSwitchToAgent={() => {
+            props.setChatMode?.(resolveModeState(true).chatMode);
+            props.setAgentMode?.(true);
+          }}
+        />
       )}
       <div
         className={classNames(

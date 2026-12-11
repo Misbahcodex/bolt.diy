@@ -1641,7 +1641,7 @@ export const ChatImpl = memo(
       if (!chatStarted) {
         setFakeLoading(true);
 
-        if (autoSelectTemplate) {
+        if (autoSelectTemplate && chatMode !== 'discuss') {
           const { template, title } = await selectStarterTemplate({
             message: finalMessageContent,
             model,

@@ -78,4 +78,51 @@ describe('OrixEmptyState clean prompt composer & plus menu', () => {
     fireEvent.click(screen.getByTitle('Run prompt'));
     expect(onSendMessage).toHaveBeenCalledTimes(2);
   });
+
+  it('shows Discuss notice in Discuss mode, hides it in Agent mode, and switches to Agent on click', () => {
+    const setAgentMode = vi.fn();
+    const setChatMode = vi.fn();
+
+    const { rerender } = render(
+      <OrixEmptyState
+        input=""
+        onInputChange={vi.fn()}
+        onSendMessage={vi.fn()}
+        handleFileUpload={vi.fn()}
+        enhancePrompt={vi.fn()}
+        agentMode={true}
+        chatMode="build"
+        setAgentMode={setAgentMode}
+        setChatMode={setChatMode}
+        importChat={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.queryByText("Discuss mode answers questions but doesn't write code. Switch to Agent to build."),
+    ).toBeNull();
+
+    rerender(
+      <OrixEmptyState
+        input=""
+        onInputChange={vi.fn()}
+        onSendMessage={vi.fn()}
+        handleFileUpload={vi.fn()}
+        enhancePrompt={vi.fn()}
+        agentMode={false}
+        chatMode="discuss"
+        setAgentMode={setAgentMode}
+        setChatMode={setChatMode}
+        importChat={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByText("Discuss mode answers questions but doesn't write code. Switch to Agent to build."),
+    ).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to Agent' }));
+    expect(setAgentMode).toHaveBeenCalledWith(true);
+    expect(setChatMode).toHaveBeenCalledWith('build');
+  });
 });

@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import React, { useRef } from 'react';
 import { toast } from 'react-toastify';
+import { DiscussModeNotice } from './DiscussModeNotice';
 import GitCloneButton from './GitCloneButton';
 import { ImportFolderButton } from './ImportFolderButton';
 import { ImportZipButton } from './ImportZipButton';
@@ -111,6 +112,16 @@ export const OrixEmptyState: React.FC<OrixEmptyStateProps> = ({
             Let&apos;s build and prototype.
           </h1>
         </div>
+
+        {/* Discuss mode inline notice directly above composer */}
+        {!modeState.agentMode && (
+          <DiscussModeNotice
+            onSwitchToAgent={() => {
+              setChatMode?.(resolveModeState(true).chatMode);
+              setAgentMode?.(true);
+            }}
+          />
+        )}
 
         {/* AI Prompt Composer Container */}
         <div className="w-full bg-[var(--orix-panel)] rounded-[var(--orix-radius-dialog)] border border-[var(--orix-border)] shadow-[var(--orix-shadow-composer)] transition-all focus-within:border-[var(--orix-accent)] focus-within:ring-2 focus-within:ring-[var(--orix-accent-soft)] text-left overflow-hidden">
