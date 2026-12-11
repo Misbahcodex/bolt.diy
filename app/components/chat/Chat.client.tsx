@@ -21,7 +21,7 @@ import {
   isServerAgentTool,
   PER_REQUEST_AGENT_STEPS,
 } from '~/lib/common/agentLoop';
-import { AGENT_MODE_COOKIE_KEY, resolveInitialAgentMode, resolveModeState } from '~/lib/common/agentMode';
+import { persistChatSessionAgentMode, resolveChatSessionAgentMode, resolveModeState } from '~/lib/common/agentMode';
 import { getChatRequestFiles } from '~/lib/common/chatRequestFiles';
 import { STARTER_BUILD_FLAG } from '~/lib/common/starterBuild';
 import { requiresApproval } from '~/lib/common/toolApproval';
@@ -39,7 +39,7 @@ import {
   type AnyMessage,
   type AnyPart,
 } from '~/lib/persistence/messageMigration';
-import { chatId } from '~/lib/persistence/useChatHistory';
+import { chatId, chatMetadata } from '~/lib/persistence/useChatHistory';
 import { executeTextUtility, getPluginToolName, isSupportedAdapter } from '~/lib/plugins/adapters';
 import { pluginDatabase } from '~/lib/plugins/database';
 import type { PluginManifest } from '~/lib/plugins/schema';
@@ -262,15 +262,55 @@ export const ChatImpl = memo(
     const [apiKeys, setApiKeys] = useState<Record<string, string>>({});
     const terminalContexts = useStore(terminalContextAttachments);
 
-    const [agentMode, setAgentModeState] = useState(() => resolveInitialAgentMode(Cookies.get(AGENT_MODE_COOKIE_KEY)));
+    const activeChatId = useStore(chatId);
+    const activeChatMetadata = useStore(chatMetadata);
+    const userExplicitModeChoiceRef = useRef(false);
+
+    const [agentMode, setAgentModeState] = useState(() =>
+      resolveChatSessionAgentMode({
+        hasStoredMessages,
+        chatId: chatId.get(),
+        metadata: chatMetadata.get(),
+      }),
+    );
+
+    const agentModeRef = useRef(agentMode);
+    agentModeRef.current = agentMode;
 
     const modeState = resolveModeState(agentMode);
     const chatMode = modeState.chatMode;
 
     const updateAgentMode = useCallback((enabled: boolean) => {
+      userExplicitModeChoiceRef.current = true;
       setAgentModeState(enabled);
-      setSecureCookie(AGENT_MODE_COOKIE_KEY, String(enabled), { expires: 30 });
+
+      const currentMetadata = chatMetadata.get();
+      chatMetadata.set({
+        gitUrl: currentMetadata?.gitUrl ?? '',
+        ...(currentMetadata ?? {}),
+        agentMode: enabled,
+      });
+      persistChatSessionAgentMode(chatId.get(), enabled);
     }, []);
+
+    useEffect(() => {
+      if (!activeChatId) {
+        return;
+      }
+
+      if (userExplicitModeChoiceRef.current || !hasStoredMessages) {
+        persistChatSessionAgentMode(activeChatId, agentModeRef.current);
+        return;
+      }
+
+      const resolved = resolveChatSessionAgentMode({
+        hasStoredMessages,
+        chatId: activeChatId,
+        metadata: activeChatMetadata,
+      });
+      setAgentModeState(resolved);
+      persistChatSessionAgentMode(activeChatId, resolved);
+    }, [activeChatId, activeChatMetadata, hasStoredMessages]);
 
     const [selectedElement, setSelectedElement] = useState<ElementInfo | null>(null);
     const mcpSettings = useMCPStore((state) => state.settings);
@@ -944,6 +984,14 @@ export const ChatImpl = memo(
 
     useEffect(() => {
       if (chatChanged) {
+        userExplicitModeChoiceRef.current = false;
+        setAgentModeState(
+          resolveChatSessionAgentMode({
+            hasStoredMessages,
+            chatId: chatId.get(),
+            metadata: chatMetadata.get(),
+          }),
+        );
         clearTerminalContext();
         resetTurnTracking();
         turnPendingBootstrapRef.current = false;
@@ -951,7 +999,7 @@ export const ChatImpl = memo(
         baselinePackageJsonPromiseRef.current = null;
         activeStaticServerProcessIdRef.current = undefined;
       }
-    }, [chatChanged, resetTurnTracking]);
+    }, [chatChanged, hasStoredMessages, resetTurnTracking]);
 
     useEffect(() => {
       const settings = requestSettingsRef.current;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 describe('scripts/check-cache.mjs request builder and cost summary', () => {
+  // Allow 30s because full-suite parallel CPU load previously caused the 5s default timeout to flake (~1.7s standalone).
   it('builds an 8-step simulation with byte-identical tools+system in stable mode, isolated run IDs, and mutating prefix in old mode', async () => {
     const mod = await import('./check-cache.mjs');
 
@@ -74,7 +75,7 @@ describe('scripts/check-cache.mjs request builder and cost summary', () => {
     const oldToolsPostEdit = JSON.stringify(simulation.oldSteps[4].payload.tools);
     expect(oldTools0).not.toBe(oldTools1);
     expect(oldTools1).not.toBe(oldToolsPostEdit);
-  });
+  }, 30_000);
 
   it('computes Steps 2-8 hit rate, peak USD cost, and percentage saved using pricing.ts', async () => {
     const mod = await import('./check-cache.mjs');
