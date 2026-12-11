@@ -77,6 +77,7 @@ function getAdminClientOrNull(context?: unknown) {
   if (!isSupabaseServiceRoleConfigured(context)) {
     return null;
   }
+
   return createServiceRoleSupabaseClient(context);
 }
 
@@ -127,6 +128,7 @@ async function findOwnedProjectRow(
     if (error) {
       throw new ApiError(`Failed to inspect project: ${error.message}`, { status: 500, code: 'db_error' });
     }
+
     if (data) {
       return data as Record<string, unknown>;
     }
@@ -159,6 +161,7 @@ async function findOwnedProjectRow(
 
 export async function listUserProjects(userId: string, context?: unknown): Promise<CloudProjectsListResult> {
   const supabase = getAdminClientOrNull(context);
+
   if (!supabase) {
     return { configured: false, projects: [] };
   }
@@ -186,11 +189,13 @@ export async function loadUserProject(
   context?: unknown,
 ): Promise<CloudProjectLoadResult | null> {
   const supabase = getAdminClientOrNull(context);
+
   if (!supabase) {
     return null;
   }
 
   const projectRow = await findOwnedProjectRow(supabase, userId, projectOrLocalId);
+
   if (!projectRow) {
     return null;
   }
@@ -207,6 +212,7 @@ export async function loadUserProject(
     .maybeSingle();
 
   let messages: CloudProjectLoadResult['messages'] = [];
+
   if (convRow?.id) {
     const { data: msgRows, error: msgError } = await supabase
       .from('messages')
@@ -223,6 +229,7 @@ export async function loadUserProject(
 
     messages = (msgRows ?? []).map((row: Record<string, unknown>) => {
       const storedParts = Array.isArray(row.parts) ? row.parts : [];
+
       const metaEnvelope = storedParts.find(
         (p) => p && typeof p === 'object' && (p as { type?: string }).type === 'data-orix-meta',
       ) as { data?: { clientId?: string; metadata?: Record<string, unknown> } } | undefined;
@@ -239,16 +246,19 @@ export async function loadUserProject(
   }
 
   let snapshotZipBase64: string | null = null;
+
   const storagePath = projectRow.storage_path ? String(projectRow.storage_path) : null;
 
   if (storagePath) {
     // Defense-in-depth: never download objects outside this user's own folder prefix
     const expectedPrefix = `${userId}/`;
+
     if (!storagePath.startsWith(expectedPrefix)) {
       throw new ApiError('Invalid project storage path ownership.', { status: 403, code: 'forbidden' });
     }
 
     const { data: downloaded, error: dlError } = await supabase.storage.from(STORAGE_BUCKET).download(storagePath);
+
     if (!dlError && downloaded) {
       const arrayBuf = await downloaded.arrayBuffer();
       snapshotZipBase64 = uint8ArrayToBase64(new Uint8Array(arrayBuf));
@@ -265,37 +275,48 @@ export async function loadUserProject(
   };
 }
 
-export async function syncUserProject(
+async function findExistingProjectForSync(
+  supabase: ReturnType<typeof createServiceRoleSupabaseClient>,
   userId: string,
   input: SyncProjectRequestInput,
-  context?: unknown,
-): Promise<{ configured: boolean; project: CloudProjectRecord }> {
-  const supabase = getAdminClientOrNull(context);
-  if (!supabase) {
-    throw new ApiError('Cloud persistence database is not configured.', {
-      status: 503,
-      code: 'persistence_unconfigured',
-      isRetryable: true,
-    });
-  }
-
-  let existing: Record<string, unknown> | null = null;
+): Promise<Record<string, unknown> | null> {
   if (input.projectId) {
-    existing = await findOwnedProjectRow(supabase, userId, input.projectId);
-  }
-  if (!existing && input.urlId) {
-    existing = await findOwnedProjectRow(supabase, userId, input.urlId);
-  }
-  if (!existing && input.localId) {
-    existing = await findOwnedProjectRow(supabase, userId, input.localId);
+    const byId = await findOwnedProjectRow(supabase, userId, input.projectId);
+
+    if (byId) {
+      return byId;
+    }
   }
 
-  if (existing && String(existing.user_id) !== userId) {
+  if (input.urlId) {
+    const byUrl = await findOwnedProjectRow(supabase, userId, input.urlId);
+
+    if (byUrl) {
+      return byUrl;
+    }
+  }
+
+  if (input.localId) {
+    const byLocal = await findOwnedProjectRow(supabase, userId, input.localId);
+
+    if (byLocal) {
+      return byLocal;
+    }
+  }
+
+  return null;
+}
+
+function assertProjectOwnershipAndVersion(
+  existing: Record<string, unknown>,
+  userId: string,
+  input: SyncProjectRequestInput,
+): void {
+  if (String(existing.user_id) !== userId) {
     throw new ApiError('Forbidden: project belongs to another user.', { status: 403, code: 'forbidden' });
   }
 
   if (
-    existing &&
     input.expectedVersion !== undefined &&
     !input.forceOverwrite &&
     Number(existing.version) !== input.expectedVersion
@@ -305,103 +326,14 @@ export async function syncUserProject(
       { status: 409, code: 'version_conflict', isRetryable: false },
     );
   }
+}
 
-  let zipBytes: Uint8Array | null = null;
-  if (input.snapshotZipBase64) {
-    zipBytes = base64ToUint8Array(input.snapshotZipBase64);
-    if (zipBytes.byteLength > MAX_SNAPSHOT_ZIP_BYTES) {
-      throw new ApiError('Project archive exceeds the 50 MB cloud storage limit.', {
-        status: 413,
-        code: 'payload_too_large',
-        isRetryable: false,
-      });
-    }
-  }
-
-  const projectId = existing ? String(existing.id) : crypto.randomUUID();
-  const nextVersion = existing ? Number(existing.version ?? 1) + 1 : 1;
-  const storagePath = zipBytes ? `${userId}/${projectId}/latest.zip` : (existing?.storage_path ? String(existing.storage_path) : null);
-  const mergedMetadata = {
-    ...(existing?.metadata && typeof existing.metadata === 'object' ? (existing.metadata as Record<string, unknown>) : {}),
-    ...(input.metadata ?? {}),
-    localId: input.localId,
-    ...(input.urlId ? { urlId: input.urlId } : {}),
-  };
-
-  if (zipBytes && storagePath) {
-    const { error: uploadError } = await supabase.storage.from(STORAGE_BUCKET).upload(storagePath, zipBytes, {
-      contentType: 'application/zip',
-      upsert: true,
-    });
-
-    if (uploadError) {
-      throw new ApiError(`Failed to upload snapshot archive: ${uploadError.message}`, {
-        status: 500,
-        code: 'storage_upload_failed',
-        isRetryable: true,
-      });
-    }
-  }
-
-  let savedProjectRow: Record<string, unknown>;
-  if (existing) {
-    const updateQuery = supabase
-      .from('projects')
-      .update({
-        title: input.title || String(existing.title),
-        description: input.description ?? existing.description,
-        framework: input.framework || String(existing.framework ?? 'vite'),
-        storage_path: storagePath,
-        version: nextVersion,
-        metadata: mergedMetadata,
-      })
-      .eq('id', projectId)
-      .eq('user_id', userId);
-
-    const { data, error } = await (
-      input.expectedVersion !== undefined && !input.forceOverwrite
-        ? updateQuery.eq('version', input.expectedVersion)
-        : updateQuery
-    )
-      .select('*')
-      .maybeSingle();
-
-    if (error) {
-      throw new ApiError(`Failed to update cloud project: ${error.message}`, { status: 500, code: 'db_error' });
-    }
-    if (!data) {
-      throw new ApiError('Project was modified concurrently by another session.', {
-        status: 409,
-        code: 'version_conflict',
-      });
-    }
-    savedProjectRow = data as Record<string, unknown>;
-  } else {
-    const { data, error } = await supabase
-      .from('projects')
-      .insert({
-        id: projectId,
-        user_id: userId,
-        title: input.title || 'Untitled Project',
-        description: input.description ?? null,
-        framework: input.framework || 'vite',
-        storage_path: storagePath,
-        version: 1,
-        metadata: mergedMetadata,
-      })
-      .select('*')
-      .single();
-
-    if (error || !data) {
-      throw new ApiError(`Failed to create cloud project: ${error?.message ?? 'unknown error'}`, {
-        status: 500,
-        code: 'db_error',
-      });
-    }
-    savedProjectRow = data as Record<string, unknown>;
-  }
-
-  // Upsert primary conversation for this project
+async function upsertPrimaryConversation(
+  supabase: ReturnType<typeof createServiceRoleSupabaseClient>,
+  userId: string,
+  projectId: string,
+  input: SyncProjectRequestInput,
+): Promise<Record<string, unknown>> {
   const { data: existingConv } = await supabase
     .from('conversations')
     .select('*')
@@ -411,7 +343,6 @@ export async function syncUserProject(
     .limit(1)
     .maybeSingle();
 
-  let conversationRow: Record<string, unknown>;
   if (existingConv) {
     const { data, error } = await supabase
       .from('conversations')
@@ -432,63 +363,233 @@ export async function syncUserProject(
         code: 'db_error',
       });
     }
-    conversationRow = data as Record<string, unknown>;
-  } else {
+
+    return data as Record<string, unknown>;
+  }
+
+  const { data, error } = await supabase
+    .from('conversations')
+    .insert({
+      project_id: projectId,
+      user_id: userId,
+      title: input.title || 'New Conversation',
+      prompt_id: input.promptId,
+      chat_mode: input.chatMode,
+      agent_mode: input.agentMode,
+    })
+    .select('*')
+    .single();
+
+  if (error || !data) {
+    throw new ApiError(`Failed to create conversation: ${error?.message ?? 'unknown error'}`, {
+      status: 500,
+      code: 'db_error',
+    });
+  }
+
+  return data as Record<string, unknown>;
+}
+
+export async function syncUserProject(
+  userId: string,
+  input: SyncProjectRequestInput,
+  context?: unknown,
+): Promise<{ configured: boolean; project: CloudProjectRecord }> {
+  const supabase = getAdminClientOrNull(context);
+
+  if (!supabase) {
+    throw new ApiError('Cloud persistence database is not configured.', {
+      status: 503,
+      code: 'persistence_unconfigured',
+      isRetryable: true,
+    });
+  }
+
+  let existing = await findExistingProjectForSync(supabase, userId, input);
+
+  if (existing) {
+    assertProjectOwnershipAndVersion(existing, userId, input);
+  }
+
+  let zipBytes: Uint8Array | null = null;
+
+  if (input.snapshotZipBase64) {
+    zipBytes = base64ToUint8Array(input.snapshotZipBase64);
+
+    if (zipBytes.byteLength > MAX_SNAPSHOT_ZIP_BYTES) {
+      throw new ApiError('Project archive exceeds the 50 MB cloud storage limit.', {
+        status: 413,
+        code: 'payload_too_large',
+        isRetryable: false,
+      });
+    }
+  }
+
+  let createdNewRow: Record<string, unknown> | null = null;
+
+  if (!existing) {
+    const newProjectId = crypto.randomUUID();
+
+    const initialMetadata = {
+      ...(input.metadata ?? {}),
+      localId: input.localId,
+      ...(input.urlId ? { urlId: input.urlId } : {}),
+    };
+
     const { data, error } = await supabase
-      .from('conversations')
+      .from('projects')
       .insert({
-        project_id: projectId,
+        id: newProjectId,
         user_id: userId,
-        title: input.title || 'New Conversation',
-        prompt_id: input.promptId,
-        chat_mode: input.chatMode,
-        agent_mode: input.agentMode,
+        title: input.title || 'Untitled Project',
+        description: input.description ?? null,
+        framework: input.framework || 'vite',
+        storage_path: null,
+        version: 1,
+        metadata: initialMetadata,
       })
       .select('*')
       .single();
 
-    if (error || !data) {
-      throw new ApiError(`Failed to create conversation: ${error?.message ?? 'unknown error'}`, {
+    if (error?.code === '23505') {
+      existing = await findExistingProjectForSync(supabase, userId, input);
+
+      if (!existing) {
+        throw new ApiError(`Failed to resolve conflicting cloud project: ${error.message}`, {
+          status: 500,
+          code: 'db_error',
+        });
+      }
+
+      assertProjectOwnershipAndVersion(existing, userId, input);
+    } else if (error || !data) {
+      throw new ApiError(`Failed to create cloud project: ${error?.message ?? 'unknown error'}`, {
         status: 500,
         code: 'db_error',
       });
+    } else {
+      createdNewRow = data as Record<string, unknown>;
     }
-    conversationRow = data as Record<string, unknown>;
   }
 
-  // Replace message log in chronological order when messages are provided
+  const projectId = existing ? String(existing.id) : String(createdNewRow!.id);
+
+  const nextStoragePath = zipBytes
+    ? `${userId}/${projectId}/latest.zip`
+    : existing?.storage_path
+      ? String(existing.storage_path)
+      : null;
+
+  if (zipBytes && nextStoragePath) {
+    const { error: uploadError } = await supabase.storage.from(STORAGE_BUCKET).upload(nextStoragePath, zipBytes, {
+      contentType: 'application/zip',
+      upsert: true,
+    });
+
+    if (uploadError) {
+      throw new ApiError(`Failed to upload snapshot archive: ${uploadError.message}`, {
+        status: 500,
+        code: 'storage_upload_failed',
+        isRetryable: true,
+      });
+    }
+  }
+
+  const conversationRow = await upsertPrimaryConversation(supabase, userId, projectId, input);
+
+  // Atomically replace messages BEFORE incrementing projects.version so a failure never bumps the version
   if (input.messages.length > 0) {
     const conversationId = String(conversationRow.id);
-    const { error: delError } = await supabase.from('messages').delete().eq('conversation_id', conversationId);
-
-    if (delError) {
-      throw new ApiError(`Failed to sync messages: ${delError.message}`, { status: 500, code: 'db_error' });
-    }
-
     const baseTime = Date.now();
-    const rowsToInsert = input.messages.map((msg, index) => {
-      const partsWithMeta = [
+
+    const rpcMessages = input.messages.map((msg, index) => ({
+      role: msg.role,
+      parts: [
         ...msg.parts,
         ...(msg.id || msg.metadata
           ? [{ type: 'data-orix-meta', data: { clientId: msg.id, metadata: msg.metadata } }]
           : []),
-      ];
+      ],
+      created_at: new Date(baseTime + index).toISOString(),
+    }));
 
-      return {
-        conversation_id: conversationId,
-        role: msg.role,
-        parts: partsWithMeta,
-        created_at: new Date(baseTime + index).toISOString(),
-      };
+    const { error: rpcError } = await supabase.rpc('replace_conversation_messages', {
+      p_user_id: userId,
+      p_conversation_id: conversationId,
+      p_messages: rpcMessages,
     });
 
-    const { error: insError } = await supabase.from('messages').insert(rowsToInsert);
-    if (insError) {
-      throw new ApiError(`Failed to insert synced messages: ${insError.message}`, {
+    if (rpcError) {
+      throw new ApiError(`Failed to sync messages: ${rpcError.message}`, { status: 500, code: 'db_error' });
+    }
+  }
+
+  let savedProjectRow: Record<string, unknown>;
+
+  if (existing) {
+    const nextVersion = Number(existing.version ?? 1) + 1;
+
+    const mergedMetadata = {
+      ...(existing.metadata && typeof existing.metadata === 'object'
+        ? (existing.metadata as Record<string, unknown>)
+        : {}),
+      ...(input.metadata ?? {}),
+      localId: input.localId,
+      ...(input.urlId ? { urlId: input.urlId } : {}),
+    };
+
+    const updateQuery = supabase
+      .from('projects')
+      .update({
+        title: input.title || String(existing.title),
+        description: input.description ?? existing.description,
+        framework: input.framework || String(existing.framework ?? 'vite'),
+        storage_path: nextStoragePath,
+        version: nextVersion,
+        metadata: mergedMetadata,
+      })
+      .eq('id', projectId)
+      .eq('user_id', userId);
+
+    const { data, error } = await (
+      input.expectedVersion !== undefined && !input.forceOverwrite
+        ? updateQuery.eq('version', input.expectedVersion)
+        : updateQuery
+    )
+      .select('*')
+      .maybeSingle();
+
+    if (error) {
+      throw new ApiError(`Failed to update cloud project: ${error.message}`, { status: 500, code: 'db_error' });
+    }
+
+    if (!data) {
+      throw new ApiError('Project was modified concurrently by another session.', {
+        status: 409,
+        code: 'version_conflict',
+      });
+    }
+
+    savedProjectRow = data as Record<string, unknown>;
+  } else if (zipBytes && nextStoragePath) {
+    const { data, error } = await supabase
+      .from('projects')
+      .update({ storage_path: nextStoragePath })
+      .eq('id', projectId)
+      .eq('user_id', userId)
+      .select('*')
+      .single();
+
+    if (error || !data) {
+      throw new ApiError(`Failed to finalize cloud project snapshot: ${error?.message ?? 'unknown error'}`, {
         status: 500,
         code: 'db_error',
       });
     }
+
+    savedProjectRow = data as Record<string, unknown>;
+  } else {
+    savedProjectRow = createdNewRow!;
   }
 
   return {
@@ -503,6 +604,7 @@ export async function deleteUserProject(
   context?: unknown,
 ): Promise<{ deleted: boolean }> {
   const supabase = getAdminClientOrNull(context);
+
   if (!supabase) {
     throw new ApiError('Cloud persistence database is not configured.', {
       status: 503,
@@ -511,6 +613,7 @@ export async function deleteUserProject(
   }
 
   const existing = await findOwnedProjectRow(supabase, userId, projectOrLocalId);
+
   if (!existing) {
     return { deleted: false };
   }
@@ -523,6 +626,7 @@ export async function deleteUserProject(
   }
 
   const { error } = await supabase.from('projects').delete().eq('id', projectId).eq('user_id', userId);
+
   if (error) {
     throw new ApiError(`Failed to delete cloud project: ${error.message}`, { status: 500, code: 'db_error' });
   }

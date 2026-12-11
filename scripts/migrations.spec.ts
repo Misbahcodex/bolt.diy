@@ -324,6 +324,24 @@ export function extractFunctionsFromMigration(sql: string): {
   return { functions, unclosedDollarTag: null };
 }
 
+const SCHEMA_QUALIFIED_SQL_SYNTAX_REGEX =
+  /\b(?:pg_catalog|public)\s*\.\s*(coalesce|extract|nullif|greatest|least|substring|position|overlay|trim)\s*\(/gi;
+
+export function findSchemaQualifiedSqlSyntaxConstructs(sql: string): Array<{ line: number; text: string }> {
+  const stripped = stripCommentsStringsAndQuotedIds(sql);
+  const findings: Array<{ line: number; text: string }> = [];
+
+  let match: RegExpExecArray | null;
+  SCHEMA_QUALIFIED_SQL_SYNTAX_REGEX.lastIndex = 0;
+
+  while ((match = SCHEMA_QUALIFIED_SQL_SYNTAX_REGEX.exec(stripped)) !== null) {
+    const line = stripped.slice(0, match.index).split('\n').length;
+    findings.push({ line, text: match[0].replace(/\s+/g, '') });
+  }
+
+  return findings;
+}
+
 export function validatePlPgSqlBlockBalance(body: string): string[] {
   const errors: string[] = [];
   const stripped = stripCommentsStringsAndQuotedIds(body);
@@ -490,6 +508,26 @@ describe('Supabase migrations static PL/pgSQL & privilege integrity checks', () 
           `${file}: GRANT/REVOKE signature ${targetName}(${sigTypes.join(', ')}) does not match any CREATE FUNCTION`,
         ).toBe(true);
       }
+    }
+  });
+
+  it('forbids schema-qualified SQL-syntax constructs across all migrations', () => {
+    const sampleBadSql = `
+      SELECT pg_catalog.coalesce(a, b), public.nullif(c, ''), pg_catalog.trim(x),
+             pg_catalog.greatest(1, 2), public.least(1, 2), pg_catalog.substring(y, 1, 2),
+             pg_catalog.position('a' IN y), pg_catalog.overlay(y PLACING 'b' FROM 1 FOR 1),
+             pg_catalog.extract(epoch FROM now());
+    `;
+    expect(findSchemaQualifiedSqlSyntaxConstructs(sampleBadSql)).toHaveLength(9);
+
+    for (const file of migrationFiles) {
+      const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8');
+      const violations = findSchemaQualifiedSqlSyntaxConstructs(sql);
+
+      expect(
+        violations,
+        `${file}: schema-qualified SQL-syntax constructs found: ${violations.map((v) => `line ${v.line}: ${v.text}`).join(', ')}`,
+      ).toEqual([]);
     }
   });
 });
