@@ -410,7 +410,13 @@ export async function streamText(props: {
                     return;
                   }
 
-                  await originalOnEnd(event);
+                  await originalOnEnd({
+                    ...event,
+                    gatewayTarget: {
+                      provider: target.providerId,
+                      model: target.modelId,
+                    },
+                  });
                 },
               }
             : {}),

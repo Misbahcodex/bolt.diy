@@ -181,3 +181,92 @@ export function extractTokenUsageFromResult(
     cacheMissTokens,
   };
 }
+
+/**
+ * Extracts aggregated token & cache metrics from an AI SDK `onEnd` / `onFinish` event.
+ * Multi-step runs strip `totalUsage.raw` when summing steps, so summing per-step
+ * `extractTokenUsageFromResult(step.usage, step.providerMetadata)` preserves cache hits/misses.
+ */
+export function extractGatewayEndUsage(event: {
+  usage?: unknown;
+  totalUsage?: unknown;
+  providerMetadata?: unknown;
+  steps?: Array<{ usage?: unknown; providerMetadata?: unknown }>;
+}): ReturnType<typeof extractTokenUsageFromResult> {
+  const aggregate = extractTokenUsageFromResult(event.totalUsage ?? event.usage, event.providerMetadata);
+
+  if (!Array.isArray(event.steps) || event.steps.length === 0) {
+    return aggregate;
+  }
+
+  let inputSum = 0;
+  let outputSum = 0;
+  let totalSum = 0;
+  let cacheHitSum = 0;
+  let cacheMissSum = 0;
+  let anyInput = false;
+  let anyOutput = false;
+  let anyTotal = false;
+  let anyCacheHit = false;
+  let anyCacheMiss = false;
+
+  for (const step of event.steps) {
+    const stepUsage = extractTokenUsageFromResult(step.usage, step.providerMetadata);
+
+    if (stepUsage.inputTokens !== null) {
+      anyInput = true;
+      inputSum += stepUsage.inputTokens;
+    }
+
+    if (stepUsage.outputTokens !== null) {
+      anyOutput = true;
+      outputSum += stepUsage.outputTokens;
+    }
+
+    if (stepUsage.totalTokens !== null) {
+      anyTotal = true;
+      totalSum += stepUsage.totalTokens;
+    }
+
+    if (stepUsage.cacheReadTokens !== null) {
+      anyCacheHit = true;
+      cacheHitSum += stepUsage.cacheReadTokens;
+    }
+
+    if (stepUsage.cacheMissTokens !== null) {
+      anyCacheMiss = true;
+      cacheMissSum += stepUsage.cacheMissTokens;
+    } else if (stepUsage.cacheReadTokens !== null && stepUsage.inputTokens !== null) {
+      anyCacheMiss = true;
+      cacheMissSum += Math.max(0, stepUsage.inputTokens - stepUsage.cacheReadTokens);
+    }
+  }
+
+  const inputTokens = aggregate.inputTokens ?? (anyInput ? inputSum : null);
+  const outputTokens = aggregate.outputTokens ?? (anyOutput ? outputSum : null);
+  const totalTokens = aggregate.totalTokens ?? (anyTotal ? totalSum : null);
+
+  if (!anyCacheHit && !anyCacheMiss) {
+    return {
+      ...aggregate,
+      inputTokens,
+      outputTokens,
+      totalTokens,
+    };
+  }
+
+  const cacheReadTokens = anyCacheHit ? cacheHitSum : aggregate.cacheReadTokens;
+
+  const cacheMissTokens = anyCacheMiss
+    ? cacheMissSum
+    : (aggregate.cacheMissTokens ??
+      (cacheReadTokens !== null && inputTokens !== null ? Math.max(0, inputTokens - cacheReadTokens) : null));
+
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens,
+    cacheReadTokens,
+    cacheMissTokens,
+  };
+}

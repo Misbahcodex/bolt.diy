@@ -38,6 +38,37 @@ export interface CreateAgentLoopOptions {
   thinkingEnabled?: boolean;
 }
 
+export type AgentToolChoiceKind = 'auto' | 'required' | 'named' | 'none';
+export type AgentStepToolChoice = 'none' | 'auto' | 'required' | { type: 'tool'; toolName: 'agent_plan' };
+
+export function resolveAgentToolChoice(
+  progress: Pick<ReturnType<typeof getAgentLoopProgress>, 'status' | 'plan'>,
+  options?: { forceStop?: boolean; thinkingEnabled?: boolean },
+): AgentStepToolChoice {
+  if (options?.forceStop || ['blocked', 'limited', 'ready'].includes(progress.status)) {
+    return 'none';
+  }
+
+  if (progress.status === 'inactive') {
+    return 'auto';
+  }
+
+  // Thinking/reasoning modes (e.g. DeepSeek thinking) return HTTP 400 for named or required tool_choice.
+  if (options?.thinkingEnabled) {
+    return 'auto';
+  }
+
+  if (!progress.plan) {
+    return { type: 'tool', toolName: 'agent_plan' };
+  }
+
+  return 'required';
+}
+
+export function getAgentToolChoiceKind(choice: AgentStepToolChoice): AgentToolChoiceKind {
+  return typeof choice === 'object' ? 'named' : choice;
+}
+
 /** Plan and completion tools execute on the server; project effects remain in the browser. */
 export function createAgentLoopTools<TaskToolName extends string = never>(
   messages: AnyMessage[],
@@ -50,6 +81,11 @@ export function createAgentLoopTools<TaskToolName extends string = never>(
 
   const getLiveProjectInfo = () =>
     options?.projectInfo ?? (options?.files ? extractProjectInfo(options.files, currentMessages) : undefined);
+
+  const initialProgress = getAgentLoopProgress(messages, enabled, {
+    maxSteps: options?.maxSteps,
+    projectInfo: getLiveProjectInfo(),
+  });
 
   const tools = {
     agent_plan: tool({
@@ -155,6 +191,7 @@ export function createAgentLoopTools<TaskToolName extends string = never>(
 
   return {
     tools,
+    initialProgress,
     prepareStep: ({
       steps,
       initialMessages,
@@ -171,7 +208,7 @@ export function createAgentLoopTools<TaskToolName extends string = never>(
       initialInstructions?: unknown;
     }): {
       messages?: ModelMessage[];
-      toolChoice: 'none' | 'auto' | 'required' | { type: 'tool'; toolName: 'agent_plan' };
+      toolChoice: AgentStepToolChoice;
     } => {
       currentMessages = [
         ...messages,
@@ -236,29 +273,14 @@ export function createAgentLoopTools<TaskToolName extends string = never>(
           }
         : {};
 
-      if (options?.forceStop || ['blocked', 'limited', 'ready'].includes(progress.status)) {
-        return { ...tailPatch, toolChoice: 'none' as const };
-      }
-
-      if (progress.status === 'inactive') {
-        return { ...tailPatch, toolChoice: 'auto' as const };
-      }
-
-      // Thinking/reasoning modes (e.g. DeepSeek thinking) return HTTP 400 for named or required tool_choice.
-      if (options?.thinkingEnabled) {
-        return { ...tailPatch, toolChoice: 'auto' as const };
-      }
-
-      if (!progress.plan) {
-        return {
-          ...tailPatch,
-          toolChoice: { type: 'tool' as const, toolName: 'agent_plan' as const },
-        };
-      }
+      const toolChoice = resolveAgentToolChoice(progress, {
+        forceStop: options?.forceStop,
+        thinkingEnabled: options?.thinkingEnabled,
+      });
 
       return {
         ...tailPatch,
-        toolChoice: 'required' as const,
+        toolChoice,
       };
     },
   };
@@ -347,12 +369,24 @@ export function buildAgentChatRequestConfig(opts: BuildAgentChatRequestConfigOpt
   const hasTools = Object.keys(tools).length > 0;
   const prepareStep = opts.agentLoopActive ? agentLoop.prepareStep : undefined;
 
+  const initialToolChoiceKind: AgentToolChoiceKind = !hasTools
+    ? 'none'
+    : !opts.agentLoopActive
+      ? 'auto'
+      : getAgentToolChoiceKind(
+          resolveAgentToolChoice(agentLoop.initialProgress, {
+            forceStop: opts.forceStop,
+            thinkingEnabled: opts.thinkingEnabled,
+          }),
+        );
+
   return {
     projectTools,
     agentTools,
     agentLoop,
     tools,
     prepareStep,
+    initialToolChoiceKind,
     system,
     hasTools,
   };

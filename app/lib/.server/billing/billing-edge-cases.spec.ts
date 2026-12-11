@@ -5,6 +5,7 @@ import { resetGatewayStateForTesting } from '~/lib/.server/ai-gateway';
 import { runInBackground } from '~/lib/.server/api/background';
 import { chatRequestSchema } from '~/lib/.server/api/schemas';
 import * as billingModule from '~/lib/.server/billing';
+import { resetMissingCacheFieldWarningForTests } from '~/lib/.server/billing/pricing';
 import * as adminModule from '~/lib/.server/supabase/admin';
 import { createSupabaseCookieAdapter } from '~/lib/.server/supabase/cookies';
 import * as serverModule from '~/lib/.server/supabase/server';
@@ -207,6 +208,18 @@ function setupMockSupabase(state: MockBillingState, onRpcAfter?: (fn: string, ar
         return { data: row, error: null };
       }
 
+      if (fn === 'claim_chat_turn_continuation') {
+        const row = state.turns.get(String(args.p_turn_id));
+
+        if (!row || row.user_id !== args.p_user_id || row.status !== 'active') {
+          return { data: null, error: null };
+        }
+
+        row.continuation_count = Number(row.continuation_count ?? 0) + 1;
+
+        return { data: row, error: null };
+      }
+
       if (fn === 'add_chat_turn_usage') {
         const row = state.turns.get(String(args.p_turn_id));
 
@@ -216,6 +229,8 @@ function setupMockSupabase(state: MockBillingState, onRpcAfter?: (fn: string, ar
 
         row.total_input_tokens = Number(row.total_input_tokens ?? 0) + Number(args.p_input_tokens ?? 0);
         row.total_output_tokens = Number(row.total_output_tokens ?? 0) + Number(args.p_output_tokens ?? 0);
+        row.total_cache_hit_tokens = Number(row.total_cache_hit_tokens ?? 0) + Number(args.p_cache_hit_tokens ?? 0);
+        row.total_cache_miss_tokens = Number(row.total_cache_miss_tokens ?? 0) + Number(args.p_cache_miss_tokens ?? 0);
 
         if (args.p_terminal_status) {
           row.status = args.p_terminal_status;
@@ -264,13 +279,16 @@ function createContextWithWaitUntil(extraEnv: Record<string, string> = {}) {
 
 function makeDeepSeekSse(options: {
   text?: string;
+  toolCall?: { id: string; name: string; arguments: string };
   finishReason?: string;
   outputTokens?: number;
   inputTokens?: number;
+  cacheHitTokens?: number;
+  cacheMissTokens?: number;
   midStreamError?: string;
 }) {
   const encoder = new TextEncoder();
-  const outTok = options.outputTokens ?? (options.text ? 25 : 0);
+  const outTok = options.outputTokens ?? (options.text || options.toolCall ? 25 : 0);
   const inTok = options.inputTokens ?? 200;
 
   const stream = new ReadableStream<Uint8Array>({
@@ -288,6 +306,38 @@ function makeDeepSeekSse(options: {
         );
       }
 
+      if (options.toolCall) {
+        controller.enqueue(
+          encoder.encode(
+            `data: ${JSON.stringify({
+              id: 'chatcmpl-edge',
+              object: 'chat.completion.chunk',
+              model: 'deepseek-flash',
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    role: 'assistant',
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: options.toolCall.id,
+                        type: 'function',
+                        function: {
+                          name: options.toolCall.name,
+                          arguments: options.toolCall.arguments,
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: null,
+                },
+              ],
+            })}\n\n`,
+          ),
+        );
+      }
+
       if (options.midStreamError) {
         controller.enqueue(
           encoder.encode(
@@ -297,17 +347,26 @@ function makeDeepSeekSse(options: {
           ),
         );
       } else {
+        const hitTok = options.cacheHitTokens ?? 0;
+        const missTok = options.cacheMissTokens;
         controller.enqueue(
           encoder.encode(
             `data: ${JSON.stringify({
               id: 'chatcmpl-edge',
               object: 'chat.completion.chunk',
               model: 'deepseek-flash',
-              choices: [{ index: 0, delta: {}, finish_reason: options.finishReason ?? 'stop' }],
+              choices: [
+                {
+                  index: 0,
+                  delta: {},
+                  finish_reason: options.finishReason ?? (options.toolCall ? 'tool_calls' : 'stop'),
+                },
+              ],
               usage: {
                 prompt_tokens: inTok,
                 completion_tokens: outTok,
-                prompt_cache_hit_tokens: 0,
+                prompt_cache_hit_tokens: hitTok,
+                ...(missTok !== undefined ? { prompt_cache_miss_tokens: missTok } : {}),
                 total_tokens: inTok + outTok,
               },
             })}\n\n`,
@@ -1374,5 +1433,351 @@ describe('Billing edge cases: settlement policy, routes, background waitUntil, c
         expect(sse.toLowerCase()).toContain('not charged');
       },
     );
+  });
+
+  describe('7. Diagnostic request mode log and cache token audit ordering', () => {
+    it('logs one diagnostic info line per /api/chat request with mode/toolChoice/turnId and no prompt content', async () => {
+      const db = makeMockBillingState('pro');
+      setupMockSupabase(db);
+
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+      try {
+        const { queryRoute } = createStaticHandler([{ path: '/api/chat', action: chatRoute.action }]);
+
+        // 1. Discuss mode -> toolCount 0, toolChoice 'none', no prompt leak
+        fetchMock.mockResolvedValueOnce(makeDeepSeekSse({ text: 'Discuss answer', outputTokens: 20 }));
+
+        const ctx1 = createContextWithWaitUntil();
+        const secretPrompt = 'SENSITIVE_USER_PROMPT_SHOULD_NEVER_LOG_12345';
+
+        const res1 = (await queryRoute(
+          new Request('https://orix.dev/api/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+            body: JSON.stringify({
+              chatMode: 'discuss',
+              agentMode: false,
+              messages: [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: secretPrompt }] }],
+            }),
+          }),
+          { requestContext: ctx1.context },
+        )) as Response;
+        await res1.text();
+        await ctx1.flushBackground();
+
+        const modeLines1 = logSpy.mock.calls
+          .map((call) => call.map(String).join(' '))
+          .filter((line) => line.includes('Chat request mode'));
+
+        expect(modeLines1).toHaveLength(1);
+        expect(modeLines1[0]).not.toContain(secretPrompt);
+
+        const payload1 = JSON.parse(modeLines1[0].slice(modeLines1[0].indexOf('{')));
+        expect(payload1).toMatchObject({
+          chatMode: 'discuss',
+          agentMode: false,
+          agentLoopEnabled: false,
+          toolCount: 0,
+          toolChoice: 'none',
+          thinkingEnabled: false,
+          isContinuation: false,
+        });
+        expect(typeof payload1.turnId).toBe('string');
+
+        // 2. Agent mode new turn -> named (agent_plan forced on step 0), then step 1 client tool keeps turn active
+        logSpy.mockClear();
+        fetchMock
+          .mockResolvedValueOnce(
+            makeDeepSeekSse({
+              toolCall: {
+                id: 'call_plan_1',
+                name: 'agent_plan',
+                arguments: JSON.stringify({
+                  goal: 'Build app',
+                  steps: ['Write index.html'],
+                  criteria: [{ id: 'ui', description: 'Page renders' }],
+                  requiresPreview: false,
+                }),
+              },
+              outputTokens: 30,
+            }),
+          )
+          .mockResolvedValueOnce(
+            makeDeepSeekSse({
+              toolCall: {
+                id: 'call_write_1',
+                name: 'project_write_file',
+                arguments: JSON.stringify({ path: 'index.html', content: '<h1>Hello</h1>' }),
+              },
+              outputTokens: 25,
+            }),
+          );
+
+        const ctx2 = createContextWithWaitUntil();
+
+        const res2 = (await queryRoute(
+          new Request('https://orix.dev/api/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+            body: JSON.stringify({
+              chatMode: 'build',
+              agentMode: true,
+              messages: [{ id: 'u2', role: 'user', parts: [{ type: 'text', text: 'Build a simple page' }] }],
+            }),
+          }),
+          { requestContext: ctx2.context },
+        )) as Response;
+        await res2.text();
+        await ctx2.flushBackground();
+
+        const modeLines2 = logSpy.mock.calls
+          .map((call) => call.map(String).join(' '))
+          .filter((line) => line.includes('Chat request mode'));
+        expect(modeLines2).toHaveLength(1);
+
+        const payload2 = JSON.parse(modeLines2[0].slice(modeLines2[0].indexOf('{')));
+        expect(payload2).toMatchObject({
+          chatMode: 'build',
+          agentMode: true,
+          agentLoopEnabled: true,
+          toolChoice: 'named',
+          thinkingEnabled: false,
+          isContinuation: false,
+        });
+        expect(payload2.toolCount).toBeGreaterThan(0);
+
+        const turnId2 = payload2.turnId as string;
+        logSpy.mockClear();
+        fetchMock.mockResolvedValueOnce(makeDeepSeekSse({ text: 'Thinking answer', outputTokens: 20 }));
+
+        const ctx3 = createContextWithWaitUntil({ ORIX_DEEPSEEK_THINKING: 'enabled' });
+
+        const res3 = (await queryRoute(
+          new Request('https://orix.dev/api/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+            body: JSON.stringify({
+              turnId: turnId2,
+              chatMode: 'build',
+              agentMode: true,
+              messages: [
+                { id: 'u2', role: 'user', parts: [{ type: 'text', text: 'Build a simple page' }] },
+                {
+                  id: 'a2',
+                  role: 'assistant',
+                  parts: [
+                    {
+                      type: 'tool-agent_plan',
+                      toolCallId: 'call_plan_1',
+                      state: 'output-available',
+                      input: {
+                        goal: 'Build app',
+                        steps: ['Write index.html'],
+                        criteria: [{ id: 'ui', description: 'Page renders' }],
+                        requiresPreview: false,
+                      },
+                      output: {
+                        plan: {
+                          goal: 'Build app',
+                          steps: ['Write index.html'],
+                          criteria: [{ id: 'ui', description: 'Page renders' }],
+                          requiresPreview: false,
+                        },
+                      },
+                    },
+                  ],
+                },
+              ],
+            }),
+          }),
+          { requestContext: ctx3.context },
+        )) as Response;
+        await res3.text();
+        await ctx3.flushBackground();
+
+        const modeLines3 = logSpy.mock.calls
+          .map((call) => call.map(String).join(' '))
+          .filter((line) => line.includes('Chat request mode'));
+        expect(modeLines3).toHaveLength(1);
+
+        const payload3 = JSON.parse(modeLines3[0].slice(modeLines3[0].indexOf('{')));
+        expect(payload3).toMatchObject({
+          chatMode: 'build',
+          agentMode: true,
+          agentLoopEnabled: true,
+          toolChoice: 'auto',
+          thinkingEnabled: true,
+          isContinuation: true,
+          turnId: turnId2,
+        });
+      } finally {
+        logSpy.mockRestore();
+      }
+    });
+
+    it('records cache_hit_tokens and cache_miss_tokens before audit cost calculation without logging missing-cache warning or altering credits', async () => {
+      resetMissingCacheFieldWarningForTests();
+
+      const db = makeMockBillingState('pro');
+      setupMockSupabase(db);
+
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+      try {
+        fetchMock.mockResolvedValueOnce(
+          makeDeepSeekSse({
+            text: 'Cached response output',
+            inputTokens: 6108,
+            cacheHitTokens: 3456,
+            cacheMissTokens: 2652,
+            outputTokens: 250,
+          }),
+        );
+
+        const { context, flushBackground } = createContextWithWaitUntil();
+        const { queryRoute } = createStaticHandler([{ path: '/api/chat', action: chatRoute.action }]);
+
+        const res = (await queryRoute(
+          new Request('https://orix.dev/api/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+            body: JSON.stringify({
+              chatMode: 'discuss',
+              agentMode: false,
+              messages: [
+                {
+                  id: 'u1',
+                  role: 'user',
+                  parts: [
+                    {
+                      type: 'text',
+                      text: 'Create an interactive dashboard for comparing regional subscription plans with monthly billing breakdowns, currency conversion, exportable spreadsheets, and customer cohort analytics charts',
+                    },
+                  ],
+                },
+              ],
+            }),
+          }),
+          { requestContext: context },
+        )) as Response;
+
+        await res.text();
+        await flushBackground();
+
+        const missingCacheWarnings = logSpy.mock.calls
+          .map((call) => call.map(String).join(' '))
+          .filter((line) => line.includes('Cache token fields missing from provider response'));
+
+        expect(missingCacheWarnings).toEqual([]);
+
+        // Credits charged remain unchanged (Tier 2 fixed = 2 credits)
+        expect(db.rpcCalls.filter((c) => c.fn === 'settle_credit_reservation')).toHaveLength(1);
+        expect(db.rpcCalls.find((c) => c.fn === 'settle_credit_reservation')?.args.p_actual_usage).toBe(2);
+        expect(db.balance).toBe(98);
+
+        expect(db.auditInserts).toHaveLength(1);
+
+        const auditRow = db.auditInserts[0];
+        expect(auditRow.cache_hit_tokens).toBe(3456);
+        expect(auditRow.cache_miss_tokens).toBe(2652);
+        expect(auditRow.credits_charged).toBe(2);
+
+        const details = JSON.parse(String(auditRow.internal_error_details));
+        expect(details.generationTokens).toMatchObject({
+          inputTokens: 6108,
+          outputTokens: 250,
+          cacheHitTokens: 3456,
+          cacheMissTokens: 2652,
+        });
+
+        const turnId = String(auditRow.turn_id);
+        const turnRow = db.turns.get(turnId);
+        expect(turnRow?.total_cache_hit_tokens).toBe(3456);
+        expect(turnRow?.total_cache_miss_tokens).toBe(2652);
+
+        // Turn continuation audit row also receives cache_hit_tokens / cache_miss_tokens without missing-cache warning
+        fetchMock.mockResolvedValueOnce(
+          makeDeepSeekSse({
+            toolCall: {
+              id: 'call_write_2',
+              name: 'project_write_file',
+              arguments: JSON.stringify({ path: 'index.html', content: '<h1>Pricing</h1>' }),
+            },
+            inputTokens: 7000,
+            cacheHitTokens: 5800,
+            cacheMissTokens: 1200,
+            outputTokens: 100,
+          }),
+        );
+
+        const contCtx = createContextWithWaitUntil();
+
+        const contRes = (await queryRoute(
+          new Request('https://orix.dev/api/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+            body: JSON.stringify({
+              turnId,
+              chatMode: 'build',
+              agentMode: true,
+              messages: [
+                {
+                  id: 'u1',
+                  role: 'user',
+                  parts: [
+                    {
+                      type: 'text',
+                      text: 'Create an interactive dashboard for comparing regional subscription plans with monthly billing breakdowns, currency conversion, exportable spreadsheets, and customer cohort analytics charts',
+                    },
+                  ],
+                },
+                {
+                  id: 'a1',
+                  role: 'assistant',
+                  parts: [
+                    {
+                      type: 'tool-agent_plan',
+                      toolCallId: 'call_p1',
+                      state: 'output-available',
+                      input: {
+                        goal: 'Pricing page',
+                        steps: ['Create index.html'],
+                        criteria: [{ id: 'ui', description: 'Renders' }],
+                        requiresPreview: false,
+                      },
+                      output: {
+                        plan: {
+                          goal: 'Pricing page',
+                          steps: ['Create index.html'],
+                          criteria: [{ id: 'ui', description: 'Renders' }],
+                          requiresPreview: false,
+                        },
+                      },
+                    },
+                  ],
+                },
+              ],
+            }),
+          }),
+          { requestContext: contCtx.context },
+        )) as Response;
+        await contRes.text();
+        await contCtx.flushBackground();
+
+        expect(db.auditInserts).toHaveLength(2);
+        expect(db.auditInserts[1].cache_hit_tokens).toBe(5800);
+        expect(db.auditInserts[1].cache_miss_tokens).toBe(1200);
+        expect(db.auditInserts[1].credits_charged).toBe(0);
+
+        const contWarnings = logSpy.mock.calls
+          .map((call) => call.map(String).join(' '))
+          .filter((line) => line.includes('Cache token fields missing from provider response'));
+        expect(contWarnings).toEqual([]);
+      } finally {
+        resetMissingCacheFieldWarningForTests();
+        logSpy.mockRestore();
+      }
+    });
   });
 });

@@ -1,6 +1,8 @@
 import { execSync } from 'node:child_process';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createCreditReservationSession, createChatTurn, addChatTurnUsage } from '~/lib/.server/billing';
+import { resetMissingCacheFieldWarningForTests } from '~/lib/.server/billing/pricing';
 
 interface LocalSupabaseEnv {
   apiUrl: string;
@@ -122,6 +124,8 @@ describe.skipIf(!localSupabase)('Real local Postgres & Supabase RPC integration 
     }
 
     for (const uid of createdUserIds) {
+      await serviceClient.from('api_audit_logs').delete().eq('user_id', uid);
+      await serviceClient.from('credit_reservations').delete().eq('user_id', uid);
       await serviceClient.from('chat_turns').delete().eq('user_id', uid);
       await serviceClient.from('credit_transactions').delete().eq('idempotency_key', `welcome_bonus_${uid}`);
       await serviceClient.from('credit_accounts').delete().eq('user_id', uid);
@@ -422,6 +426,120 @@ describe.skipIf(!localSupabase)('Real local Postgres & Supabase RPC integration 
       cache_hit_tokens: 7_500,
       cache_miss_tokens: 2_500,
     });
+  });
+
+  it('creditSession + finalizeOnStreamEnd persists cache_hit_tokens, cache_miss_tokens, and discounted cost to Postgres without missing-cache warning', async () => {
+    resetMissingCacheFieldWarningForTests();
+
+    const dbContext = {
+      cloudflare: {
+        env: {
+          SUPABASE_URL: env.apiUrl,
+          SUPABASE_ANON_KEY: env.anonKey,
+          SUPABASE_SERVICE_ROLE_KEY: env.serviceRoleKey,
+          ORIX_ENFORCE_CREDITS: 'true',
+        },
+      },
+    };
+
+    const { data: beforeAcc } = await serviceClient
+      .from('credit_accounts')
+      .select('balance')
+      .eq('user_id', userAId)
+      .single();
+
+    const startBalance = Number(beforeAcc!.balance);
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    try {
+      const creditSession = await createCreditReservationSession({
+        userId: userAId,
+        endpoint: '/api/chat',
+        provider: 'ORIX AI',
+        model: 'autopilot-tier-2',
+        tier: 2,
+        fixedCreditCost: 2,
+        routingSource: 'classifier',
+        planTier: 'free',
+        idempotencyKey: `db_audit_cache_${Date.now()}`,
+        context: dbContext,
+      });
+
+      const turn = await createChatTurn({
+        userId: userAId,
+        tier: 2,
+        creditsCharged: 2,
+        context: dbContext,
+      });
+      expect(turn).not.toBeNull();
+      creditSession.setTurnId(turn!.turnId);
+
+      creditSession.addUsage({
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        inputTokens: 6108,
+        outputTokens: 250,
+        totalTokens: 6358,
+        cacheReadTokens: 3456,
+        cacheMissTokens: 2652,
+      });
+
+      await addChatTurnUsage({
+        turnId: turn!.turnId,
+        userId: userAId,
+        inputTokens: 6108,
+        outputTokens: 250,
+        cacheHitTokens: 3456,
+        cacheMissTokens: 2652,
+        context: dbContext,
+      });
+
+      const settlement = await creditSession.finalizeOnStreamEnd(false, 'stop');
+      expect(settlement).toMatchObject({ amountSettled: 2 });
+
+      const missingWarnings = logSpy.mock.calls
+        .map((call) => call.map(String).join(' '))
+        .filter((line) => line.includes('Cache token fields missing from provider response'));
+      expect(missingWarnings).toEqual([]);
+
+      const { data: persistedAudit, error: fetchAuditErr } = await serviceClient
+        .from('api_audit_logs')
+        .select(
+          'turn_id, provider, model, prompt_tokens, completion_tokens, cache_hit_tokens, cache_miss_tokens, credits_charged, internal_error_details',
+        )
+        .eq('turn_id', turn!.turnId)
+        .single();
+
+      expect(fetchAuditErr).toBeNull();
+      expect(persistedAudit).toMatchObject({
+        turn_id: turn!.turnId,
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        prompt_tokens: 6108,
+        completion_tokens: 250,
+        cache_hit_tokens: 3456,
+        cache_miss_tokens: 2652,
+        credits_charged: 2,
+      });
+
+      const details = JSON.parse(String(persistedAudit!.internal_error_details));
+      expect(details.generationTokens).toMatchObject({
+        cacheHitTokens: 3456,
+        cacheMissTokens: 2652,
+      });
+
+      const { data: afterAcc } = await serviceClient
+        .from('credit_accounts')
+        .select('balance, reserved_balance')
+        .eq('user_id', userAId)
+        .single();
+
+      expect(Number(afterAcc!.balance)).toBe(startBalance - 2);
+      expect(Number(afterAcc!.reserved_balance)).toBe(0);
+    } finally {
+      resetMissingCacheFieldWarningForTests();
+      logSpy.mockRestore();
+    }
   });
 
   it('stuck reservations: sweep frees expired pending holds on next reserve, past-expiry unsettled reservations still settle, and settle-after-sweep / parallel race preserve invariants', async () => {

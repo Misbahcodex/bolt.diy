@@ -50,7 +50,12 @@ export {
   type PlanRateLimitConfig,
   type StreamTextLike,
 } from './router';
-export { extractTokenUsageFromResult, recordGatewayUsage, subscribeGatewayUsage } from './telemetry';
+export {
+  extractGatewayEndUsage,
+  extractTokenUsageFromResult,
+  recordGatewayUsage,
+  subscribeGatewayUsage,
+} from './telemetry';
 export type {
   AutoPilotTier,
   GatewayEndpoint,

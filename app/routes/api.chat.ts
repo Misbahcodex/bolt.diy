@@ -1,6 +1,7 @@
 import { createUIMessageStreamResponse, generateId, isStepCount, toUIMessageStream, type UIMessage } from 'ai';
 import {
   consumePlanRateLimit,
+  extractGatewayEndUsage,
   isManagedAiMode,
   PUBLIC_GATEWAY_PROVIDER_LABEL,
   redactSensitiveText,
@@ -174,6 +175,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
   let finalizedTurnAccounting = false;
   let mainStreamErrored = false;
   let sawGatewayOutputChunk = false;
+  let endRecordedGatewaySegments = 0;
   let cleanupAbortListener: () => void = () => undefined;
 
   const continuationGatewayMeta = {
@@ -734,6 +736,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
           agentLoop,
           tools,
           prepareStep,
+          initialToolChoiceKind,
           system: webResearchInstructions,
           hasTools,
         } = buildAgentChatRequestConfig({
@@ -752,6 +755,20 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
           pluginTools,
           browserUseToolNames,
         });
+
+        logger.info(
+          'Chat request mode',
+          JSON.stringify({
+            chatMode: chatMode ?? null,
+            agentMode: agentMode ?? null,
+            agentLoopEnabled,
+            toolCount: Object.keys(tools).length,
+            toolChoice: initialToolChoiceKind,
+            thinkingEnabled,
+            isContinuation: isAuthenticatedTurnContinuation,
+            turnId: activeTurnId,
+          }),
+        );
 
         const pluginToolDescriptions = getPluginToolDescriptions(enabledPlugins);
         const recoveringAgent = agentProgress.status === 'pending' && !nudgeExceeded;
@@ -857,20 +874,56 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
               }
             });
           },
-          onEnd: async ({ text: content, finishReason, usage }) => {
+          onEnd: async (endEvent) => {
+            const {
+              text: content,
+              finishReason,
+              usage,
+              totalUsage,
+              providerMetadata,
+              steps,
+              gatewayTarget,
+            } = endEvent as typeof endEvent & {
+              totalUsage?: unknown;
+              providerMetadata?: unknown;
+              steps?: Array<{ usage?: unknown; providerMetadata?: unknown }>;
+              gatewayTarget?: { provider?: string; model?: string };
+            };
+
             logger.debug('usage', JSON.stringify(usage));
 
-            if (usage) {
-              const outTok = usage.outputTokens || 0;
-              const inTok = usage.inputTokens || 0;
-              const totTok = usage.totalTokens || 0;
+            endRecordedGatewaySegments += 1;
+
+            const extractedEndUsage = extractGatewayEndUsage({
+              usage,
+              totalUsage,
+              providerMetadata,
+              steps,
+            });
+
+            const outTok = extractedEndUsage.outputTokens ?? usage?.outputTokens ?? 0;
+            const inTok = extractedEndUsage.inputTokens ?? usage?.inputTokens ?? 0;
+            const totTok = extractedEndUsage.totalTokens ?? usage?.totalTokens ?? 0;
+
+            if (usage || extractedEndUsage.totalTokens !== null || extractedEndUsage.inputTokens !== null) {
               cumulativeUsage.completionTokens += outTok;
               cumulativeUsage.promptTokens += inTok;
               cumulativeUsage.totalTokens += totTok;
+              applyGatewayCacheMetadata({
+                provider: gatewayTarget?.provider ?? continuationGatewayMeta.provider,
+                model: gatewayTarget?.model ?? continuationGatewayMeta.model,
+                cacheReadTokens: extractedEndUsage.cacheReadTokens,
+                cacheMissTokens: extractedEndUsage.cacheMissTokens,
+                inputTokens: inTok,
+              });
               creditSession?.addUsage({
+                ...(gatewayTarget?.provider ? { provider: gatewayTarget.provider } : {}),
+                ...(gatewayTarget?.model ? { model: gatewayTarget.model } : {}),
                 inputTokens: inTok,
                 outputTokens: outTok,
                 totalTokens: totTok,
+                cacheReadTokens: extractedEndUsage.cacheReadTokens,
+                cacheMissTokens: extractedEndUsage.cacheMissTokens,
               });
             }
 
@@ -1145,14 +1198,16 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
               mainStreamErrored = false;
             }
 
-            applyGatewayCacheMetadata(meta);
+            if (endRecordedGatewaySegments === 0) {
+              applyGatewayCacheMetadata(meta);
 
-            creditSession?.addUsage({
-              provider: meta.provider,
-              model: meta.model,
-              cacheReadTokens: meta.cacheReadTokens,
-              cacheMissTokens: meta.cacheMissTokens,
-            });
+              creditSession?.addUsage({
+                provider: meta.provider,
+                model: meta.model,
+                cacheReadTokens: meta.cacheReadTokens,
+                cacheMissTokens: meta.cacheMissTokens,
+              });
+            }
           },
           onGatewayOutputChunk: (chunk) => {
             sawGatewayOutputChunk = true;
