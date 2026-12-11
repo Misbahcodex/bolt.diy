@@ -196,7 +196,9 @@ describe('useChatHistory chat switching', () => {
       setupCommand: 'npm install --no-audit --no-fund',
       startCommand: 'npm run dev',
     });
-    expect(getMessageText(result.current.initialMessages[1])).toBe('Bolt restored this chat from a snapshot.');
+    expect(result.current.archivedMessages).toEqual([]);
+    expect(result.current.initialMessages.map((message) => message.id)).toEqual(['chat-a-user', 'chat-a-assistant']);
+    expect(result.current.initialMessages.map(getMessageText)).toEqual(['hi', 'hello']);
 
     routeSearch = 'prompt=hello';
     rerender();
@@ -607,5 +609,106 @@ describe('useChatHistory chat switching', () => {
     });
     expect(result.current.chatChanged).toBe(false);
     expect(result.current.initialMessages).toEqual([]);
+  });
+
+  it('archives earlier messages only when snapshot has a non-empty summary', async () => {
+    const snapshot = { chatIndex: 'chat-a-assistant', files: {}, summary: 'Built the hero section.' };
+    vi.mocked(getCachedSnapshot).mockResolvedValueOnce(snapshot);
+
+    const useChatHistory = await importHook();
+    const { result } = renderHook(() => useChatHistory());
+    await waitFor(() => expect(result.current.ready).toBe(true));
+
+    expect(result.current.archivedMessages.map((message) => message.id)).toEqual(['chat-a-user', 'chat-a-assistant']);
+    expect(result.current.initialMessages.map(getMessageText)).toEqual([
+      'Restore project from snapshot',
+      'Bolt restored this chat from a snapshot.',
+    ]);
+  });
+
+  it('saves preserveMessagesOnRestore when there is no summary and keeps the original prompt on reload', async () => {
+    const useChatHistory = await importHook();
+    routeId = undefined;
+
+    const { result, unmount } = renderHook(() => useChatHistory());
+    await waitFor(() => expect(result.current.ready).toBe(true));
+
+    const promptMessage: UIMessage = {
+      id: 'user-lipstick',
+      role: 'user',
+      parts: [{ type: 'text', text: 'Build a one-page lipstick brand website' }],
+    };
+    const templateReply: UIMessage = {
+      id: 'assistant-template',
+      role: 'assistant',
+      parts: [{ type: 'text', text: 'Initialized Vite template' }],
+    };
+
+    await act(async () => {
+      await result.current.storeMessageHistory([promptMessage, templateReply], false);
+    });
+
+    expect(setSnapshot).toHaveBeenCalledWith(
+      {},
+      '3',
+      expect.objectContaining({
+        chatIndex: 'assistant-template',
+        preserveMessagesOnRestore: true,
+      }),
+    );
+
+    const savedSnapshotCall = setSnapshot.mock.calls.at(-1) as unknown[] | undefined;
+    const savedSnapshot = savedSnapshotCall?.[2] as import('./types').Snapshot;
+    const { getCachedMessages } = await import('./chatCache');
+
+    vi.mocked(getCachedMessages).mockResolvedValueOnce({
+      id: '3',
+      urlId: '3',
+      description: 'lipstick site',
+      timestamp: '2026-12-11T00:00:00.000Z',
+      messages: [promptMessage, templateReply],
+    });
+    vi.mocked(getCachedSnapshot).mockResolvedValueOnce(savedSnapshot);
+
+    unmount();
+
+    // Simulate reloading /chat/3 in a fresh hook mount after the turn saved a snapshot.
+    routeId = '3';
+
+    const { result: reloadedResult } = renderHook(() => useChatHistory());
+    await waitFor(() => expect(reloadedResult.current.ready).toBe(true));
+
+    expect(reloadedResult.current.archivedMessages).toEqual([]);
+    expect(reloadedResult.current.initialMessages.map(getMessageText)).toEqual([
+      'Build a one-page lipstick brand website',
+      'Initialized Vite template',
+    ]);
+    expect(reloadedResult.current.initialMessages.some((m) => getMessageText(m).includes('Bolt restored'))).toBe(false);
+  });
+
+  it('never builds snapshot restore stubs when re-running for the already-active chat', async () => {
+    const manifest = JSON.stringify({ scripts: { dev: 'vite' } });
+
+    const snapshot = {
+      chatIndex: 'chat-a-assistant',
+      files: {
+        '/home/project/package.json': { type: 'file' as const, content: manifest, isBinary: false },
+      },
+      summary: 'Existing summary',
+    };
+    vi.mocked(getCachedSnapshot).mockResolvedValueOnce(snapshot).mockResolvedValueOnce(snapshot);
+
+    const useChatHistory = await importHook();
+    const { result, rerender } = renderHook(() => useChatHistory());
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.archivedMessages).toHaveLength(2);
+
+    // Re-running on the same active chat (e.g. query param change) must not replace messages with restore stubs.
+    routeSearch = 'view=preview';
+    rerender();
+
+    await waitFor(() => expect(result.current.restoredProject).toBeUndefined());
+    await waitFor(() => expect(result.current.archivedMessages).toEqual([]));
+    expect(result.current.initialMessages.map(getMessageText)).toEqual(['hi', 'hello']);
   });
 });

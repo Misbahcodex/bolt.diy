@@ -3,11 +3,16 @@ export function shouldPreserveChatMessagesOnRefresh(options: {
   currentMessageCount: number;
   storedMessageCount: number;
   hasAppliedInitialMessages: boolean;
+  isStreaming?: boolean;
+  isRewind?: boolean;
 }): boolean {
-  return (
-    options.hasAppliedInitialMessages &&
-    !options.chatChanged &&
-    options.currentMessageCount > 0 &&
-    options.storedMessageCount > 0
-  );
+  if (options.chatChanged || options.isRewind) {
+    return false;
+  }
+
+  if (options.isStreaming) {
+    return true;
+  }
+
+  return options.hasAppliedInitialMessages && options.currentMessageCount > 0;
 }

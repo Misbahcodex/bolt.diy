@@ -39,4 +39,35 @@ describe('shouldPreserveChatMessagesOnRefresh', () => {
       }),
     ).toBe(false);
   });
+
+  it('preserves live messages when the active chat is streaming or has an active chat id, except on rewind', () => {
+    expect(
+      shouldPreserveChatMessagesOnRefresh({
+        chatChanged: false,
+        currentMessageCount: 1,
+        storedMessageCount: 1,
+        hasAppliedInitialMessages: false,
+        isStreaming: true,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldPreserveChatMessagesOnRefresh({
+        chatChanged: false,
+        currentMessageCount: 2,
+        storedMessageCount: 0,
+        hasAppliedInitialMessages: true,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldPreserveChatMessagesOnRefresh({
+        chatChanged: false,
+        currentMessageCount: 2,
+        storedMessageCount: 1,
+        hasAppliedInitialMessages: true,
+        isRewind: true,
+      }),
+    ).toBe(false);
+  });
 });

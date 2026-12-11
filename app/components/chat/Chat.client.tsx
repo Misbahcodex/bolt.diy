@@ -892,6 +892,8 @@ export const ChatImpl = memo(
         currentMessageCount: messagesRef.current.length,
         storedMessageCount: initialMessages.length,
         hasAppliedInitialMessages: hasAppliedInitialMessagesRef.current,
+        isStreaming: isLoadingRef.current || isLoading,
+        isRewind: Boolean(searchParams.get('rewindTo')),
       });
 
       if (sameChatRefresh) {
@@ -950,10 +952,14 @@ export const ChatImpl = memo(
           });
       }
 
-      if (initialMessages.length > 0) {
+      hasAppliedInitialMessagesRef.current = initialMessages.length > 0;
+    }, [initialMessages, chatChanged, hasStoredMessages, restoredProject]);
+
+    useEffect(() => {
+      if (messages.length > 0 || isLoading) {
         hasAppliedInitialMessagesRef.current = true;
       }
-    }, [initialMessages, chatChanged, hasStoredMessages, restoredProject]);
+    }, [messages.length, isLoading]);
 
     useEffect(() => {
       const starterSetupMessage = initialMessages.find((message) =>

@@ -38,6 +38,7 @@ const DOM_TESTS = [
   'app/routes.spec.tsx',
   'app/routes/auth.ui.spec.tsx',
   'app/components/chat/Artifact.spec.tsx',
+  'app/components/chat/Chat.spec.tsx',
   'app/components/chat/ChatAgentLoop.spec.tsx',
   'app/components/chat/ChatAgentMode.spec.tsx',
   'app/components/chat/ChatBootstrap.spec.tsx',

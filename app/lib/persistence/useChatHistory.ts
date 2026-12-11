@@ -156,6 +156,7 @@ export function useChatHistory({ loadHistory = true }: { loadHistory?: boolean }
 
           if (!resolvedMessages || resolvedMessages.messages.length === 0) {
             const cloudProject = await fetchCloudProject(mixedId);
+
             if (cloudProject && cloudProject.messages.length > 0) {
               const targetLocalId = cloudProject.project.localId || cloudProject.project.id;
               const targetUrlId = cloudProject.project.urlId || cloudProject.project.id;
@@ -242,6 +243,7 @@ export function useChatHistory({ loadHistory = true }: { loadHistory?: boolean }
              */
             const validSnapshot: Snapshot = snapshot || { chatIndex: '', files: {} }; // Ensure snapshot is not undefined
             const summary = validSnapshot.summary;
+            const hasNonEmptySummary = typeof summary === 'string' && summary.trim().length > 0;
 
             const rewindId = searchParams.get('rewindTo');
 
@@ -277,7 +279,10 @@ export function useChatHistory({ loadHistory = true }: { loadHistory?: boolean }
               }
             }
 
-            if (startingIdx >= 0 && validSnapshot.preserveMessagesOnRestore) {
+            if (
+              startingIdx >= 0 &&
+              (validSnapshot.preserveMessagesOnRestore || !hasNonEmptySummary || (!switchedChat && !rewindId))
+            ) {
               archivedMessages = [];
               filteredMessages = storedMessages.messages.slice(0, endingIdx);
             } else if (startingIdx >= 0) {
@@ -482,10 +487,13 @@ export function useChatHistory({ loadHistory = true }: { loadHistory?: boolean }
         return;
       }
 
+      const hasNonEmptySummary = typeof chatSummary === 'string' && chatSummary.trim().length > 0;
+
       const snapshot: Snapshot = {
         chatIndex: chatIdx,
         files,
         summary: chatSummary,
+        preserveMessagesOnRestore: !hasNonEmptySummary,
       };
 
       // localStorage.setItem(`snapshot:${id}`, JSON.stringify(snapshot)); // Remove localStorage usage
