@@ -13,6 +13,9 @@
 
 import { expect, afterEach, vi } from 'vitest';
 
+// Select in-memory rate limiting explicitly for mocked test runs; Postgres rate-limit specs override this to 'postgres'.
+process.env.ORIX_RATE_LIMIT_BACKEND ??= 'memory';
+
 afterEach(() => {
   vi.clearAllMocks();
 });
@@ -37,6 +40,7 @@ expect.extend({
 });
 
 declare global {
+  // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Vi {
     interface Assertion<T = any> {
       toBeWithinRange(floor: number, ceiling: number): T;

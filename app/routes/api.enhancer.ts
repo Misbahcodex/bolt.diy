@@ -1,5 +1,5 @@
 import type { UIMessage } from 'ai';
-import { isManagedAiMode, PUBLIC_GATEWAY_PROVIDER_LABEL } from '~/lib/.server/ai-gateway';
+import { consumePlanRateLimit, isManagedAiMode, PUBLIC_GATEWAY_PROVIDER_LABEL } from '~/lib/.server/ai-gateway';
 import { runInBackground } from '~/lib/.server/api/background';
 import { ApiError, toApiErrorResponse, toMissingCredentialError } from '~/lib/.server/api/errors';
 import { validateByokProviderSettingsBaseUrls } from '~/lib/.server/api/proxy-helpers';
@@ -76,6 +76,7 @@ async function enhancerAction({ auth, context, request }: AuthenticatedRouteArgs
 
     if (managedMode) {
       planTier = await getUserPlanTier(auth.user.id, context);
+      await consumePlanRateLimit(auth.user.id, '/api/enhancer', cloudflareEnv, planTier);
       creditSession = await createCreditReservationSession({
         userId: auth.user.id,
         endpoint: '/api/enhancer',
@@ -146,6 +147,7 @@ async function enhancerAction({ auth, context, request }: AuthenticatedRouteArgs
       requestId,
       ...(managedMode
         ? {
+            skipRateLimit: true,
             onGatewayUsage: (meta) => {
               if (!creditSession) {
                 return;

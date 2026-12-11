@@ -1,9 +1,10 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
 import type { AuthenticatedContext } from './session';
 import { requireApiAuth } from './session';
+import { consumeEndpointRateLimit } from '~/lib/.server/rate-limit';
 import { mergeAuthHeaders } from '~/lib/.server/supabase/cookies';
 import { SupabaseConfigError } from '~/lib/auth/env';
-import { withSecurity } from '~/lib/security';
+import { createSecurityHeaders, withSecurity } from '~/lib/security';
 
 const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -52,8 +53,10 @@ export function assertSameOriginCsrf(request: Request): void {
     }
 
     const requestOrigin = new URL(request.url).origin;
+
     const configuredAppUrl =
       typeof process !== 'undefined' && process.env?.VITE_PUBLIC_APP_URL ? process.env.VITE_PUBLIC_APP_URL : undefined;
+
     let configuredOrigin: string | undefined;
 
     if (configuredAppUrl) {
@@ -123,6 +126,32 @@ export function withAuthenticatedApi(
         throw error;
       }
 
+      if (options.rateLimit !== false) {
+        const endpoint = new URL(args.request.url).pathname;
+
+        const userRateLimit = await consumeEndpointRateLimit({
+          key: `auth:user:${auth.user.id}:${endpoint}`,
+          limit: 120,
+          windowMs: 60 * 1000,
+          context: args.context,
+        });
+
+        if (!userRateLimit.allowed) {
+          const retryAfter = userRateLimit.resetTime
+            ? Math.max(1, Math.ceil((userRateLimit.resetTime - Date.now()) / 1000))
+            : 60;
+
+          return new Response('Rate limit exceeded', {
+            status: 429,
+            headers: {
+              ...createSecurityHeaders(args.request),
+              'Retry-After': String(retryAfter),
+              ...(userRateLimit.resetTime ? { 'X-RateLimit-Reset': String(userRateLimit.resetTime) } : {}),
+            },
+          });
+        }
+      }
+
       const response = await handler({ ...args, auth });
       const mergedHeaders = new Headers(response.headers);
       mergeAuthHeaders(mergedHeaders, auth.headers);
@@ -140,6 +169,7 @@ export function withAuthenticatedApi(
     {
       allowedMethods: options.allowedMethods,
       rateLimit: options.rateLimit,
+      allowMissingIp: true,
     },
   );
 }

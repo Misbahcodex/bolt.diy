@@ -7,31 +7,27 @@ export interface SecurityRateLimitResult {
 }
 
 export interface SecurityRateLimiter {
-  consume(
-    key: string,
-    limit: number,
-    windowMs: number,
-  ): Promise<SecurityRateLimitResult> | SecurityRateLimitResult;
+  consume(key: string, limit: number, windowMs: number): Promise<SecurityRateLimitResult> | SecurityRateLimitResult;
   reset?(): void;
 }
 
 // Rate limiting store (in-memory fallback; inject Cloudflare KV / Durable Object / Redis via setSecurityRateLimiter)
 class InMemorySecurityRateLimiter implements SecurityRateLimiter {
-  private readonly store = new Map<string, { count: number; resetTime: number }>();
+  private readonly _store = new Map<string, { count: number; resetTime: number }>();
 
   consume(key: string, limit: number, windowMs: number): SecurityRateLimitResult {
     const now = Date.now();
 
     // Clean up old entries periodically to avoid O(N) cost on every single request
-    if (this.store.size > 200) {
-      for (const [storedKey, data] of this.store.entries()) {
+    if (this._store.size > 200) {
+      for (const [storedKey, data] of this._store.entries()) {
         if (data.resetTime < now) {
-          this.store.delete(storedKey);
+          this._store.delete(storedKey);
         }
       }
     }
 
-    const existing = this.store.get(key);
+    const existing = this._store.get(key);
     const rateLimitData = existing && existing.resetTime > now ? existing : { count: 0, resetTime: now + windowMs };
 
     if (rateLimitData.count >= limit) {
@@ -39,30 +35,38 @@ class InMemorySecurityRateLimiter implements SecurityRateLimiter {
     }
 
     rateLimitData.count++;
-    this.store.set(key, rateLimitData);
+    this._store.set(key, rateLimitData);
 
     return { allowed: true };
   }
 
   reset(): void {
-    this.store.clear();
+    this._store.clear();
   }
 }
 
 const defaultSecurityRateLimiter = new InMemorySecurityRateLimiter();
+
 let activeSecurityRateLimiter: SecurityRateLimiter = defaultSecurityRateLimiter;
+let hasCustomSecurityRateLimiter = false;
 
 /**
- * Configure a shared/distributed rate limiter (for example Cloudflare KV, Durable Objects, or Redis)
+ * Configure a shared/distributed rate limiter (for example Postgres, Cloudflare KV, or test mock)
  * so per-IP/per-endpoint limits hold across multiple Workers isolates or server instances.
  */
 export function setSecurityRateLimiter(limiter: SecurityRateLimiter): void {
   activeSecurityRateLimiter = limiter;
+  hasCustomSecurityRateLimiter = true;
+}
+
+export function hasInjectedSecurityRateLimiter(): boolean {
+  return hasCustomSecurityRateLimiter;
 }
 
 export function resetSecurityRateLimiterForTesting(): void {
   defaultSecurityRateLimiter.reset();
   activeSecurityRateLimiter = defaultSecurityRateLimiter;
+  hasCustomSecurityRateLimiter = false;
 }
 
 // Rate limit configuration
@@ -90,6 +94,11 @@ function resolveRateLimitInput(
   | { skip: true }
   | { unavailable: true }
   | { skip?: false; unavailable?: false; key: string; maxRequests: number; windowMs: number } {
+  // Health checks must always remain reachable for uptime probes without IP/rate-limit dependencies.
+  if (endpoint === '/api/health') {
+    return { skip: true };
+  }
+
   const clientIP = getTrustedClientIP(request, context);
 
   if (!clientIP) {
@@ -125,17 +134,14 @@ function resolveRateLimitInput(
   }
 
   const [, config] = rule;
+
   return { key, maxRequests: config.maxRequests, windowMs: config.windowMs };
 }
 
 /**
  * Synchronous in-memory rate limiting check
  */
-export function checkRateLimit(
-  request: Request,
-  endpoint: string,
-  context?: unknown,
-): SecurityRateLimitResult {
+export function checkRateLimit(request: Request, endpoint: string, context?: unknown): SecurityRateLimitResult {
   const resolved = resolveRateLimitInput(request, endpoint, context);
 
   if ('unavailable' in resolved && resolved.unavailable) {
@@ -182,12 +188,33 @@ export async function checkRateLimitAsync(
   return await activeSecurityRateLimiter.consume(resolved.key, resolved.maxRequests, resolved.windowMs);
 }
 
+export function isExplicitDevOrTestMode(context?: unknown): boolean {
+  const cfEnv = (context as { cloudflare?: { env?: Record<string, unknown> } } | undefined)?.cloudflare?.env;
+  const cfNodeEnv = cfEnv && typeof cfEnv.NODE_ENV === 'string' ? cfEnv.NODE_ENV : undefined;
+  const procNodeEnv = typeof process !== 'undefined' ? process.env?.NODE_ENV : undefined;
+  const nodeEnv = cfNodeEnv ?? procNodeEnv;
+
+  if (nodeEnv === 'production') {
+    return false;
+  }
+
+  if (nodeEnv === 'development' || nodeEnv === 'test') {
+    return true;
+  }
+
+  return Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV);
+}
+
 /**
- * Get client IP address from request
+ * Get client IP address from request.
+ * On Cloudflare Workers: trusts only `cf-connecting-ip` (never `x-forwarded-for`).
+ * In explicit local dev/test mode (`NODE_ENV !== 'production'`): falls back to `127.0.0.1`
+ * when no proxy header is present so local development never returns 503.
  */
 export function getTrustedClientIP(request: Request, context?: unknown): string | undefined {
   const runtimeContext = context as
-    { clientAddress?: string; cloudflare?: { ctx?: { waitUntil?: unknown } } } | undefined;
+    | { clientAddress?: string; cloudflare?: { env?: Record<string, unknown>; ctx?: { waitUntil?: unknown } } }
+    | undefined;
 
   const adapterClientAddress = runtimeContext?.clientAddress;
 
@@ -198,7 +225,13 @@ export function getTrustedClientIP(request: Request, context?: unknown): string 
   const cloudflare = runtimeContext?.cloudflare;
 
   if (cloudflare?.ctx && typeof cloudflare.ctx.waitUntil === 'function') {
-    return normalizeIpAddress(request.headers.get('cf-connecting-ip'));
+    const cfConnectingIp = normalizeIpAddress(request.headers.get('cf-connecting-ip'));
+
+    if (cfConnectingIp) {
+      return cfConnectingIp;
+    }
+
+    return isExplicitDevOrTestMode(context) ? '127.0.0.1' : undefined;
   }
 
   /*
@@ -209,7 +242,7 @@ export function getTrustedClientIP(request: Request, context?: unknown): string 
     return normalizeIpAddress(request.headers.get('x-real-ip'));
   }
 
-  return undefined;
+  return isExplicitDevOrTestMode(context) ? '127.0.0.1' : undefined;
 }
 
 function normalizeIpAddress(value: string | null): string | undefined {
@@ -417,6 +450,7 @@ export function withSecurity<T extends (args: ActionFunctionArgs | LoaderFunctio
   options: {
     requireAuth?: never;
     rateLimit?: boolean;
+    allowMissingIp?: boolean;
     allowedMethods?: string[];
   } = {},
 ) {
@@ -457,18 +491,18 @@ export function withSecurity<T extends (args: ActionFunctionArgs | LoaderFunctio
       });
     }
 
-    // Apply rate limiting
+    // Apply coarse IP rate limiting (protects Supabase Auth on authenticated routes and fails closed for unauth mutations)
     if (options.rateLimit !== false) {
       const rateLimitResult = await checkRateLimitAsync(request, endpoint, args.context);
 
-      if (rateLimitResult.unavailable) {
+      if (rateLimitResult.unavailable && !options.allowMissingIp) {
         return new Response('Rate limiting requires trusted client IP configuration', {
           status: 503,
           headers: createSecurityHeaders(request),
         });
       }
 
-      if (!rateLimitResult.allowed) {
+      if (!rateLimitResult.unavailable && !rateLimitResult.allowed) {
         return new Response('Rate limit exceeded', {
           status: 429,
           headers: {

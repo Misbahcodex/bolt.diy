@@ -1,12 +1,16 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import {
   checkRateLimit,
   consumeSecurityRateLimit,
   createSecurityHeaders,
+  getTrustedClientIP,
   resetSecurityRateLimiterForTesting,
   setSecurityRateLimiter,
   withSecurity,
 } from './security';
+import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
+import { createSupabaseCookieAdapter } from '~/lib/.server/supabase/cookies';
+import * as serverModule from '~/lib/.server/supabase/server';
 
 describe('security middleware', () => {
   describe('checkRateLimit', () => {
@@ -50,12 +54,129 @@ describe('security middleware', () => {
       expect(blocked.resetTime).toBeGreaterThan(Date.now());
     });
 
-    it('does not use caller-supplied forwarding headers as a trusted identity', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+      resetSecurityRateLimiterForTesting();
+    });
+
+    it('does not use caller-supplied forwarding headers as a trusted identity in production without client IP', () => {
+      vi.stubEnv('NODE_ENV', 'production');
+
       const request = new Request('https://example.com/api/chat', {
         headers: { 'x-forwarded-for': '203.0.113.9', 'x-real-ip': '203.0.113.9' },
       });
 
       expect(checkRateLimit(request, '/api/chat')).toEqual({ allowed: false, unavailable: true });
+    });
+
+    it('falls back to 127.0.0.1 in explicit dev/test mode when client IP is missing', () => {
+      vi.stubEnv('NODE_ENV', 'test');
+
+      const request = new Request('https://example.com/api/chat');
+
+      expect(getTrustedClientIP(request)).toBe('127.0.0.1');
+      expect(checkRateLimit(request, '/api/chat')).toEqual({ allowed: true });
+    });
+
+    it('trusts cf-connecting-ip on Cloudflare Workers and ignores forged x-forwarded-for', () => {
+      vi.stubEnv('NODE_ENV', 'production');
+
+      const request = new Request('https://example.com/api/chat', {
+        headers: {
+          'cf-connecting-ip': '198.51.100.77',
+          'x-forwarded-for': '203.0.113.9',
+        },
+      });
+      const workerCtx = {
+        cloudflare: {
+          ctx: { waitUntil: () => undefined },
+        },
+      };
+
+      expect(getTrustedClientIP(request, workerCtx)).toBe('198.51.100.77');
+    });
+
+    it('skips rate limiting on /api/health even in production without IP', () => {
+      vi.stubEnv('NODE_ENV', 'production');
+
+      const request = new Request('https://example.com/api/health');
+
+      expect(checkRateLimit(request, '/api/health')).toEqual({ allowed: true });
+    });
+
+    it('in production on Workers with no IP: unauthenticated routes fail closed with 503, authenticated routes proceed via user id', async () => {
+      vi.stubEnv('NODE_ENV', 'production');
+
+      const workerCtxNoIp = {
+        cloudflare: {
+          env: {
+            SUPABASE_URL: 'https://orixproj.supabase.co',
+            SUPABASE_ANON_KEY: 'anon-test-key',
+          },
+          ctx: { waitUntil: () => undefined },
+        },
+      };
+
+      const unauthResponse = await withSecurity(async () => new Response('ok', { status: 200 }), {
+        allowedMethods: ['POST'],
+      })({
+        request: new Request('https://example.com/auth/logout', { method: 'POST' }),
+        context: workerCtxNoIp,
+        params: {},
+      } as never);
+
+      expect(unauthResponse.status).toBe(503);
+
+      vi.spyOn(serverModule, 'createServerSupabaseClient').mockImplementation((request: Request) => {
+        const cookieAdapter = createSupabaseCookieAdapter(request);
+        return {
+          supabase: {
+            auth: {
+              getUser: vi.fn().mockResolvedValue({
+                data: {
+                  user: {
+                    id: 'usr_worker_no_ip',
+                    aud: 'authenticated',
+                    email: 'worker@orix.studio',
+                    created_at: '2026-12-01T00:00:00Z',
+                    app_metadata: {},
+                    user_metadata: {},
+                  },
+                },
+                error: null,
+              }),
+            },
+          } as never,
+          headers: cookieAdapter.headers,
+          cookieAdapter,
+        };
+      });
+
+      const seenUserKeys: string[] = [];
+      setSecurityRateLimiter({
+        async consume(key, limit) {
+          seenUserKeys.push(key);
+          return seenUserKeys.filter((k) => k === key).length <= limit
+            ? { allowed: true }
+            : { allowed: false, resetTime: Date.now() + 30_000 };
+        },
+      });
+
+      const authHandler = withAuthenticatedApi(async () => Response.json({ ok: true }), {
+        allowedMethods: ['GET'],
+      });
+
+      const authRes = await authHandler({
+        request: new Request('https://example.com/api/projects', {
+          headers: { Cookie: 'sb-orixproj-auth-token=session-1' },
+        }),
+        context: workerCtxNoIp,
+        params: {},
+      } as never);
+
+      expect(authRes.status).toBe(200);
+      expect(seenUserKeys.some((key) => key.includes('usr_worker_no_ip'))).toBe(true);
     });
   });
 
@@ -239,9 +360,7 @@ describe('security middleware', () => {
       setSecurityRateLimiter({
         async consume(key, limit) {
           seenKeys.push(key);
-          return seenKeys.length <= limit
-            ? { allowed: true }
-            : { allowed: false, resetTime: Date.now() + 30_000 };
+          return seenKeys.length <= limit ? { allowed: true } : { allowed: false, resetTime: Date.now() + 30_000 };
         },
       });
 

@@ -1,5 +1,6 @@
 import { generateText, type UIMessage } from 'ai';
 import {
+  consumePlanRateLimit,
   executeGatewayGenerate,
   getGatewayProviderOptions,
   isManagedAiMode,
@@ -116,6 +117,7 @@ async function llmCallAction({ auth, context, request }: AuthenticatedRouteArgs)
 
     try {
       planTier = await getUserPlanTier(auth.user.id, context);
+      await consumePlanRateLimit(auth.user.id, '/api/llmcall', cloudflareEnv, planTier);
       creditSession = await createCreditReservationSession({
         userId: auth.user.id,
         endpoint: '/api/llmcall',
@@ -155,6 +157,7 @@ async function llmCallAction({ auth, context, request }: AuthenticatedRouteArgs)
           endpoint: '/api/llmcall',
           planTier,
           requestId,
+          skipRateLimit: true,
           onGatewayUsage: (meta) => {
             activeCreditSession.addUsage(meta);
 
@@ -184,6 +187,7 @@ async function llmCallAction({ auth, context, request }: AuthenticatedRouteArgs)
         requestId,
         serverEnv: cloudflareEnv,
         abortSignal: request.signal,
+        skipRateLimit: true,
         onUsage: (meta) => {
           creditSession?.addUsage(meta);
         },

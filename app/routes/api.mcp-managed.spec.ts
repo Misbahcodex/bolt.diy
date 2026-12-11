@@ -45,6 +45,10 @@ function makeContext(envOverrides: Record<string, string | undefined> = {}) {
 describe('MCP strict disablement in managed mode (Fix B / Override 1)', () => {
   beforeEach(() => {
     vi.stubEnv('VITE_ORIX_AI_MODE', '');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ error: { message: 'mocked offline' } }), { status: 401 })),
+    );
     mockGetUser.mockReset();
     mockGetUser.mockResolvedValue({ data: { user: userA }, error: null });
 
@@ -76,6 +80,7 @@ describe('MCP strict disablement in managed mode (Fix B / Override 1)', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     vi.unstubAllEnvs();
   });
 

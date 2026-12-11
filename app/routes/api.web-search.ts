@@ -1,7 +1,7 @@
 import type { ActionFunctionArgs } from 'react-router';
 import { z } from 'zod';
 import { withAuthenticatedApi, type AuthenticatedRouteArgs } from '~/lib/.server/auth/guard';
-import { consumeSecurityRateLimit } from '~/lib/security';
+import { consumeEndpointRateLimit } from '~/lib/.server/rate-limit';
 import { validatePublicHttpUrl, webFetch, webSearch } from '~/lib/services/webTools.server';
 
 const MAX_BODY_BYTES = 4_096;
@@ -83,11 +83,12 @@ async function readJsonBody(request: Request): Promise<unknown> {
   }
 }
 
-async function applyRateLimit(userId: string, operation: keyof typeof RATE_LIMITS) {
-  const result = await consumeSecurityRateLimit({
+async function applyRateLimit(userId: string, operation: keyof typeof RATE_LIMITS, context?: unknown) {
+  const result = await consumeEndpointRateLimit({
     key: `web-search:${operation}:user:${userId}`,
     limit: RATE_LIMITS[operation],
     windowMs: RATE_LIMIT_WINDOW_MS,
+    context,
   });
 
   if (!result.allowed) {
@@ -113,7 +114,7 @@ function errorResponse(error: unknown): Response {
   return Response.json({ error: message }, { status });
 }
 
-async function webSearchAction({ request, auth }: ActionFunctionArgs & AuthenticatedRouteArgs) {
+async function webSearchAction({ request, auth, context }: ActionFunctionArgs & AuthenticatedRouteArgs) {
   if (request.method !== 'POST') {
     return Response.json({ error: 'Method not allowed' }, { status: 405, headers: { Allow: 'POST' } });
   }
@@ -128,7 +129,7 @@ async function webSearchAction({ request, auth }: ActionFunctionArgs & Authentic
         return Response.json({ error: parsed.error.issues[0]?.message ?? 'Invalid search request' }, { status: 400 });
       }
 
-      const rateLimitResponse = await applyRateLimit(auth.user.id, 'search');
+      const rateLimitResponse = await applyRateLimit(auth.user.id, 'search', context);
 
       if (rateLimitResponse) {
         return rateLimitResponse;
@@ -151,7 +152,7 @@ async function webSearchAction({ request, auth }: ActionFunctionArgs & Authentic
       return Response.json({ error: error instanceof Error ? error.message : 'URL is not allowed' }, { status: 400 });
     }
 
-    const rateLimitResponse = await applyRateLimit(auth.user.id, 'fetch');
+    const rateLimitResponse = await applyRateLimit(auth.user.id, 'fetch', context);
 
     if (rateLimitResponse) {
       return rateLimitResponse;

@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { cloudflare } from '@cloudflare/vite-plugin';
 import { reactRouter } from '@react-router/dev/vite';
 import * as dotenv from 'dotenv';
@@ -5,10 +6,6 @@ import UnoCSS from 'unocss/vite';
 import { defineConfig, type ViteDevServer } from 'vite';
 import { optimizeCssModules } from 'vite-plugin-optimize-css-modules';
 import { browserPolyfills } from './scripts/vite/browser-polyfills.ts';
-
-const ReactCompilerConfig = {
-  target: '19',
-};
 
 /*
  * Prevent miniflare from making an external network request to workers.cloudflare.com
@@ -37,6 +34,7 @@ export default defineConfig((config) => {
           './app/components/chat/BaseChat.tsx',
         ],
       },
+
       // Optimize HMR
       hmr: {
         overlay: true,
@@ -47,6 +45,7 @@ export default defineConfig((config) => {
     },
     build: {
       target: 'esnext',
+
       // Optimize chunk splitting for better caching
       rollupOptions: {
         output: {
@@ -56,24 +55,32 @@ export default defineConfig((config) => {
               if (id.includes('react') || id.includes('react-dom') || id.includes('react-router')) {
                 return 'react-vendor';
               }
+
               if (id.includes('@ai-sdk') || id.includes('/ai/')) {
                 return 'ai-vendor';
               }
+
               if (id.includes('@radix-ui') || id.includes('framer-motion')) {
                 return 'ui-vendor';
               }
+
               if (id.includes('@codemirror')) {
                 return 'editor';
               }
+
               if (id.includes('@xterm')) {
                 return 'terminal';
               }
             }
+
+            return undefined;
           },
         },
       },
+
       // Increase chunk size warning limit (these are chunked appropriately)
       chunkSizeWarningLimit: 1000,
+
       // Enable CSS code splitting
       cssCodeSplit: true,
     },
@@ -198,6 +205,23 @@ export default defineConfig((config) => {
       },
     },
     plugins: [
+      /*
+       * Alias `@ai-sdk/mcp/mcp-stdio` to a tiny runtime error stub in the Worker
+       * (`ssr`) production build only, keeping Node stdio deps out of the Worker
+       * bundle while leaving dev and Vitest untouched.
+       */
+      config.command === 'build' && {
+        name: 'worker-stdio-mcp-stub',
+        enforce: 'pre' as const,
+        resolveId(source: string) {
+          if (this.environment?.name === 'ssr' && source === '@ai-sdk/mcp/mcp-stdio') {
+            return fileURLToPath(new URL('./app/lib/.server/mcp/stdio-worker-stub.ts', import.meta.url));
+          }
+
+          return null;
+        },
+      },
+
       /*
        * Browser polyfills for `Buffer` / `process` / `global`.
        *

@@ -1,8 +1,9 @@
 import { Octokit } from '@octokit/rest';
 import type { ActionFunctionArgs } from 'react-router';
 import { z } from 'zod';
-import { withAuthenticatedApi } from '~/lib/.server/auth/guard';
-import { consumeSecurityRateLimit, getTrustedClientIP } from '~/lib/security';
+import { withAuthenticatedApi, type AuthenticatedRouteArgs } from '~/lib/.server/auth/guard';
+import { consumeEndpointRateLimit } from '~/lib/.server/rate-limit';
+import { getTrustedClientIP } from '~/lib/security';
 
 const BUG_REPORT_RATE_LIMIT = 5;
 const BUG_REPORT_RATE_WINDOW_MS = 60 * 60 * 1000;
@@ -112,28 +113,34 @@ function formatIssueBody(data: z.infer<typeof bugReportSchema>): string {
   return body;
 }
 
-async function bugReportAction({ request, context }: ActionFunctionArgs) {
+async function bugReportAction({ request, context, auth }: ActionFunctionArgs & AuthenticatedRouteArgs) {
   // Only allow POST requests
   if (request.method !== 'POST') {
     return Response.json({ error: 'Method not allowed' }, { status: 405 });
   }
 
   try {
-    // Rate limiting
+    // Rate limit authenticated user (5/hr) via Postgres limiter; use trusted IP only as an optional secondary key.
     const clientIP = getTrustedClientIP(request, context);
 
-    if (!clientIP) {
-      return Response.json(
-        { error: 'Bug reporting is unavailable because trusted client IP forwarding is not configured.' },
-        { status: 503 },
-      );
-    }
-
-    const rateLimitResult = await consumeSecurityRateLimit({
-      key: `bug-report:${clientIP}`,
+    const userRateResult = await consumeEndpointRateLimit({
+      key: `bug-report:user:${auth.user.id}`,
       limit: BUG_REPORT_RATE_LIMIT,
       windowMs: BUG_REPORT_RATE_WINDOW_MS,
+      context,
     });
+
+    const ipRateResult =
+      userRateResult.allowed && clientIP
+        ? await consumeEndpointRateLimit({
+            key: `bug-report:ip:${clientIP}`,
+            limit: BUG_REPORT_RATE_LIMIT * 2,
+            windowMs: BUG_REPORT_RATE_WINDOW_MS,
+            context,
+          })
+        : { allowed: true };
+
+    const rateLimitResult = !userRateResult.allowed ? userRateResult : ipRateResult;
 
     if (!rateLimitResult.allowed) {
       const headers = rateLimitResult.resetTime

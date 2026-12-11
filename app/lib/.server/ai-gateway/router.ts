@@ -23,6 +23,7 @@ import type {
 } from './types';
 import { ApiError, RequestAbortedError } from '~/lib/.server/api/errors';
 import { isReasoningModel } from '~/lib/.server/llm/constants';
+import { consumeDistributedRateLimit } from '~/lib/.server/rate-limit';
 import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('ai-gateway.router');
@@ -49,8 +50,10 @@ interface MutableHealthState {
 
 /**
  * Process-local circuit breaker & health tracker per managed provider.
- * In multi-worker / multi-pod production deployments, passive state is per isolate;
- * short cooldowns prevent prolonged failover lock-in on isolated transients.
+ * MVP-scale invariant: keeping this state in memory per Worker isolate is safe because
+ * it is purely a short-lived (30s cooldown) failover optimization; persistent billing and
+ * abuse rate limits live in Postgres. Worst case across isolates is a cold isolate tries
+ * the primary provider once before learning it is degraded.
  */
 class ProviderHealthTracker {
   private readonly _states = new Map<ManagedProviderId, MutableHealthState>();
@@ -166,17 +169,26 @@ const healthTracker = new ProviderHealthTracker();
 const defaultRateLimiter = new InMemoryGatewayRateLimiter();
 
 let activeRateLimiter: GatewayRateLimiter = defaultRateLimiter;
+let hasCustomRateLimiter = false;
 
+/**
+ * In-memory per-isolate concurrent stream counter per user.
+ * MVP-scale invariant: keeping concurrency in memory is safe because this is only a soft
+ * latency/resource guard against one isolate running too many parallel streams for a user;
+ * strict per-minute/per-hour quotas and credit reservations are enforced atomically in Postgres.
+ */
 const activeConcurrentByUser = new Map<string, number>();
 
 export function setGatewayRateLimiter(limiter: GatewayRateLimiter): void {
   activeRateLimiter = limiter;
+  hasCustomRateLimiter = true;
 }
 
 export function resetGatewayStateForTesting(): void {
   healthTracker.reset();
   defaultRateLimiter.reset();
   activeRateLimiter = defaultRateLimiter;
+  hasCustomRateLimiter = false;
   activeConcurrentByUser.clear();
 }
 
@@ -251,6 +263,26 @@ export function getPlanRateLimits(planTier: PlanTier = 'free', serverEnv?: unkno
   return { rpm, rph };
 }
 
+async function consumePlanWindow(
+  key: string,
+  limit: number,
+  windowMs: number,
+  serverEnv?: unknown,
+): Promise<RateLimitDecision> {
+  if (hasCustomRateLimiter) {
+    return await activeRateLimiter.consume(key, limit, windowMs);
+  }
+
+  return await consumeDistributedRateLimit({
+    key,
+    limit,
+    windowMs,
+    failPolicy: 'closed',
+    serverEnv,
+    inMemoryFallback: activeRateLimiter,
+  });
+}
+
 export async function consumePlanRateLimit(
   userId: string,
   endpoint: GatewayEndpoint,
@@ -259,10 +291,11 @@ export async function consumePlanRateLimit(
 ): Promise<PlanRateLimitConfig> {
   const limits = getPlanRateLimits(planTier, serverEnv);
 
-  const minuteDecision = await activeRateLimiter.consume(
+  const minuteDecision = await consumePlanWindow(
     `${userId}:${endpoint}:${planTier}:min`,
     limits.rpm,
     RATE_LIMIT_WINDOW_MS,
+    serverEnv,
   );
 
   if (!minuteDecision.allowed) {
@@ -277,10 +310,11 @@ export async function consumePlanRateLimit(
     );
   }
 
-  const hourDecision = await activeRateLimiter.consume(
+  const hourDecision = await consumePlanWindow(
     `${userId}:${endpoint}:${planTier}:hr`,
     limits.rph,
     HOUR_LIMIT_WINDOW_MS,
+    serverEnv,
   );
 
   if (!hourDecision.allowed) {

@@ -1,6 +1,6 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
 import { withAuthenticatedApi, type AuthenticatedRouteArgs } from '~/lib/.server/auth/guard';
-import { consumeSecurityRateLimit } from '~/lib/security';
+import { consumeEndpointRateLimit } from '~/lib/.server/rate-limit';
 import { validatePublicHttpUrl } from '~/lib/services/webTools.server';
 
 export const ALLOWED_GIT_PROXY_HOSTS = ['github.com', 'gitlab.com', 'bitbucket.org', 'codeberg.org'] as const;
@@ -94,8 +94,8 @@ function toBoundedStream(stream: ReadableStream<Uint8Array>, maxBytes: number): 
 
 // Handle authenticated GET/POST HTTP methods
 export const action = withAuthenticatedApi(
-  async ({ request, params, auth }: ActionFunctionArgs & AuthenticatedRouteArgs) =>
-    handleProxyRequest(request, params['*'], auth.user.id),
+  async ({ request, params, auth, context }: ActionFunctionArgs & AuthenticatedRouteArgs) =>
+    handleProxyRequest(request, params['*'], auth.user.id, context),
   {
     allowedMethods: ['POST'],
     authSource: 'cookie',
@@ -104,8 +104,8 @@ export const action = withAuthenticatedApi(
 );
 
 export const loader = withAuthenticatedApi(
-  async ({ request, params, auth }: LoaderFunctionArgs & AuthenticatedRouteArgs) =>
-    handleProxyRequest(request, params['*'], auth.user.id),
+  async ({ request, params, auth, context }: LoaderFunctionArgs & AuthenticatedRouteArgs) =>
+    handleProxyRequest(request, params['*'], auth.user.id, context),
   {
     allowedMethods: ['GET'],
     authSource: 'cookie',
@@ -113,7 +113,7 @@ export const loader = withAuthenticatedApi(
   },
 );
 
-async function handleProxyRequest(request: Request, path: string | undefined, userId: string) {
+async function handleProxyRequest(request: Request, path: string | undefined, userId: string, context?: unknown) {
   try {
     if (!path) {
       return Response.json({ error: 'Invalid proxy URL format' }, { status: 400 });
@@ -133,10 +133,11 @@ async function handleProxyRequest(request: Request, path: string | undefined, us
       });
     }
 
-    const rateLimitResult = await consumeSecurityRateLimit({
+    const rateLimitResult = await consumeEndpointRateLimit({
       key: `git-proxy:user:${userId}`,
       limit: GIT_PROXY_RATE_LIMIT,
       windowMs: GIT_PROXY_WINDOW_MS,
+      context,
     });
 
     if (!rateLimitResult.allowed) {
