@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react';
-import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Form, Link } from 'react-router';
 import { toast } from 'react-toastify';
 import type { TabType } from '~/components/@settings/core/types';
@@ -9,7 +9,8 @@ import WithTooltip from '~/components/ui/Tooltip';
 import { isManagedAiUiEnabled } from '~/lib/ai/managed-mode';
 import { useSearchFilter } from '~/lib/hooks/useSearchFilter';
 import { db, deleteById, getAll, chatId, type ChatHistoryItem } from '~/lib/persistence';
-import { deleteCloudProject, fetchCloudProjects } from '~/lib/persistence/cloudSync';
+import { fetchCloudProjects } from '~/lib/persistence/cloudSync';
+import { deleteChatEverywhere } from '~/lib/persistence/deleteChatEverywhere';
 import { creditsStore, fetchCreditsSummary } from '~/lib/stores/credits';
 import { profileStore } from '~/lib/stores/profile';
 import { classNames } from '~/utils/classNames';
@@ -51,6 +52,9 @@ export const OrixSidebar: React.FC<OrixSidebarProps> = ({
   const [deleteDialogItem, setDeleteDialogItem] = useState<ChatHistoryItem | null>(null);
   const [showHistoryPane, setShowHistoryPane] = useState(false);
   const [hoverExpanded, setHoverExpanded] = useState(false);
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
+  const deletingIdsRef = useRef<Set<string>>(new Set());
+  const cloudConfiguredRef = useRef(false);
   const effectiveCollapsed = collapsed && !hoverExpanded;
 
   const loadEntries = useCallback(() => {
@@ -58,6 +62,8 @@ export const OrixSidebar: React.FC<OrixSidebarProps> = ({
       const localItems = db ? (await getAll(db).catch(() => [])).filter((item) => item.urlId && item.description) : [];
 
       const cloudRes = await fetchCloudProjects();
+      cloudConfiguredRef.current = cloudRes.configured;
+
       const knownIds = new Set<string>();
 
       for (const item of localItems) {
@@ -85,7 +91,7 @@ export const OrixSidebar: React.FC<OrixSidebarProps> = ({
       setHistoryList([...localItems, ...cloudOnlyItems]);
     };
 
-    void loadLocalAndCloud().catch((error) => console.error('Failed to load chat history:', error));
+    return loadLocalAndCloud().catch((error) => console.error('Failed to load chat history:', error));
   }, []);
 
   useEffect(() => {
@@ -105,21 +111,36 @@ export const OrixSidebar: React.FC<OrixSidebarProps> = ({
 
   const handleDeleteChat = useCallback(
     async (item: ChatHistoryItem) => {
-      if (!db) {
+      if (deletingIdsRef.current.has(item.id)) {
         return;
       }
 
-      try {
-        await deleteById(db, item.id);
-        void deleteCloudProject(item.urlId || item.id);
-        loadEntries();
-        toast.success('Chat deleted');
+      setDeletingIds((prev) => new Set(prev).add(item.id));
 
-        if (currentChatId === item.id) {
-          window.location.href = '/studio';
-        }
+      try {
+        await deleteChatEverywhere({
+          item,
+          db,
+          currentChatId,
+          cloudEnabled: cloudConfiguredRef.current,
+          inFlightIds: deletingIdsRef.current,
+          deleteLocalById: deleteById,
+          refreshList: loadEntries,
+          navigateToStudio: () => {
+            window.location.href = '/studio';
+          },
+          onSuccess: (message) => toast.success(message),
+          onError: (message) => toast.error(message),
+        });
       } catch (err: any) {
         toast.error(`Failed to delete chat: ${err?.message}`);
+      } finally {
+        setDeletingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(item.id);
+
+          return next;
+        });
       }
     },
     [currentChatId, loadEntries],
@@ -389,6 +410,8 @@ export const OrixSidebar: React.FC<OrixSidebarProps> = ({
                 <div className="flex flex-col gap-0.5">
                   {filteredHistory.slice(0, 10).map((chat) => {
                     const isSelected = currentChatId === chat.id;
+                    const isDeleting = deletingIds.has(chat.id);
+
                     return (
                       <Link
                         key={chat.id}
@@ -403,13 +426,22 @@ export const OrixSidebar: React.FC<OrixSidebarProps> = ({
                         <span className="truncate flex-1">{chat.description || 'Untitled project'}</span>
                         <button
                           type="button"
+                          disabled={isDeleting}
                           onClick={(e) => {
                             e.preventDefault();
                             e.stopPropagation();
-                            setDeleteDialogItem(chat);
+
+                            if (!isDeleting) {
+                              setDeleteDialogItem(chat);
+                            }
                           }}
-                          className="opacity-0 group-hover:opacity-100 p-0.5 hover:text-[var(--orix-error)] transition-opacity"
-                          title="Delete chat"
+                          className={classNames(
+                            'p-0.5 transition-opacity bg-transparent border-0',
+                            isDeleting
+                              ? 'opacity-50 cursor-wait pointer-events-none text-[var(--orix-text-muted)]'
+                              : 'opacity-0 group-hover:opacity-100 hover:text-[var(--orix-error)]',
+                          )}
+                          title={isDeleting ? 'Deleting chat...' : 'Delete chat'}
                         >
                           <div className="i-ph:trash text-xs" />
                         </button>
@@ -566,10 +598,11 @@ export const OrixSidebar: React.FC<OrixSidebarProps> = ({
               </DialogButton>
               <DialogButton
                 type="danger"
+                disabled={deletingIds.has(deleteDialogItem.id)}
                 onClick={() => {
                   const item = deleteDialogItem;
                   setDeleteDialogItem(null);
-                  handleDeleteChat(item);
+                  void handleDeleteChat(item);
                 }}
               >
                 Delete
