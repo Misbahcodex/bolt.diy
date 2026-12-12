@@ -14,6 +14,7 @@ import { runInBackground } from '~/lib/.server/api/background';
 import { createChatUIMessageStream } from '~/lib/.server/api/chat-stream';
 import {
   ApiError,
+  isAbortError,
   toApiErrorResponse,
   toMissingCredentialError,
   toSafeStreamErrorMessage,
@@ -75,6 +76,73 @@ import { WORK_DIR } from '~/utils/constants';
 import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('api.chat');
+
+interface StreamEndStepLike {
+  text?: string;
+  toolCalls?: Array<{ toolName: string; toolCallId: string; input: unknown; invalid?: boolean }>;
+  toolResults?: Array<{ toolCallId: string; output: unknown }>;
+}
+
+function buildPostStreamAgentMessages(
+  baseMessages: UIMessage[],
+  steps: StreamEndStepLike[] | undefined,
+  finalText: string | undefined,
+): Array<Record<string, unknown>> {
+  const result: Array<Record<string, unknown>> = baseMessages.map((msg) => ({ ...msg }));
+
+  if (Array.isArray(steps) && steps.length > 0) {
+    const parts: Array<Record<string, unknown>> = [];
+
+    let anyTextInSteps = false;
+
+    steps.forEach((step, idx) => {
+      parts.push({ type: 'step-start' });
+
+      const stepText = typeof step.text === 'string' && step.text.trim().length > 0 ? step.text : '';
+
+      if (stepText) {
+        anyTextInSteps = true;
+        parts.push({ type: 'text', text: stepText });
+      } else if (idx === steps.length - 1 && !anyTextInSteps && typeof finalText === 'string' && finalText.trim()) {
+        parts.push({ type: 'text', text: finalText });
+      }
+
+      const toolCalls = Array.isArray(step.toolCalls) ? step.toolCalls : [];
+      const toolResults = Array.isArray(step.toolResults) ? step.toolResults : [];
+
+      for (const call of toolCalls) {
+        const matchedResult = toolResults.find((res) => res.toolCallId === call.toolCallId);
+        parts.push({
+          type: `tool-${call.toolName}`,
+          toolCallId: call.toolCallId,
+          input: call.input,
+          state: matchedResult ? 'output-available' : call.invalid ? 'output-error' : 'input-available',
+          output: matchedResult?.output,
+        });
+      }
+    });
+
+    if (parts.length > 0) {
+      result.push({
+        id: 'post-stream-assistant',
+        role: 'assistant',
+        parts,
+      });
+    }
+
+    return result;
+  }
+
+  if (typeof finalText === 'string' && finalText.trim().length > 0) {
+    result.push({
+      id: 'post-stream-assistant',
+      role: 'assistant',
+      parts: [{ type: 'step-start' }, { type: 'text', text: finalText }],
+    });
+  }
+
+  return result;
+}
 
 export const action = withAuthenticatedApi(chatAction, {
   allowedMethods: ['POST'],
@@ -421,8 +489,14 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
         async () => {
           await activeCreditSession?.finalizeOnStreamEnd(true, mainStreamErrored ? 'error' : 'aborted');
 
+          const terminalStatus = resolveChatTurnTerminalStatus({
+            aborted: true,
+            errored: mainStreamErrored,
+            cancelled: activeCreditSession?.cancelled,
+          });
+
           await recordTurnUsageAndContinuationAudit({
-            terminalStatus: 'failed',
+            terminalStatus,
             statusCode: activeCreditSession ? (activeCreditSession.cancelled ? 499 : 200) : 499,
           });
         },
@@ -479,7 +553,11 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
       }
 
       if (part.type === 'error') {
-        mainStreamErrored = true;
+        const isClientAbort = Boolean(request.signal?.aborted || isAbortError(part.error));
+
+        if (!isClientAbort) {
+          mainStreamErrored = true;
+        }
 
         const err = part.error;
         const message = err instanceof Error ? err.message : err ? String(err) : 'unknown error';
@@ -933,11 +1011,20 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
 
               if (!finalizedTurnAccounting) {
                 finalizedTurnAccounting = true;
-                await creditSession?.finalizeOnStreamEnd(false, 'error');
+
+                const abortedStream = Boolean(request.signal?.aborted && !mainStreamErrored);
+                await creditSession?.finalizeOnStreamEnd(abortedStream, abortedStream ? 'aborted' : 'error');
+
+                const terminalStatus = resolveChatTurnTerminalStatus({
+                  finishReason: abortedStream ? 'aborted' : 'error',
+                  aborted: abortedStream,
+                  errored: !abortedStream,
+                  cancelled: creditSession?.cancelled,
+                });
 
                 await recordTurnUsageAndContinuationAudit({
-                  terminalStatus: 'failed',
-                  statusCode: 500,
+                  terminalStatus,
+                  statusCode: abortedStream ? (creditSession?.cancelled ? 499 : 200) : 500,
                 });
               }
 
@@ -950,11 +1037,50 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
 
               const streamAborted = Boolean(request.signal?.aborted);
 
+              const postStreamMessages = buildPostStreamAgentMessages(
+                processedMessages,
+                steps as StreamEndStepLike[] | undefined,
+                content,
+              );
+
+              const postProjectInfo = extractProjectInfo(
+                files,
+                postStreamMessages as Parameters<typeof extractProjectInfo>[1],
+              );
+
+              const postProgress = getAgentLoopProgress(
+                postStreamMessages as Parameters<typeof getAgentLoopProgress>[0],
+                agentLoopEnabled,
+                {
+                  maxSteps: stepBudgets.effectiveMaxAgentSteps,
+                  projectInfo: postProjectInfo,
+                },
+              );
+
+              const postCompletion = evaluateCompletion(postProgress, postProjectInfo);
+
+              const postProseSteps = agentLoopEnabled
+                ? countProseStepsInCurrentTurn(
+                    postStreamMessages as Parameters<typeof countProseStepsInCurrentTurn>[0],
+                    true,
+                  )
+                : 0;
+
               const terminalStatus = resolveChatTurnTerminalStatus({
                 finishReason,
                 budgetExceeded,
                 aborted: streamAborted,
                 errored: mainStreamErrored,
+                agentLoopEnabled,
+                completionMet: postProgress.status === 'ready' || postCompletion.complete,
+                nudgesExhausted:
+                  nudgeExceeded ||
+                  forceStop ||
+                  postProgress.status === 'limited' ||
+                  (agentLoopEnabled && postProseSteps > MAX_NUDGES_PER_TURN),
+                continuationCapReached:
+                  stepBudgets.remainingGlobalSteps <= 0 ||
+                  (claimedTurn ? claimedTurn.continuationCount >= turnLimits.maxContinuationsPerTurn : false),
               });
 
               const updatedTurn = await recordTurnUsageAndContinuationAudit({
@@ -1280,6 +1406,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
                 aborted: streamAborted,
                 errored: mainStreamErrored,
                 cancelled: creditSession?.cancelled,
+                agentLoopEnabled,
               });
 
               await recordTurnUsageAndContinuationAudit({

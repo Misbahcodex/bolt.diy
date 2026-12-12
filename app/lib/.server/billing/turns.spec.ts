@@ -205,6 +205,8 @@ function parseTurnEventsFromSse(sseText: string): Array<Record<string, unknown>>
 function setupMockTurnDb(state: MockTurnDbState) {
   let seq = 0;
 
+  const reservedAmounts = new Map<string, number>();
+
   vi.spyOn(adminModule, 'createServiceRoleSupabaseClient').mockReturnValue({
     from: (table: string) => {
       if (table === 'profiles') {
@@ -265,10 +267,13 @@ function setupMockTurnDb(state: MockTurnDbState) {
 
         state.balances[uid] = Number((current - amount).toFixed(4));
 
+        const reservationId = `res_${++seq}`;
+        reservedAmounts.set(reservationId, amount);
+
         return {
           data: {
             status: 'success',
-            reservation_id: `res_${++seq}`,
+            reservation_id: reservationId,
             account_id: `acc_${uid}`,
             user_id: uid,
             amount_reserved: amount,
@@ -283,14 +288,22 @@ function setupMockTurnDb(state: MockTurnDbState) {
       if (fn === 'settle_credit_reservation') {
         const uid = String(args.p_user_id);
         const actual = Number(args.p_actual_usage ?? 0);
+        const resId = String(args.p_reservation_id ?? '');
+        const reserved = reservedAmounts.get(resId) ?? actual;
+        const refunded = Math.max(0, Number((reserved - actual).toFixed(4)));
+        reservedAmounts.delete(resId);
+
+        if (refunded > 0) {
+          state.balances[uid] = Number(((state.balances[uid] ?? 0) + refunded).toFixed(4));
+        }
 
         return {
           data: {
             status: 'settled',
             reservation_id: args.p_reservation_id,
-            amount_reserved: actual,
+            amount_reserved: reserved,
             amount_settled: actual,
-            amount_refunded: 0,
+            amount_refunded: refunded,
             available_balance: state.balances[uid] ?? 0,
             reserved_balance: 0,
           },
@@ -300,12 +313,17 @@ function setupMockTurnDb(state: MockTurnDbState) {
 
       if (fn === 'cancel_credit_reservation') {
         const uid = String(args.p_user_id);
+        const resId = String(args.p_reservation_id ?? '');
+        const reserved = reservedAmounts.get(resId) ?? 0;
+        reservedAmounts.delete(resId);
+        state.balances[uid] = Number(((state.balances[uid] ?? 0) + reserved).toFixed(4));
+
         return {
           data: {
             status: 'cancelled',
             reservation_id: args.p_reservation_id,
-            amount_reserved: 0,
-            amount_refunded: 0,
+            amount_reserved: reserved,
+            amount_refunded: reserved,
             available_balance: state.balances[uid] ?? 0,
             reserved_balance: 0,
           },
@@ -1318,7 +1336,7 @@ describe('Server-tracked chat_turns: rate limits, single-turn billing, classifie
     expect(turnRow?.status).toBe('failed');
   });
 
-  it('abort after streamed output settles credits once and marks chat_turns.status = failed', async () => {
+  it('abort after streamed output settles credits once and marks chat_turns.status = completed; abort before output marks failed', async () => {
     const db: MockTurnDbState = {
       balances: { [freeUser.id]: 100 },
       planTiers: { [freeUser.id]: 'free' },
@@ -1417,7 +1435,53 @@ describe('Server-tracked chat_turns: rate limits, single-turn billing, classifie
     expect(db.balances[freeUser.id]).toBe(98);
 
     const turnRow = [...db.turns.values()][0];
-    expect(turnRow?.status).toBe('failed');
+    expect(turnRow?.status).toBe('completed');
+
+    // Abort BEFORE any output refunds credits and marks the turn failed
+    const abortBefore = new AbortController();
+    fetchMock.mockResolvedValueOnce(buildClassifierResponse(2));
+    fetchMock.mockImplementationOnce(async () => {
+      setTimeout(() => abortBefore.abort(), 5);
+      return new Response(new ReadableStream<Uint8Array>(), {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+      });
+    });
+
+    const waitUntilBefore: Array<Promise<unknown>> = [];
+    const ctxBefore = createTestContext();
+    (ctxBefore.cloudflare as unknown as Record<string, unknown>).ctx = {
+      waitUntil: (promise: Promise<unknown>) => {
+        waitUntilBefore.push(promise);
+      },
+      passThroughOnException: () => undefined,
+    };
+
+    const resBefore = (await queryRoute(
+      new Request('https://orix.dev/api/chat', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://orix.dev',
+          Cookie: 'sb-orixproj-auth-token=free-jwt',
+        },
+        signal: abortBefore.signal,
+        body: JSON.stringify({
+          chatMode: 'build',
+          agentMode: false,
+          messages: [{ id: 'u-abort-early', role: 'user', parts: [{ type: 'text', text: 'Build a landing page' }] }],
+        }),
+      }),
+      { requestContext: ctxBefore },
+    )) as Response;
+    await resBefore.text();
+    await Promise.allSettled(waitUntilBefore);
+
+    expect(db.rpcCalls.filter((c) => c.fn === 'cancel_credit_reservation')).toHaveLength(1);
+    expect(db.balances[freeUser.id]).toBe(98);
+
+    const secondTurn = [...db.turns.values()][1];
+    expect(secondTurn?.status).toBe('failed');
   });
 
   it('completed turn rejects a subsequent continuation claim and treats a late retry as a new turn', async () => {
@@ -1466,6 +1530,257 @@ describe('Server-tracked chat_turns: rate limits, single-turn billing, classifie
     expect(db.turns.get(completedTurnId)?.continuation_count).toBe(0);
     expect(db.rpcCalls.filter((c) => c.fn === 'reserve_credits')).toHaveLength(2);
     expect(db.balances[freeUser.id]).toBe(96);
+  });
+
+  it('agent-mode prose stop with unmet completion keeps turn active so nudge claims turnId with zero extra charge, then completes on finish', async () => {
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 100 },
+      planTiers: { [freeUser.id]: 'free' },
+      turns: new Map(),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    const plan = {
+      goal: 'Coffee landing page',
+      steps: ['Create index.html', 'Verify'],
+      criteria: [{ id: 'ui', description: 'Page renders cleanly' }],
+      requiresPreview: false,
+    };
+
+    const initialUserMsg = {
+      id: 'u-agent-nudge',
+      role: 'user',
+      parts: [{ type: 'text', text: 'Build a static landing page for a coffee shop' }],
+    };
+
+    fetchMock
+      // 1. Classifier (Tier 2)
+      .mockResolvedValueOnce(buildClassifierResponse(2))
+      // 2. Request 1 Step 1: agent_plan (server tool)
+      .mockResolvedValueOnce(
+        buildSseToolCallResponse({
+          id: 'call_plan_nudge',
+          name: 'agent_plan',
+          arguments: JSON.stringify(plan),
+        }),
+      )
+      // 3. Request 1 Step 2: model stops on prose prematurely without writing index.html
+      .mockResolvedValueOnce(buildSseTextResponse('I will now create your coffee shop landing page.'))
+      // 4. Request 2 (nudge continuation) Step 1: writes index.html (client tool)
+      .mockResolvedValueOnce(
+        buildSseToolCallResponse({
+          id: 'call_write_nudge',
+          name: 'project_write_file',
+          arguments: JSON.stringify({ path: 'index.html', content: '<h1>ORIX Coffee</h1>' }),
+        }),
+      )
+      // 5. Request 3 (tool-result continuation) Step 1: agent_complete (server tool)
+      .mockResolvedValueOnce(
+        buildSseToolCallResponse({
+          id: 'call_complete_nudge',
+          name: 'agent_complete',
+          arguments: JSON.stringify({
+            outcome: 'complete',
+            summary: 'Built ORIX Coffee static site',
+            criteria: [{ id: 'ui' }],
+          }),
+        }),
+      )
+      // 6. Request 3 Step 2: final prose summary
+      .mockResolvedValueOnce(buildSseTextResponse('Coffee shop website is ready!'));
+
+    const res1 = await postChat(
+      {
+        chatMode: 'build',
+        agentMode: true,
+        messages: [initialUserMsg],
+      },
+      'free-jwt',
+      { ORIX_DEEPSEEK_THINKING: 'enabled' },
+    );
+    expect(res1.status).toBe(200);
+
+    const events1 = parseTurnEventsFromSse(await res1.text());
+    const turnId = String(events1[0].turnId);
+
+    // Unmet completion on prose stop MUST stay active and NOT emit completed
+    expect(db.turns.get(turnId)?.status).toBe('active');
+    expect(events1.some((event) => event.status === 'completed')).toBe(false);
+
+    // Nudge continuation arrives with turnId
+    const res2 = await postChat({
+      turnId,
+      chatMode: 'build',
+      agentMode: true,
+      messages: [
+        initialUserMsg,
+        {
+          id: 'a-nudge-1',
+          role: 'assistant',
+          parts: [
+            { type: 'step-start' },
+            {
+              type: 'tool-agent_plan',
+              toolCallId: 'call_plan_nudge',
+              state: 'output-available',
+              input: plan,
+              output: { plan },
+            },
+            { type: 'step-start' },
+            { type: 'text', text: 'I will now create your coffee shop landing page.' },
+          ],
+        },
+      ],
+    });
+    expect(res2.status).toBe(200);
+    await res2.text();
+
+    // Still active after emitting client tool call project_write_file
+    expect(db.turns.get(turnId)?.status).toBe('active');
+    expect(db.turns.get(turnId)?.continuation_count).toBe(1);
+    expect(db.rpcCalls.filter((c) => c.fn === 'reserve_credits')).toHaveLength(1);
+    expect(db.balances[freeUser.id]).toBe(98);
+
+    // Final tool-result continuation calls agent_complete -> final prose -> marks completed
+    const res3 = await postChat({
+      turnId,
+      chatMode: 'build',
+      agentMode: true,
+      files: {
+        '/home/project/index.html': { type: 'file', content: '<h1>ORIX Coffee</h1>' },
+      },
+      messages: [
+        initialUserMsg,
+        {
+          id: 'a-nudge-1',
+          role: 'assistant',
+          parts: [
+            { type: 'step-start' },
+            {
+              type: 'tool-agent_plan',
+              toolCallId: 'call_plan_nudge',
+              state: 'output-available',
+              input: plan,
+              output: { plan },
+            },
+            { type: 'step-start' },
+            { type: 'text', text: 'I will now create your coffee shop landing page.' },
+            { type: 'step-start' },
+            {
+              type: 'tool-project_write_file',
+              toolCallId: 'call_write_nudge',
+              state: 'output-available',
+              input: { path: 'index.html', content: '<h1>ORIX Coffee</h1>' },
+              output: { path: 'index.html', written: true, changed: true },
+            },
+          ],
+        },
+      ],
+    });
+    expect(res3.status).toBe(200);
+
+    const events3 = parseTurnEventsFromSse(await res3.text());
+    expect(events3.some((event) => event.status === 'completed')).toBe(true);
+    expect(db.turns.get(turnId)?.status).toBe('completed');
+    expect(db.turns.get(turnId)?.continuation_count).toBe(2);
+    expect(db.rpcCalls.filter((c) => c.fn === 'reserve_credits')).toHaveLength(1);
+    expect(db.balances[freeUser.id]).toBe(98);
+    expect(db.auditInserts.reduce((sum, row) => sum + Number(row.credits_charged ?? 0), 0)).toBe(2);
+  });
+
+  it('nudges exhausted (exceeding MAX_NUDGES_PER_TURN) marks chat_turns.status = completed even if unmet', async () => {
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 100 },
+      planTiers: { [freeUser.id]: 'free' },
+      turns: new Map(),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    const turnId = '00000000-0000-4000-8000-000000000333';
+    db.turns.set(turnId, {
+      turn_id: turnId,
+      user_id: freeUser.id,
+      tier: 2,
+      credits_charged: 2,
+      continuation_count: 3,
+      total_input_tokens: 120,
+      total_output_tokens: 40,
+      status: 'active',
+      created_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 600_000).toISOString(),
+    });
+
+    const plan = {
+      goal: 'Coffee shop',
+      steps: ['Write index.html'],
+      criteria: [{ id: 'ui', description: 'Renders' }],
+      requiresPreview: false,
+    };
+
+    // Nudge 3 ends with prose again -> total prose steps after stream = 4 (> MAX_NUDGES_PER_TURN = 3)
+    fetchMock.mockResolvedValueOnce(buildSseTextResponse('Still explaining without calling tools.'));
+
+    const res = await postChat(
+      {
+        turnId,
+        chatMode: 'build',
+        agentMode: true,
+        messages: [
+          { id: 'u-exh', role: 'user', parts: [{ type: 'text', text: 'Build a coffee shop site' }] },
+          {
+            id: 'a-exh',
+            role: 'assistant',
+            parts: [
+              { type: 'step-start' },
+              { type: 'tool-agent_plan', toolCallId: 'c1', state: 'output-available', input: plan, output: { plan } },
+              { type: 'step-start' },
+              { type: 'text', text: 'Prose 1' },
+              { type: 'step-start' },
+              { type: 'text', text: 'Prose 2' },
+              { type: 'step-start' },
+              { type: 'text', text: 'Prose 3' },
+            ],
+          },
+        ],
+      },
+      'free-jwt',
+      { ORIX_DEEPSEEK_THINKING: 'enabled' },
+    );
+    expect(res.status).toBe(200);
+
+    const events = parseTurnEventsFromSse(await res.text());
+    expect(events.some((event) => event.status === 'completed')).toBe(true);
+    expect(db.turns.get(turnId)?.status).toBe('completed');
+  });
+
+  it('Discuss mode normal stop marks chat_turns.status = completed immediately', async () => {
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 100 },
+      planTiers: { [freeUser.id]: 'free' },
+      turns: new Map(),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    fetchMock.mockResolvedValueOnce(buildSseTextResponse('Here is the architectural answer.'));
+
+    const res = await postChat({
+      chatMode: 'discuss',
+      agentMode: true,
+      messages: [{ id: 'u-disc', role: 'user', parts: [{ type: 'text', text: 'Explain React Server Components' }] }],
+    });
+    expect(res.status).toBe(200);
+
+    const events = parseTurnEventsFromSse(await res.text());
+    expect(events.some((event) => event.status === 'completed')).toBe(true);
+
+    const turnId = String(events[0].turnId);
+    expect(db.turns.get(turnId)?.status).toBe('completed');
   });
 });
 

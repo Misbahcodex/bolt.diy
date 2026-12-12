@@ -53,8 +53,9 @@ export type ChatTurnStatus = 'active' | 'completed' | 'budget_exceeded' | 'faile
 
 /**
  * Maps a stream outcome to a terminal `chat_turns.status` transition, or `null`
- * when the turn remains `'active'` (e.g., pending client tool calls or server
- * length continuation).
+ * when the turn remains `'active'` (e.g., pending client tool calls, server
+ * length continuation, or an agent-mode prose stop with unmet criteria and
+ * remaining nudges).
  */
 export function resolveChatTurnTerminalStatus(params: {
   finishReason?: string | null;
@@ -62,9 +63,17 @@ export function resolveChatTurnTerminalStatus(params: {
   aborted?: boolean;
   errored?: boolean;
   cancelled?: boolean;
+  agentLoopEnabled?: boolean;
+  completionMet?: boolean;
+  nudgesExhausted?: boolean;
+  continuationCapReached?: boolean;
 }): Exclude<ChatTurnStatus, 'active'> | null {
-  if (params.errored || params.aborted || params.cancelled || params.finishReason === 'error') {
+  if (params.errored || params.cancelled || params.finishReason === 'error') {
     return 'failed';
+  }
+
+  if (params.aborted) {
+    return 'completed';
   }
 
   if (params.budgetExceeded) {
@@ -72,7 +81,16 @@ export function resolveChatTurnTerminalStatus(params: {
   }
 
   if (params.finishReason && params.finishReason !== 'tool-calls' && params.finishReason !== 'length') {
-    return 'completed';
+    if (
+      params.agentLoopEnabled === false ||
+      params.completionMet ||
+      params.nudgesExhausted ||
+      params.continuationCapReached
+    ) {
+      return 'completed';
+    }
+
+    return null;
   }
 
   return null;
