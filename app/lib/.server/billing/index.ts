@@ -56,6 +56,7 @@ export {
   claimChatTurnContinuation,
   createChatTurn,
   getTurnLimits,
+  resolveChatTurnTerminalStatus,
   type ChatTurnRecord,
   type ChatTurnStatus,
   type ClaimTurnResult,

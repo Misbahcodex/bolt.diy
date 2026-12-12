@@ -937,4 +937,72 @@ describe.skipIf(!localSupabase)('Real local Postgres & Supabase RPC integration 
       }),
     ]);
   });
+
+  it('add_chat_turn_usage marks turns completed or failed and claim_chat_turn_continuation rejects subsequent claims', async () => {
+    const { data: createdDone, error: createDoneErr } = await serviceClient.rpc('create_chat_turn', {
+      p_user_id: userAId,
+      p_tier: 2,
+      p_credits_charged: 2,
+      p_ttl_minutes: 30,
+    });
+    expect(createDoneErr).toBeNull();
+
+    const completedTurnId = String((createdDone as Record<string, unknown>).turn_id);
+
+    const { data: completedRow, error: completeErr } = await serviceClient.rpc('add_chat_turn_usage', {
+      p_turn_id: completedTurnId,
+      p_user_id: userAId,
+      p_input_tokens: 300,
+      p_output_tokens: 120,
+      p_max_tokens: 500_000,
+      p_terminal_status: 'completed',
+    });
+    expect(completeErr).toBeNull();
+    expect(completedRow).toMatchObject({
+      turn_id: completedTurnId,
+      status: 'completed',
+      total_input_tokens: 300,
+      total_output_tokens: 120,
+    });
+
+    const { data: claimCompleted, error: claimCompletedErr } = await serviceClient.rpc('claim_chat_turn_continuation', {
+      p_turn_id: completedTurnId,
+      p_user_id: userAId,
+      p_max_continuations: 40,
+    });
+    expect(claimCompletedErr).toBeNull();
+    expect(claimCompleted).toBeNull();
+
+    const { data: createdFail, error: createFailErr } = await serviceClient.rpc('create_chat_turn', {
+      p_user_id: userAId,
+      p_tier: 1,
+      p_credits_charged: 1,
+      p_ttl_minutes: 30,
+    });
+    expect(createFailErr).toBeNull();
+
+    const failedTurnId = String((createdFail as Record<string, unknown>).turn_id);
+
+    const { data: failedRow, error: failErr } = await serviceClient.rpc('add_chat_turn_usage', {
+      p_turn_id: failedTurnId,
+      p_user_id: userAId,
+      p_input_tokens: 100,
+      p_output_tokens: 20,
+      p_max_tokens: 500_000,
+      p_terminal_status: 'failed',
+    });
+    expect(failErr).toBeNull();
+    expect(failedRow).toMatchObject({
+      turn_id: failedTurnId,
+      status: 'failed',
+    });
+
+    const { data: claimFailed, error: claimFailedErr } = await serviceClient.rpc('claim_chat_turn_continuation', {
+      p_turn_id: failedTurnId,
+      p_user_id: userAId,
+      p_max_continuations: 40,
+    });
+    expect(claimFailedErr).toBeNull();
+    expect(claimFailed).toBeNull();
+  });
 });

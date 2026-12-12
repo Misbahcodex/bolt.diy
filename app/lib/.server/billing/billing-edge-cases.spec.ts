@@ -1628,6 +1628,7 @@ describe('Billing edge cases: settlement policy, routes, background waitUntil, c
         fetchMock.mockResolvedValueOnce(
           makeDeepSeekSse({
             text: 'Cached response output',
+            finishReason: 'tool_calls',
             inputTokens: 6108,
             cacheHitTokens: 3456,
             cacheMissTokens: 2652,

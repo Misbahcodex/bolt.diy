@@ -73,7 +73,7 @@ function createTestContext(envOverrides: Record<string, string | undefined> = {}
 function buildSseTextResponse(
   text = 'Done.',
   usage = { prompt_tokens: 100, completion_tokens: 40, total_tokens: 140, prompt_cache_hit_tokens: 0 },
-  finishReason: 'stop' | 'length' = 'stop',
+  finishReason: 'stop' | 'length' | 'tool_calls' = 'stop',
 ): Response {
   const encoder = new TextEncoder();
 
@@ -96,6 +96,59 @@ function buildSseTextResponse(
             object: 'chat.completion.chunk',
             model: 'deepseek-flash',
             choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
+            usage,
+          })}\n\n`,
+        ),
+      );
+      controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+      controller.close();
+    },
+  });
+
+  return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } });
+}
+
+function buildSseToolCallResponse(
+  toolCall: { id: string; name: string; arguments: string },
+  usage = { prompt_tokens: 100, completion_tokens: 40, total_tokens: 140, prompt_cache_hit_tokens: 0 },
+): Response {
+  const encoder = new TextEncoder();
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(
+        encoder.encode(
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-turn-tool',
+            object: 'chat.completion.chunk',
+            model: 'deepseek-flash',
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  role: 'assistant',
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: toolCall.id,
+                      type: 'function',
+                      function: { name: toolCall.name, arguments: toolCall.arguments },
+                    },
+                  ],
+                },
+                finish_reason: null,
+              },
+            ],
+          })}\n\n`,
+        ),
+      );
+      controller.enqueue(
+        encoder.encode(
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-turn-tool',
+            object: 'chat.completion.chunk',
+            model: 'deepseek-flash',
+            choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
             usage,
           })}\n\n`,
         ),
@@ -419,12 +472,26 @@ describe('Server-tracked chat_turns: rate limits, single-turn billing, classifie
 
     const resolveSpy = vi.spyOn(autopilotModule, 'resolveAutoPilotRoute');
 
-    // Call 1: classifier (tier 2) + initial generation
+    // Call 1: classifier (tier 2) + initial generation (tool_calls keeps turn active across continuations)
     fetchMock.mockResolvedValueOnce(buildClassifierResponse(2));
-    fetchMock.mockResolvedValueOnce(buildSseTextResponse('Step 0'));
+    fetchMock.mockResolvedValueOnce(
+      buildSseToolCallResponse({
+        id: 'call_step_0',
+        name: 'project_write_file',
+        arguments: JSON.stringify({ path: 'index.html', content: '<h1>Step 0</h1>' }),
+      }),
+    );
 
     for (let i = 0; i < 10; i++) {
-      fetchMock.mockResolvedValueOnce(buildSseTextResponse(`Step ${i + 1}`));
+      fetchMock.mockResolvedValueOnce(
+        i < 9
+          ? buildSseToolCallResponse({
+              id: `call_step_${i + 1}`,
+              name: 'project_write_file',
+              arguments: JSON.stringify({ path: `src/step${i + 1}.ts`, content: `export const s = ${i + 1};` }),
+            })
+          : buildSseTextResponse('Step 10 complete.'),
+      );
     }
 
     const initialRes = await postChat({
@@ -866,8 +933,8 @@ describe('Server-tracked chat_turns: rate limits, single-turn billing, classifie
     setupMockTurnDb(db);
 
     fetchMock
-      .mockResolvedValueOnce(buildSseTextResponse('Concurrent 1'))
-      .mockResolvedValueOnce(buildSseTextResponse('Concurrent 2'));
+      .mockResolvedValueOnce(buildSseTextResponse('Concurrent 1', undefined, 'tool_calls'))
+      .mockResolvedValueOnce(buildSseTextResponse('Concurrent 2', undefined, 'tool_calls'));
 
     const payload = {
       turnId,
@@ -899,7 +966,7 @@ describe('Server-tracked chat_turns: rate limits, single-turn billing, classifie
       created_at: new Date().toISOString(),
       expires_at: new Date(Date.now() + 600_000).toISOString(),
     });
-    fetchMock.mockResolvedValueOnce(buildSseTextResponse('Slot 40 wins'));
+    fetchMock.mockResolvedValueOnce(buildSseTextResponse('Slot 40 wins', undefined, 'tool_calls'));
 
     const edgePayload = { ...payload, turnId: edgeTurnId };
     const [e1, e2] = await Promise.all([postChat(edgePayload), postChat(edgePayload)]);
@@ -1122,6 +1189,283 @@ describe('Server-tracked chat_turns: rate limits, single-turn billing, classifie
     expect(turnRow?.total_input_tokens).toBe(300 + 45);
     expect(turnRow?.total_output_tokens).toBe(90 + 8);
     expect(db.auditInserts.some((row) => row.prompt_tokens === 345 && row.completion_tokens === 98)).toBe(true);
+  });
+
+  it('normal stop (finishReason stop) marks chat_turns.status = completed and emits data-turn completed', async () => {
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 100 },
+      planTiers: { [freeUser.id]: 'free' },
+      turns: new Map(),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    fetchMock.mockResolvedValueOnce(buildClassifierResponse(2));
+    fetchMock.mockResolvedValueOnce(buildSseTextResponse('All done!'));
+
+    const res = await postChat({
+      chatMode: 'build',
+      agentMode: false,
+      messages: [
+        { id: 'u-stop', role: 'user', parts: [{ type: 'text', text: 'Build a simple marketing landing page' }] },
+      ],
+    });
+    expect(res.status).toBe(200);
+
+    const sse = await res.text();
+    const events = parseTurnEventsFromSse(sse);
+    expect(events.some((event) => event.status === 'completed')).toBe(true);
+
+    const turnId = String(events[0].turnId);
+    expect(db.turns.get(turnId)?.status).toBe('completed');
+  });
+
+  it('tool-calls end (finishReason tool-calls) leaves chat_turns.status = active so continuation succeeds', async () => {
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 100 },
+      planTiers: { [freeUser.id]: 'free' },
+      turns: new Map(),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    fetchMock
+      .mockResolvedValueOnce(buildClassifierResponse(2))
+      .mockResolvedValueOnce(
+        buildSseToolCallResponse({
+          id: 'call_write_active',
+          name: 'project_write_file',
+          arguments: JSON.stringify({ path: 'index.html', content: '<h1>Hi</h1>' }),
+        }),
+      )
+      .mockResolvedValueOnce(buildSseTextResponse('Finished building the page.'));
+
+    const initialRes = await postChat({
+      chatMode: 'build',
+      agentMode: false,
+      messages: [
+        { id: 'u-tc', role: 'user', parts: [{ type: 'text', text: 'Create a custom interactive portfolio page' }] },
+      ],
+    });
+    expect(initialRes.status).toBe(200);
+
+    const initialSse = await initialRes.text();
+    const initialEvents = parseTurnEventsFromSse(initialSse);
+    const turnId = String(initialEvents[0].turnId);
+
+    // Must remain active after ending on client tool calls
+    expect(db.turns.get(turnId)?.status).toBe('active');
+    expect(initialEvents.some((event) => event.status === 'completed')).toBe(false);
+
+    // Subsequent continuation claims the active turn with zero extra charges, then normal stop marks completed
+    const contRes = await postChat({
+      turnId,
+      chatMode: 'build',
+      agentMode: false,
+      messages: [
+        { id: 'u-tc', role: 'user', parts: [{ type: 'text', text: 'Create a custom interactive portfolio page' }] },
+        {
+          id: 'a-tc',
+          role: 'assistant',
+          parts: [
+            {
+              type: 'tool-project_write_file',
+              toolCallId: 'call_write_active',
+              state: 'output-available',
+              input: { path: 'index.html', content: '<h1>Hi</h1>' },
+              output: { written: true },
+            },
+          ],
+        },
+      ],
+    });
+    expect(contRes.status).toBe(200);
+    await contRes.text();
+
+    expect(db.rpcCalls.filter((c) => c.fn === 'reserve_credits')).toHaveLength(1);
+    expect(db.balances[freeUser.id]).toBe(98);
+    expect(db.turns.get(turnId)?.continuation_count).toBe(1);
+    expect(db.turns.get(turnId)?.status).toBe('completed');
+  });
+
+  it('stream error marks chat_turns.status = failed', async () => {
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 100 },
+      planTiers: { [freeUser.id]: 'free' },
+      turns: new Map(),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    fetchMock
+      .mockResolvedValueOnce(buildClassifierResponse(2))
+      .mockResolvedValueOnce(Response.json({ error: { message: 'Provider failure' } }, { status: 500 }))
+      .mockResolvedValueOnce(Response.json({ error: { message: 'Provider failure retry' } }, { status: 500 }));
+
+    const res = await postChat({
+      chatMode: 'build',
+      agentMode: false,
+      messages: [{ id: 'u-err', role: 'user', parts: [{ type: 'text', text: 'Build a SaaS landing page' }] }],
+    });
+
+    const sse = await res.text();
+    expect(sse).toContain('"type":"error"');
+
+    const turnRow = [...db.turns.values()][0];
+    expect(turnRow?.status).toBe('failed');
+  });
+
+  it('abort after streamed output settles credits once and marks chat_turns.status = failed', async () => {
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 100 },
+      planTiers: { [freeUser.id]: 'free' },
+      turns: new Map(),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    const encoder = new TextEncoder();
+
+    let streamController!: ReadableStreamDefaultController<Uint8Array>;
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller;
+      },
+    });
+
+    const abortController = new AbortController();
+
+    fetchMock.mockResolvedValueOnce(buildClassifierResponse(2));
+    fetchMock.mockImplementationOnce(async () => {
+      setTimeout(() => {
+        streamController.enqueue(
+          encoder.encode(
+            `data: ${JSON.stringify({
+              id: 'chatcmpl-abort-turn',
+              object: 'chat.completion.chunk',
+              model: 'deepseek-flash',
+              choices: [{ index: 0, delta: { role: 'assistant', content: 'Partial output...' }, finish_reason: null }],
+            })}\n\n`,
+          ),
+        );
+      }, 5);
+
+      return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } });
+    });
+
+    const waitUntilPromises: Array<Promise<unknown>> = [];
+    const context = createTestContext();
+    (context.cloudflare as unknown as Record<string, unknown>).ctx = {
+      waitUntil: (promise: Promise<unknown>) => {
+        waitUntilPromises.push(promise);
+      },
+      passThroughOnException: () => undefined,
+    };
+
+    const res = (await queryRoute(
+      new Request('https://orix.dev/api/chat', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://orix.dev',
+          Cookie: 'sb-orixproj-auth-token=free-jwt',
+        },
+        signal: abortController.signal,
+        body: JSON.stringify({
+          chatMode: 'build',
+          agentMode: false,
+          messages: [
+            { id: 'u-abort', role: 'user', parts: [{ type: 'text', text: 'Build an animated portfolio site' }] },
+          ],
+        }),
+      }),
+      { requestContext: context },
+    )) as Response;
+
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+
+    let acc = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+
+      if (value) {
+        acc += decoder.decode(value, { stream: true });
+
+        if (acc.includes('Partial output...')) {
+          void reader.cancel().catch(() => undefined);
+          break;
+        }
+      }
+
+      if (done) {
+        break;
+      }
+    }
+
+    abortController.abort();
+    await Promise.allSettled(waitUntilPromises);
+
+    expect(db.rpcCalls.filter((c) => c.fn === 'settle_credit_reservation')).toHaveLength(1);
+    expect(db.rpcCalls.filter((c) => c.fn === 'cancel_credit_reservation')).toHaveLength(0);
+    expect(db.balances[freeUser.id]).toBe(98);
+
+    const turnRow = [...db.turns.values()][0];
+    expect(turnRow?.status).toBe('failed');
+  });
+
+  it('completed turn rejects a subsequent continuation claim and treats a late retry as a new turn', async () => {
+    const db: MockTurnDbState = {
+      balances: { [freeUser.id]: 100 },
+      planTiers: { [freeUser.id]: 'free' },
+      turns: new Map(),
+      rpcCalls: [],
+      auditInserts: [],
+    };
+    setupMockTurnDb(db);
+
+    fetchMock
+      .mockResolvedValueOnce(buildClassifierResponse(2))
+      .mockResolvedValueOnce(buildSseTextResponse('First turn finished.'))
+      .mockResolvedValueOnce(buildClassifierResponse(2))
+      .mockResolvedValueOnce(buildSseTextResponse('Late retry billed as new turn.'));
+
+    const firstRes = await postChat({
+      chatMode: 'build',
+      agentMode: false,
+      messages: [{ id: 'u-done-1', role: 'user', parts: [{ type: 'text', text: 'Build a responsive landing page' }] }],
+    });
+    expect(firstRes.status).toBe(200);
+
+    const firstEvents = parseTurnEventsFromSse(await firstRes.text());
+    const completedTurnId = String(firstEvents[0].turnId);
+    expect(db.turns.get(completedTurnId)?.status).toBe('completed');
+
+    // A later request sending the completed turnId must be rejected by claim_chat_turn_continuation and billed as a new turn
+    const lateRetryRes = await postChat({
+      turnId: completedTurnId,
+      chatMode: 'build',
+      agentMode: false,
+      messages: [
+        { id: 'u-done-1', role: 'user', parts: [{ type: 'text', text: 'Build a responsive landing page' }] },
+        { id: 'a-done-1', role: 'assistant', parts: [{ type: 'text', text: 'First turn finished.' }] },
+      ],
+    });
+    expect(lateRetryRes.status).toBe(200);
+
+    const retryEvents = parseTurnEventsFromSse(await lateRetryRes.text());
+    const newTurnId = String(retryEvents[0].turnId);
+
+    expect(newTurnId).not.toBe(completedTurnId);
+    expect(db.turns.get(completedTurnId)?.continuation_count).toBe(0);
+    expect(db.rpcCalls.filter((c) => c.fn === 'reserve_credits')).toHaveLength(2);
+    expect(db.balances[freeUser.id]).toBe(96);
   });
 });
 

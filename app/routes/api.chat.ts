@@ -38,6 +38,7 @@ import {
   getTierCreditCost,
   getUserPlanTier,
   recordContinuationAuditLog,
+  resolveChatTurnTerminalStatus,
   TURN_BUDGET_EXCEEDED_MESSAGE,
   type ChatTurnRecord,
 } from '~/lib/.server/billing';
@@ -407,7 +408,7 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
     };
 
     const onClientAbort = () => {
-      if (finalizedTurnAccounting || isAuthenticatedTurnContinuation || !creditSession) {
+      if (finalizedTurnAccounting || (!creditSession && !activeTurnId)) {
         return;
       }
 
@@ -418,11 +419,11 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
       runInBackground(
         context,
         async () => {
-          await activeCreditSession.finalizeOnStreamEnd(true, mainStreamErrored ? 'error' : 'aborted');
+          await activeCreditSession?.finalizeOnStreamEnd(true, mainStreamErrored ? 'error' : 'aborted');
 
           await recordTurnUsageAndContinuationAudit({
-            terminalStatus: activeCreditSession.cancelled ? 'failed' : null,
-            statusCode: activeCreditSession.cancelled ? 499 : 200,
+            terminalStatus: 'failed',
+            statusCode: activeCreditSession ? (activeCreditSession.cancelled ? 499 : 200) : 499,
           });
         },
         'chat.onClientAbort',
@@ -947,17 +948,28 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
               finalizedTurnAccounting = true;
               cleanupAbortListener();
 
+              const streamAborted = Boolean(request.signal?.aborted);
+
+              const terminalStatus = resolveChatTurnTerminalStatus({
+                finishReason,
+                budgetExceeded,
+                aborted: streamAborted,
+                errored: mainStreamErrored,
+              });
+
               const updatedTurn = await recordTurnUsageAndContinuationAudit({
-                terminalStatus: budgetExceeded ? 'budget_exceeded' : null,
+                terminalStatus,
                 statusCode: 200,
               });
 
               const settlement = await creditSession?.finalizeOnStreamEnd(
-                request.signal?.aborted ?? false,
+                streamAborted,
                 mainStreamErrored ? 'error' : finishReason,
               );
 
-              if ((budgetExceeded || updatedTurn?.status === 'budget_exceeded') && activeTurnId) {
+              const resolvedTurnStatus = updatedTurn?.status ?? terminalStatus;
+
+              if ((budgetExceeded || resolvedTurnStatus === 'budget_exceeded') && activeTurnId) {
                 writer.write({
                   type: 'data-turn',
                   data: { turnId: activeTurnId, status: 'budget_exceeded' },
@@ -968,6 +980,12 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
                 writer.write({ type: 'text-start', id: budgetNoticeId });
                 writer.write({ type: 'text-delta', id: budgetNoticeId, delta: `\n\n${TURN_BUDGET_EXCEEDED_MESSAGE}` });
                 writer.write({ type: 'text-end', id: budgetNoticeId });
+              } else if (activeTurnId && (resolvedTurnStatus === 'completed' || resolvedTurnStatus === 'failed')) {
+                writer.write({
+                  type: 'data-turn',
+                  data: { turnId: activeTurnId, status: resolvedTurnStatus },
+                  transient: true,
+                });
               }
 
               writer.write({
@@ -1257,8 +1275,15 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
             async () => {
               await creditSession?.finalizeOnStreamEnd(streamAborted, resolvedEndReason);
 
+              const terminalStatus = resolveChatTurnTerminalStatus({
+                finishReason: resolvedEndReason,
+                aborted: streamAborted,
+                errored: mainStreamErrored,
+                cancelled: creditSession?.cancelled,
+              });
+
               await recordTurnUsageAndContinuationAudit({
-                terminalStatus: creditSession?.cancelled ? 'failed' : null,
+                terminalStatus,
                 statusCode: creditSession?.cancelled ? (streamAborted ? 499 : 500) : streamAborted ? 499 : 200,
               });
             },
@@ -1336,6 +1361,8 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
 
     let cancelRan = false;
 
+    const wasAlreadyFinalized = finalizedTurnAccounting;
+
     if (creditSession && !finalizedTurnAccounting && !creditSession.settled && !creditSession.cancelled) {
       finalizedTurnAccounting = true;
       cancelRan = true;
@@ -1348,7 +1375,8 @@ async function chatAction({ auth, context, request }: AuthenticatedRouteArgs) {
       );
     }
 
-    if (activeTurn && !isAuthenticatedTurnContinuation) {
+    if (activeTurn && !wasAlreadyFinalized) {
+      finalizedTurnAccounting = true;
       await addChatTurnUsage({
         turnId: activeTurn.turnId,
         userId: auth.user.id,

@@ -51,6 +51,33 @@ export const TURN_BUDGET_EXCEEDED_MESSAGE = "This build reached its step limit. 
 
 export type ChatTurnStatus = 'active' | 'completed' | 'budget_exceeded' | 'failed';
 
+/**
+ * Maps a stream outcome to a terminal `chat_turns.status` transition, or `null`
+ * when the turn remains `'active'` (e.g., pending client tool calls or server
+ * length continuation).
+ */
+export function resolveChatTurnTerminalStatus(params: {
+  finishReason?: string | null;
+  budgetExceeded?: boolean;
+  aborted?: boolean;
+  errored?: boolean;
+  cancelled?: boolean;
+}): Exclude<ChatTurnStatus, 'active'> | null {
+  if (params.errored || params.aborted || params.cancelled || params.finishReason === 'error') {
+    return 'failed';
+  }
+
+  if (params.budgetExceeded) {
+    return 'budget_exceeded';
+  }
+
+  if (params.finishReason && params.finishReason !== 'tool-calls' && params.finishReason !== 'length') {
+    return 'completed';
+  }
+
+  return null;
+}
+
 export interface ChatTurnRecord {
   turnId: string;
   userId: string;
