@@ -1671,5 +1671,57 @@ describe('Reloaded project single-start guard and install failure UX', () => {
     // ActionRunner must NOT overwrite snapshot files or start a second dev server via BoltShell
     expect(workbenchStore.runAction).not.toHaveBeenCalled();
     expect(workbenchStore.addAction).not.toHaveBeenCalled();
+    expect(mockFilesAtom.get()['/home/project/src/App.tsx']).toMatchObject({
+      type: 'file',
+      content: 'export default function App() { return <h1>Saved</h1>; }',
+    });
+  });
+
+  it('still blocks template replay when hasSnapshot is true without restoredProject', async () => {
+    chatId.set('chat-reload-snapshot-no-commands');
+    mockFilesAtom.set({
+      '/home/project/src/App.tsx': {
+        type: 'file',
+        content: 'export default function App() { return <h1>Snapshot Only</h1>; }',
+        isBinary: false,
+      },
+    });
+
+    vi.mocked(workbenchStore.runAction).mockClear();
+    vi.mocked(workbenchStore.addAction).mockClear();
+
+    render(
+      <MemoryRouter>
+        <ChatImpl
+          initialMessages={[
+            {
+              id: 'm-tpl-files-only',
+              role: 'assistant',
+              parts: [
+                {
+                  type: 'text',
+                  text: '<boltArtifact id="imported-files" title="Starter"><boltAction type="file" filePath="src/App.tsx">starter placeholder</boltAction></boltArtifact>',
+                },
+              ],
+            } as any,
+          ]}
+          archivedMessages={[]}
+          hasSnapshot={true}
+          chatChanged={true}
+          storeMessageHistory={vi.fn().mockResolvedValue(undefined)}
+          importChat={vi.fn().mockResolvedValue(undefined)}
+          exportChat={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    expect(workbenchStore.runAction).not.toHaveBeenCalled();
+    expect(workbenchStore.addAction).not.toHaveBeenCalled();
+    expect(mockFilesAtom.get()['/home/project/src/App.tsx']).toMatchObject({
+      type: 'file',
+      content: 'export default function App() { return <h1>Snapshot Only</h1>; }',
+    });
   });
 });

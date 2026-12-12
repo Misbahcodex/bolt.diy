@@ -38,6 +38,17 @@ if (!import.meta.env.SSR) {
         const inspectorScript = await response.text();
         await webcontainer.setPreviewScript(inspectorScript);
 
+        // Handle WebContainer errors and reset startup state on teardown
+        webcontainer.on('error', (error) => {
+          void import('~/lib/stores/projectStartup').then(({ markProjectStartupPhase }) => {
+            markProjectStartupPhase({
+              phase: 'failed',
+              generation: workbenchStore.projectGeneration.get(),
+              error: error?.message || 'WebContainer error occurred.',
+            });
+          });
+        });
+
         // Listen for preview errors
         webcontainer.on('preview-message', (message) => {
           console.log('WebContainer preview message:', message);
@@ -61,5 +72,12 @@ if (!import.meta.env.SSR) {
 
   if (import.meta.hot) {
     import.meta.hot.data.webcontainer = webcontainer;
+    import.meta.hot.dispose(() => {
+      void Promise.all([import('~/lib/stores/projectStartup'), import('~/lib/stores/workbench')]).then(
+        ([{ resetProjectStartupState }, { workbenchStore }]) => {
+          resetProjectStartupState(workbenchStore.projectGeneration.get());
+        },
+      );
+    });
   }
 }

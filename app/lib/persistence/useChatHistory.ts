@@ -67,6 +67,7 @@ export function useChatHistory({ loadHistory = true }: { loadHistory?: boolean }
   const [archivedMessages, setArchivedMessages] = useState<UIMessage[]>([]);
   const [initialMessages, setInitialMessages] = useState<UIMessage[]>([]);
   const [restoredProject, setRestoredProject] = useState<ProjectCommands>();
+  const [hasSnapshot, setHasSnapshot] = useState<boolean>(false);
   const [ready, setReady] = useState<boolean>(false);
   const [urlId, setUrlId] = useState<string | undefined>();
 
@@ -385,6 +386,7 @@ export function useChatHistory({ loadHistory = true }: { loadHistory?: boolean }
             loadedChatIdRef.current = storedMessages.id;
             setArchivedMessages(archivedMessages);
             setChatChanged(switchedChat);
+            setHasSnapshot(hasRestorableSnapshot);
             setRestoredProject(restoredProject);
             setInitialMessages(filteredMessages);
 
@@ -426,6 +428,7 @@ export function useChatHistory({ loadHistory = true }: { loadHistory?: boolean }
           routeHandoffChatIdRef.current = undefined;
           setInitialMessages([]);
           setArchivedMessages([]);
+          setHasSnapshot(false);
           setRestoredProject(undefined);
           setChatChanged(true);
           setUrlId(undefined);
@@ -477,6 +480,7 @@ export function useChatHistory({ loadHistory = true }: { loadHistory?: boolean }
       setChatChanged(leftChat);
       setArchivedMessages([]);
       setInitialMessages([]);
+      setHasSnapshot(false);
       setRestoredProject(undefined);
       setUrlId(undefined);
       description.set(undefined);
@@ -597,6 +601,7 @@ export function useChatHistory({ loadHistory = true }: { loadHistory?: boolean }
     ready,
     initialMessages,
     archivedMessages,
+    hasSnapshot,
     restoredProject,
     chatChanged,
     updateChatMestaData: async (metadata: IChatMetadata) => {

@@ -77,6 +77,7 @@ import { shortcutEventEmitter } from '~/lib/hooks/useShortcuts';
 import { description } from '~/lib/persistence';
 import { chatStore } from '~/lib/stores/chat';
 import { creditsStore } from '~/lib/stores/credits';
+import { resetProjectStartupState, setProjectStartupStateForTest } from '~/lib/stores/projectStartup';
 import { workbenchStore } from '~/lib/stores/workbench';
 import { WORK_DIR } from '~/utils/constants';
 
@@ -285,6 +286,32 @@ describe('Workspace Shell (UI Step 2)', () => {
     expect(screen.getByText('src/App.tsx')).toBeTruthy();
     expect(screen.getByText('tsx')).toBeTruthy();
     expect(screen.getByText(/84\.50 credits/i)).toBeTruthy();
+  });
+
+  it('shows Restart preview button in WorkspaceStatusBar when startup phase is failed', () => {
+    setProjectStartupStateForTest({
+      phase: 'failed',
+      generation: 1,
+      error: 'Dev server failed to open a preview port within 90 seconds.',
+    });
+
+    const onRestartPreview = vi.fn();
+
+    try {
+      render(
+        <WorkspaceStatusBar
+          processSnapshot={{ hasRunningInstall: false, hasRunningDevServer: false }}
+          progressAnnotations={[]}
+          onRestartPreview={onRestartPreview}
+        />,
+      );
+
+      const restartButton = screen.getByRole('button', { name: 'Restart preview' });
+      fireEvent.click(restartButton);
+      expect(onRestartPreview).toHaveBeenCalledTimes(1);
+    } finally {
+      resetProjectStartupState(0);
+    }
   });
 
   it('renders Preview toolbar with device toggles (Desktop/Tablet/Mobile) and Open in new tab button', () => {

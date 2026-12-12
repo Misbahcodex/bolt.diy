@@ -31,6 +31,19 @@ vi.mock('~/lib/stores/workbench', () => ({
 }));
 vi.mock('./ripgrepClient', () => ({ searchWithRipgrep: vi.fn() }));
 
+// Isolate wait-window timer leak checks from the persistent startup watchdog timer.
+vi.mock('~/lib/stores/projectStartup', () => ({
+  projectStartupState: {
+    get: () => ({ phase: 'idle', generation: 1 }),
+    set: vi.fn(),
+    subscribe: () => () => undefined,
+  },
+  tryBeginProjectStartup: () => ({ allowed: true, decision: 'allow' }),
+  markProjectStartupPhase: vi.fn(),
+  touchProjectStartupActivity: vi.fn(),
+  resetProjectStartupState: vi.fn(),
+}));
+
 import { closeProjectMcpBridge, createProjectMcpBridge } from './projectMcp';
 import { workbenchStore } from '~/lib/stores/workbench';
 

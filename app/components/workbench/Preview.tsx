@@ -7,15 +7,21 @@ import { PortDropdown } from './PortDropdown';
 import { ScreenshotSelector } from './ScreenshotSelector';
 import { IconButton } from '~/components/ui/IconButton';
 import { ExpoQrModal } from '~/components/workbench/ExpoQrModal';
-import { projectStartupState } from '~/lib/stores/projectStartup';
+import { getTrackedProjectProcessCount } from '~/lib/runtime/projectMcp';
+import { restartProjectPreview } from '~/lib/runtime/restartPreview';
+import { lastTurnFinishedAt, MISSING_PREVIEW_TIMEOUT_MS, projectStartupState } from '~/lib/stores/projectStartup';
 import { expoUrlAtom } from '~/lib/stores/qrCodeStore';
 import { workbenchStore } from '~/lib/stores/workbench';
+import { createScopedLogger } from '~/utils/logger';
+
+const logger = createScopedLogger('Preview');
 
 type ResizeSide = 'left' | 'right' | null;
 
 interface PreviewProps {
   selectedElement?: ElementInfo | null;
   setSelectedElement?: (element: ElementInfo | null) => void;
+  onRestartPreview?: () => void | Promise<void>;
 }
 
 interface WindowSize {
@@ -56,7 +62,7 @@ const WINDOW_SIZES: WindowSize[] = [
   { name: '4K Display', width: 3840, height: 2160, icon: 'i-ph:monitor', hasFrame: true, frameType: 'desktop' },
 ];
 
-export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewProps) => {
+export const Preview = memo(({ selectedElement, setSelectedElement, onRestartPreview }: PreviewProps) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -65,6 +71,9 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
   const previews = useStore(workbenchStore.previews);
   const activePreviewPort = useStore(workbenchStore.previewsStore.activePreviewPort);
   const startupState = useStore(projectStartupState);
+  const turnFinishedAt = useStore(lastTurnFinishedAt);
+  const [missingPreviewTimedOut, setMissingPreviewTimedOut] = useState(false);
+  const loggedMissingPreviewRef = useRef(false);
   const storeReloadCount = useStore(workbenchStore.previewsStore.reloadCounter);
 
   const activePreview =
@@ -122,6 +131,45 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
   const handleSelectPreviewPort = useCallback((port: number) => {
     workbenchStore.previewsStore.setActivePreviewPort(port, 'user-select');
   }, []);
+
+  const handleRestartPreview = useCallback(() => {
+    void (onRestartPreview ? onRestartPreview() : restartProjectPreview());
+  }, [onRestartPreview]);
+
+  const isStartingPreview =
+    !activePreview && (startupState.phase === 'installing' || startupState.phase === 'starting');
+
+  const isNoPreviewAvailable = !activePreview && !isStartingPreview;
+
+  useEffect(() => {
+    if (!isNoPreviewAvailable) {
+      setMissingPreviewTimedOut(false);
+      loggedMissingPreviewRef.current = false;
+
+      return undefined;
+    }
+
+    const timer = setTimeout(() => {
+      if (!loggedMissingPreviewRef.current) {
+        loggedMissingPreviewRef.current = true;
+
+        const latestPreviews = workbenchStore.previews.get();
+        const openPorts = latestPreviews.filter((preview) => preview.ready).map((preview) => preview.port);
+
+        logger.info(
+          `No preview available for >20s: startupState=${projectStartupState.get().phase} trackedProcesses=${getTrackedProjectProcessCount()} openPorts=[${openPorts.join(', ')}]`,
+        );
+      }
+
+      if (turnFinishedAt !== undefined) {
+        setMissingPreviewTimedOut(true);
+      }
+    }, MISSING_PREVIEW_TIMEOUT_MS);
+
+    return () => clearTimeout(timer);
+  }, [isNoPreviewAvailable, turnFinishedAt]);
+
+  const showRestartButton = startupState.phase === 'failed' || (missingPreviewTimedOut && isNoPreviewAvailable);
 
   const reloadPreview = () => {
     setManualReloadCount((count) => count + 1);
@@ -974,6 +1022,17 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
               />
             </>
           )}
+          {showRestartButton && (
+            <button
+              type="button"
+              onClick={handleRestartPreview}
+              aria-label="Restart preview"
+              className="flex items-center gap-1 rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] bg-[var(--orix-raised)] px-2 py-1 text-xs font-medium text-[var(--orix-text)] hover:border-[var(--orix-accent)] transition-colors"
+            >
+              <span className="i-ph:arrow-clockwise text-sm" aria-hidden="true" />
+              <span>Restart preview</span>
+            </button>
+          )}
           <IconButton
             icon="i-ph:cursor-click"
             onClick={toggleInspectorMode}
@@ -1255,8 +1314,19 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
               )}
             </div>
           ) : (
-            <div className="flex w-full h-full justify-center items-center rounded-[var(--orix-radius-panel)] border border-[var(--orix-border)] bg-[var(--orix-panel)] text-xs text-[var(--orix-text-muted)] px-4 text-center">
-              No preview available
+            <div className="flex flex-col gap-3 w-full h-full justify-center items-center rounded-[var(--orix-radius-panel)] border border-[var(--orix-border)] bg-[var(--orix-panel)] text-xs text-[var(--orix-text-muted)] px-4 text-center">
+              <span>No preview available</span>
+              {showRestartButton && (
+                <button
+                  type="button"
+                  onClick={handleRestartPreview}
+                  aria-label="Restart preview"
+                  className="inline-flex items-center gap-1.5 rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] bg-[var(--orix-raised)] px-3 py-1.5 text-xs font-medium text-[var(--orix-text)] hover:border-[var(--orix-accent)] transition-colors"
+                >
+                  <span className="i-ph:arrow-clockwise text-sm" aria-hidden="true" />
+                  <span>Restart preview</span>
+                </button>
+              )}
             </div>
           )}
 

@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react';
 import { atom } from 'nanostores';
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   deriveDevServerStatus,
   formatRelativeFilePath,
@@ -8,7 +8,9 @@ import {
   type DevServerTone,
 } from './workspaceShell';
 import type { ProjectProcessSnapshot } from '~/lib/runtime/projectMcp';
+import { restartProjectPreview } from '~/lib/runtime/restartPreview';
 import { creditsStore } from '~/lib/stores/credits';
+import { lastTurnFinishedAt, MISSING_PREVIEW_TIMEOUT_MS, projectStartupState } from '~/lib/stores/projectStartup';
 import { workbenchStore } from '~/lib/stores/workbench';
 import type { ProgressAnnotation } from '~/types/context';
 import { classNames } from '~/utils/classNames';
@@ -22,6 +24,7 @@ const EMPTY_UNSAVED_ATOM = atom<Set<string>>(new Set());
 interface WorkspaceStatusBarProps {
   processSnapshot?: ProjectProcessSnapshot;
   progressAnnotations?: ProgressAnnotation[];
+  onRestartPreview?: () => void | Promise<void>;
 }
 
 const TONE_DOT_CLASS: Record<DevServerTone, string> = {
@@ -34,6 +37,7 @@ const TONE_DOT_CLASS: Record<DevServerTone, string> = {
 export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
   processSnapshot,
   progressAnnotations = [],
+  onRestartPreview,
 }) => {
   const previews = useStore(workbenchStore.previews ?? EMPTY_PREVS_ATOM);
   const actionAlert = useStore(workbenchStore.actionAlert ?? EMPTY_ALERT_ATOM);
@@ -41,6 +45,41 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
   const selectedFile = useStore(workbenchStore.selectedFile ?? EMPTY_FILE_ATOM);
   const unsavedFiles = useStore(workbenchStore.unsavedFiles ?? EMPTY_UNSAVED_ATOM);
   const creditsState = useStore(creditsStore);
+  const startupState = useStore(projectStartupState);
+  const turnFinishedAt = useStore(lastTurnFinishedAt);
+  const [missingAfterTurnTimedOut, setMissingAfterTurnTimedOut] = useState(false);
+
+  const hasReadyPreview = previews.some((preview) => preview.ready);
+
+  useEffect(() => {
+    if (
+      hasReadyPreview ||
+      turnFinishedAt === undefined ||
+      startupState.phase === 'installing' ||
+      startupState.phase === 'starting'
+    ) {
+      setMissingAfterTurnTimedOut(false);
+
+      return undefined;
+    }
+
+    const elapsed = Date.now() - turnFinishedAt;
+    const remaining = Math.max(0, MISSING_PREVIEW_TIMEOUT_MS - elapsed);
+
+    if (remaining === 0) {
+      setMissingAfterTurnTimedOut(true);
+
+      return undefined;
+    }
+
+    const timer = setTimeout(() => {
+      setMissingAfterTurnTimedOut(true);
+    }, remaining);
+
+    return () => clearTimeout(timer);
+  }, [hasReadyPreview, turnFinishedAt, startupState.phase]);
+
+  const showRestartButton = startupState.phase === 'failed' || (!hasReadyPreview && missingAfterTurnTimedOut);
 
   const serverStatus = deriveDevServerStatus({
     actionAlert,
@@ -65,6 +104,16 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
           aria-hidden="true"
         />
         <span className="text-[var(--orix-text)] font-medium whitespace-nowrap">{serverStatus.label}</span>
+        {showRestartButton && (
+          <button
+            type="button"
+            onClick={() => void (onRestartPreview ? onRestartPreview() : restartProjectPreview())}
+            aria-label="Restart preview"
+            className="inline-flex items-center gap-1 rounded-[var(--orix-radius-control)] border border-[var(--orix-border)] bg-[var(--orix-raised)] px-2 py-0.5 text-[11px] font-medium text-[var(--orix-text)] hover:border-[var(--orix-accent)] transition-colors"
+          >
+            Restart preview
+          </button>
+        )}
       </div>
 
       <div className="flex items-center justify-center gap-2 min-w-0 truncate">

@@ -16,6 +16,7 @@ import {
   markProjectStartupPhase,
   projectStartupState,
   resetProjectStartupState,
+  touchProjectStartupActivity,
   tryBeginProjectStartup,
 } from '~/lib/stores/projectStartup';
 import { workbenchStore } from '~/lib/stores/workbench';
@@ -1109,11 +1110,43 @@ export async function createProjectMcpBridge() {
             activityListeners: new Set(),
             waitCleanupCallbacks: new Set(),
           };
+          const stopActiveProcesses = async () => {
+            const running = [...processes.values()].filter((record) => record.exitCode === undefined);
+
+            for (const record of running) {
+              for (const cancelWait of [...record.waitCleanupCallbacks]) {
+                cancelWait();
+              }
+
+              try {
+                record.process.kill();
+              } catch {
+                /* process may already have exited */
+              }
+            }
+
+            await Promise.all(
+              running.map((record) =>
+                Promise.race([
+                  record.process.exit.then(() => record.done).catch(() => record.done),
+                  new Promise((resolve) => setTimeout(resolve, 1500)),
+                ]),
+              ),
+            );
+          };
+
           record.done = process.output
             .pipeTo(
               new WritableStream({
                 write(chunk) {
                   appendOutput(record, chunk);
+
+                  if (
+                    workbenchStore.projectGeneration.get() === bridgeProjectGeneration &&
+                    (isInstallProcess(record) || isDevProcess(record) || isStaticProcess(record))
+                  ) {
+                    touchProjectStartupActivity(bridgeProjectGeneration);
+                  }
 
                   if (
                     workbenchStore.projectGeneration.get() === bridgeProjectGeneration &&
@@ -1130,6 +1163,7 @@ export async function createProjectMcpBridge() {
             .finally(() => {
               record.outputDone = true;
             });
+          void stopActiveProcesses;
           processes.set(processId, record);
           void process.exit
             .then(async (exitCode) => {
@@ -1149,6 +1183,32 @@ export async function createProjectMcpBridge() {
 
                 if (manifest) {
                   lastInstalledPackageJson = manifest.content;
+                }
+              }
+
+              if (
+                workbenchStore.projectGeneration.get() === bridgeProjectGeneration &&
+                (isDevProcess(record) || isStaticProcess(record) || (isInstallProcess(record) && exitCode === 0))
+              ) {
+                const hasOtherActiveStartupProcess = [...processes.values()].some(
+                  (other) =>
+                    other !== record &&
+                    other.exitCode === undefined &&
+                    (isInstallProcess(other) || isDevProcess(other) || isStaticProcess(other)),
+                );
+
+                const latestStartup = projectStartupState.get();
+
+                if (
+                  !hasOtherActiveStartupProcess &&
+                  latestStartup.generation === bridgeProjectGeneration &&
+                  latestStartup.phase !== 'failed'
+                ) {
+                  markProjectStartupPhase({
+                    phase: 'idle',
+                    command: record.command,
+                    generation: bridgeProjectGeneration,
+                  });
                 }
               }
 
@@ -1406,6 +1466,33 @@ export async function createProjectMcpBridge() {
         lastInstalledPackageJson,
       };
     },
+    getTrackedProcessCount() {
+      return [...processes.values()].filter((record) => record.exitCode === undefined).length;
+    },
+    async stopActiveProcesses() {
+      const running = [...processes.values()].filter((record) => record.exitCode === undefined);
+
+      for (const record of running) {
+        for (const cancelWait of [...record.waitCleanupCallbacks]) {
+          cancelWait();
+        }
+
+        try {
+          record.process.kill();
+        } catch {
+          /* process may already have exited */
+        }
+      }
+
+      await Promise.all(
+        running.map((record) =>
+          Promise.race([
+            record.process.exit.then(() => record.done).catch(() => record.done),
+            new Promise((resolve) => setTimeout(resolve, 1500)),
+          ]),
+        ),
+      );
+    },
     async callTool(
       name: string,
       args: Record<string, unknown>,
@@ -1458,6 +1545,29 @@ export function getProjectProcessSnapshot(): ProjectProcessSnapshot {
   }
 
   return sharedBridge.bridge.getProcessSnapshot();
+}
+
+/** Count currently running tracked processes across projectMcp and BoltShell. */
+export function getTrackedProjectProcessCount(): number {
+  const mcpCount =
+    sharedBridge?.generation === workbenchStore.projectGeneration.get() && sharedBridge.bridge
+      ? sharedBridge.bridge.getTrackedProcessCount()
+      : 0;
+
+  const shellDevCount = workbenchStore.boltTerminal?.hasRunningDevServer?.() ? 1 : 0;
+
+  return mcpCount + shellDevCount;
+}
+
+/** Stop active processes for the current generation without clearing package install tracking. */
+export async function stopAllProjectProcesses(): Promise<void> {
+  const activeBridge =
+    sharedBridge?.generation === workbenchStore.projectGeneration.get() ? sharedBridge.bridge : undefined;
+
+  await Promise.all([
+    activeBridge?.stopActiveProcesses() ?? Promise.resolve(),
+    workbenchStore.boltTerminal?.stop?.() ?? Promise.resolve(),
+  ]);
 }
 
 export async function callProjectMcpTool(

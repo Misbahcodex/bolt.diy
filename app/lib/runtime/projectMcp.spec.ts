@@ -68,7 +68,7 @@ import {
   getRestoredProjectErrorDetails,
   startRestoredProject,
 } from './projectMcp';
-import { resetProjectStartupState, tryBeginProjectStartup } from '~/lib/stores/projectStartup';
+import { projectStartupState, resetProjectStartupState, tryBeginProjectStartup } from '~/lib/stores/projectStartup';
 import { workbenchStore } from '~/lib/stores/workbench';
 
 let bridge: Awaited<ReturnType<typeof createProjectMcpBridge>> | undefined;
@@ -402,6 +402,31 @@ describe('project command tools', () => {
     expect(result.structuredContent).toMatchObject({ reused: true, status: 'running' });
 
     resetProjectStartupState(workbenchStore.projectGeneration.get());
+  });
+
+  it('returns projectStartupState to idle when the underlying dev process exits', async () => {
+    vi.useFakeTimers();
+
+    try {
+      const devExit = Promise.withResolvers<number>();
+      spawn.mockReset();
+      spawn.mockResolvedValueOnce(processWithOutput('VITE ready\n', devExit.promise));
+
+      bridge = await createProjectMcpBridge();
+
+      const launchPromise = bridge.callTool('project_run_command', { command: 'npm run dev', purpose: 'run' });
+      await vi.advanceTimersByTimeAsync(15_000);
+      await launchPromise;
+
+      expect(projectStartupState.get().phase).toBe('starting');
+
+      devExit.resolve(0);
+      await vi.waitFor(() => {
+        expect(projectStartupState.get().phase).toBe('idle');
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

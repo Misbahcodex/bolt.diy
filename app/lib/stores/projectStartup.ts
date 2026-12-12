@@ -3,6 +3,10 @@ import { createScopedLogger } from '~/utils/logger';
 
 const logger = createScopedLogger('ProjectStartup');
 
+export const INSTALL_WATCHDOG_TIMEOUT_MS = 6 * 60_000;
+export const START_WATCHDOG_TIMEOUT_MS = 90_000;
+export const MISSING_PREVIEW_TIMEOUT_MS = 20_000;
+
 export type ProjectStartupPhase = 'idle' | 'installing' | 'starting' | 'running' | 'failed';
 
 export type ProjectStartSource =
@@ -24,12 +28,54 @@ export const projectStartupState = atom<ProjectStartupState>({
   generation: 0,
 });
 
+export const lastTurnFinishedAt = atom<number | undefined>(undefined);
+
+let watchdogTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearWatchdog() {
+  if (watchdogTimer) {
+    clearTimeout(watchdogTimer);
+    watchdogTimer = undefined;
+  }
+}
+
 function summarizeCommand(command?: string): string {
   if (!command) {
     return '';
   }
 
   return command.length > 80 ? `${command.slice(0, 77)}...` : command;
+}
+
+function scheduleWatchdog(phase: 'installing' | 'starting', generation: number, command?: string) {
+  clearWatchdog();
+
+  const timeoutMs = phase === 'installing' ? INSTALL_WATCHDOG_TIMEOUT_MS : START_WATCHDOG_TIMEOUT_MS;
+
+  watchdogTimer = setTimeout(() => {
+    watchdogTimer = undefined;
+
+    const current = projectStartupState.get();
+
+    if (current.generation !== generation || current.phase !== phase) {
+      return;
+    }
+
+    const reason =
+      phase === 'installing'
+        ? 'Dependency installation timed out after 6 minutes with no output.'
+        : 'Dev server failed to open a preview port within 90 seconds.';
+
+    logger.warn(`[Startup] Watchdog timed out: source=${current.source ?? 'system'} phase=${phase} reason="${reason}"`);
+    projectStartupState.set({
+      phase: 'failed',
+      source: current.source,
+      kind: current.kind,
+      command: command ?? current.command,
+      generation,
+      error: reason,
+    });
+  }, timeoutMs);
 }
 
 export interface TryBeginStartupResult {
@@ -76,6 +122,7 @@ export function tryBeginProjectStartup(options: {
     command: options.command,
     generation: options.generation,
   });
+  scheduleWatchdog(nextPhase, options.generation, options.command);
 
   return { allowed: true, decision: `allow-${nextPhase}` };
 }
@@ -113,10 +160,37 @@ export function markProjectStartupPhase(update: {
     generation: update.generation,
     error: update.error,
   });
+
+  if (update.phase === 'installing' || update.phase === 'starting') {
+    scheduleWatchdog(update.phase, update.generation, update.command ?? current.command);
+  } else {
+    clearWatchdog();
+  }
+}
+
+/** Reset the inactivity watchdog when an installing or starting process produces output. */
+export function touchProjectStartupActivity(generation?: number): void {
+  const current = projectStartupState.get();
+
+  if (generation !== undefined && current.generation !== generation) {
+    return;
+  }
+
+  if (current.phase === 'installing' || current.phase === 'starting') {
+    scheduleWatchdog(current.phase, current.generation, current.command);
+  }
+}
+
+/** Record that a build turn or project load finished so preview recovery can monitor for missing previews. */
+export function markTurnFinishedForPreview(timestamp = Date.now()): void {
+  lastTurnFinishedAt.set(timestamp);
 }
 
 /** Reset shared project startup state back to idle (e.g. on chat/project switch). */
 export function resetProjectStartupState(generation: number): void {
+  clearWatchdog();
+  lastTurnFinishedAt.set(undefined);
+
   const current = projectStartupState.get();
   logger.debug(
     `[Startup] source=reset command="${summarizeCommand(current.command)}" decision=reset-idle prev=${current.phase}`,
@@ -129,5 +203,6 @@ export function resetProjectStartupState(generation: number): void {
 
 /** Test-only helper for driving Preview startup state assertions directly. */
 export function setProjectStartupStateForTest(state: ProjectStartupState): void {
+  clearWatchdog();
   projectStartupState.set(state);
 }

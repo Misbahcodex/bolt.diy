@@ -59,6 +59,7 @@ import { usePluginStore } from '~/lib/stores/plugins';
 import { usePreviewStore } from '~/lib/stores/previews';
 import {
   markProjectStartupPhase,
+  markTurnFinishedForPreview,
   projectStartupState,
   resetProjectStartupState,
   tryBeginProjectStartup,
@@ -123,6 +124,7 @@ export function Chat() {
     ready,
     initialMessages,
     archivedMessages,
+    hasSnapshot,
     restoredProject,
     chatChanged,
     storeMessageHistory,
@@ -142,6 +144,7 @@ export function Chat() {
           description={title}
           initialMessages={initialMessages}
           archivedMessages={archivedMessages}
+          hasSnapshot={hasSnapshot}
           restoredProject={restoredProject}
           chatChanged={chatChanged}
           exportChat={exportChat}
@@ -188,6 +191,7 @@ const processSampledMessages = createSampler(
 interface ChatProps {
   initialMessages: UIMessage[];
   archivedMessages: UIMessage[];
+  hasSnapshot?: boolean;
   restoredProject?: ProjectCommands;
 
   /** True when `initialMessages` belong to a different chat than the ones they replace. */
@@ -204,6 +208,7 @@ export const ChatImpl = memo(
     description,
     initialMessages,
     archivedMessages,
+    hasSnapshot,
     restoredProject,
     chatChanged,
     storeMessageHistory,
@@ -217,10 +222,11 @@ export const ChatImpl = memo(
     const startedRestoredProjectRef = useRef<ProjectCommands>(undefined);
     const projectStartInProgressRef = useRef(false);
     const projectStartTokenRef = useRef(0);
+    const shouldSuppressHistoryActions = Boolean(restoredProject || hasSnapshot);
 
     const restoredMessageIds = useMemo(
-      () => new Set(restoredProject ? initialMessages.map((message) => message.id) : []),
-      [restoredProject, initialMessages],
+      () => new Set(shouldSuppressHistoryActions ? initialMessages.map((message) => message.id) : []),
+      [shouldSuppressHistoryActions, initialMessages],
     );
 
     const hasStoredMessages = initialMessages.length > 0 || archivedMessages.length > 0;
@@ -958,9 +964,13 @@ export const ChatImpl = memo(
        * started via `startRestoredProject`. Re-parsing history with code actions
        * enabled would overwrite snapshot files and re-run starter shell/start actions.
        */
-      parseMessages(initialMessages, false, !restoredProject);
+      parseMessages(initialMessages, false, !shouldSuppressHistoryActions);
 
       const activeChatId = chatId.get();
+
+      if (shouldSuppressHistoryActions && activeChatId) {
+        markTurnFinishedForPreview();
+      }
 
       if (restoredProject && activeChatId && startedRestoredProjectRef.current !== restoredProject) {
         startedRestoredProjectRef.current = restoredProject;
@@ -1064,7 +1074,7 @@ export const ChatImpl = memo(
     }, [messages.length, isLoading]);
 
     useEffect(() => {
-      if (restoredProject) {
+      if (shouldSuppressHistoryActions) {
         return undefined;
       }
 
@@ -1092,7 +1102,7 @@ export const ChatImpl = memo(
       return () => {
         cancelled = true;
       };
-    }, [initialMessages, parseMessages, restoredProject]);
+    }, [initialMessages, parseMessages, shouldSuppressHistoryActions]);
 
     useEffect(() => {
       if (chatChanged) {
@@ -1166,6 +1176,7 @@ export const ChatImpl = memo(
 
       turnPendingBootstrapRef.current = false;
       activeTurnIdRef.current = null;
+      markTurnFinishedForPreview();
 
       const runGeneration = workbenchStore.projectGeneration.get();
       const activeStartup = projectStartupState.get();

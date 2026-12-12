@@ -32,7 +32,14 @@ vi.mock('./ScreenshotSelector', () => ({ ScreenshotSelector: () => null }));
 vi.mock('~/components/workbench/ExpoQrModal', () => ({ ExpoQrModal: () => null }));
 
 import { Preview } from './Preview';
-import { setProjectStartupStateForTest } from '~/lib/stores/projectStartup';
+import {
+  markTurnFinishedForPreview,
+  MISSING_PREVIEW_TIMEOUT_MS,
+  resetProjectStartupState,
+  setProjectStartupStateForTest,
+  START_WATCHDOG_TIMEOUT_MS,
+  tryBeginProjectStartup,
+} from '~/lib/stores/projectStartup';
 import { workbenchStore } from '~/lib/stores/workbench';
 
 describe('Preview iframe reload behavior', () => {
@@ -181,5 +188,71 @@ describe('Preview iframe reload behavior', () => {
 
     expect(screen.queryByText('No preview available')).not.toBeNull();
     expect(screen.queryByText('Starting preview...')).toBeNull();
+  });
+
+  it('shows Restart preview button when starting times out after 90s and restarts once cleanly when clicked', async () => {
+    vi.useFakeTimers();
+
+    const restartSpy = vi.fn(async () => undefined);
+
+    try {
+      const generation = workbenchStore.projectGeneration.get();
+      tryBeginProjectStartup({
+        source: 'startRestoredProject',
+        kind: 'dev',
+        command: 'npm run dev',
+        generation,
+      });
+
+      render(React.createElement(Preview, { onRestartPreview: restartSpy } as any));
+      expect(screen.queryByText('Starting preview...')).not.toBeNull();
+      expect(screen.queryByRole('button', { name: 'Restart preview' })).toBeNull();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(START_WATCHDOG_TIMEOUT_MS);
+      });
+
+      const restartButtons = screen.getAllByRole('button', { name: 'Restart preview' });
+      expect(restartButtons.length).toBeGreaterThanOrEqual(1);
+
+      await act(async () => {
+        fireEvent.click(restartButtons[0]);
+      });
+
+      expect(restartSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      resetProjectStartupState(workbenchStore.projectGeneration.get());
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs one info diagnostic line and reveals Restart preview after "No preview available" persists >20s', async () => {
+    vi.useFakeTimers();
+
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    try {
+      resetProjectStartupState(workbenchStore.projectGeneration.get());
+      markTurnFinishedForPreview();
+
+      render(React.createElement(Preview));
+      expect(screen.queryByText('No preview available')).not.toBeNull();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(MISSING_PREVIEW_TIMEOUT_MS + 100);
+      });
+
+      const infoLines = logSpy.mock.calls
+        .map((args) => args.map(String).join(' '))
+        .filter((line) => line.includes('No preview available') && line.includes('trackedProcesses='));
+      expect(infoLines).toHaveLength(1);
+      expect(infoLines[0]).toContain('startupState=idle');
+      expect(infoLines[0]).toContain('openPorts=[]');
+      expect(screen.getAllByRole('button', { name: 'Restart preview' }).length).toBeGreaterThanOrEqual(1);
+    } finally {
+      logSpy.mockRestore();
+      resetProjectStartupState(workbenchStore.projectGeneration.get());
+      vi.useRealTimers();
+    }
   });
 });

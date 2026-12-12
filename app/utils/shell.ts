@@ -2,7 +2,12 @@ import type { WebContainer, WebContainerProcess } from '@webcontainer/api';
 import { atom } from 'nanostores';
 import { withResolvers } from './promises';
 import { BRANDING } from '~/config/branding';
-import { markProjectStartupPhase, projectStartupState, tryBeginProjectStartup } from '~/lib/stores/projectStartup';
+import {
+  markProjectStartupPhase,
+  projectStartupState,
+  touchProjectStartupActivity,
+  tryBeginProjectStartup,
+} from '~/lib/stores/projectStartup';
 import { expoUrlAtom } from '~/lib/stores/qrCodeStore';
 import { recordTerminalCommand } from '~/lib/stores/terminalContext';
 import type { ITerminal } from '~/types/terminal';
@@ -423,6 +428,7 @@ export class BoltShell {
             if (value) {
               chunks.push(value);
               terminal?.write(value);
+              touchProjectStartupActivity();
             }
           }
         } catch {
@@ -453,11 +459,10 @@ export class BoltShell {
 
           if (latestStartup.source === 'bolt-shell' || latestStartup.source === 'action-runner') {
             markProjectStartupPhase({
-              phase: devEntry.stoppedByShell || exitCode === 0 ? 'idle' : 'failed',
+              phase: 'idle',
               source: 'bolt-shell',
               command,
               generation: latestStartup.generation,
-              error: devEntry.stoppedByShell || exitCode === 0 ? undefined : `Command exited with code ${exitCode}.`,
             });
           }
         }

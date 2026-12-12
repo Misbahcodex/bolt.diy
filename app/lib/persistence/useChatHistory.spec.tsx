@@ -791,4 +791,28 @@ describe('useChatHistory chat switching', () => {
     expect(result.current.restoredProject?.startCommand).toContain('ORIX_STATIC_PREVIEW_SERVER');
     expect(result.current.restoredProject?.startCommand).not.toContain('npx --yes serve');
   });
+
+  it('preserves hasSnapshot across same-chat searchParams updates even after restoredProject clears', async () => {
+    const manifest = JSON.stringify({ scripts: { dev: 'vite' } });
+    vi.mocked(getCachedSnapshot).mockResolvedValue({
+      chatIndex: 'chat-a-assistant',
+      preserveMessagesOnRestore: true,
+      files: {
+        '/home/project/package.json': { type: 'file' as const, content: manifest, isBinary: false },
+      },
+    });
+
+    const useChatHistory = await importHook();
+    const { result, rerender } = renderHook(() => useChatHistory());
+    await waitFor(() => expect(result.current.ready).toBe(true));
+
+    expect((result.current as unknown as { hasSnapshot?: boolean }).hasSnapshot).toBe(true);
+    expect(result.current.restoredProject?.startCommand).toBe('npm run dev');
+
+    routeSearch = 'tab=preview';
+    rerender();
+    await waitFor(() => expect(result.current.restoredProject).toBeUndefined());
+
+    expect((result.current as unknown as { hasSnapshot?: boolean }).hasSnapshot).toBe(true);
+  });
 });
