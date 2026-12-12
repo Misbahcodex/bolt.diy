@@ -1399,39 +1399,119 @@ export async function callProjectMcpTool(
   return bridge.callTool(name, args, { ...options, generation: currentGeneration });
 }
 
+export interface RestoredProjectErrorDetails {
+  stage: 'install' | 'start';
+  command: string;
+  exitCode?: number;
+  output?: string;
+  errorText?: string;
+}
+
+const restoredProjectErrorDetails = new WeakMap<Error, RestoredProjectErrorDetails>();
+
+/** Read structured command diagnostics attached to a `startRestoredProject` failure. */
+export function getRestoredProjectErrorDetails(error: unknown): RestoredProjectErrorDetails | undefined {
+  return error instanceof Error ? restoredProjectErrorDetails.get(error) : undefined;
+}
+
 /** Start a restored project with the same command lifecycle as a live build. */
 export async function startRestoredProject(
   { setupCommand, startCommand }: ProjectCommands,
-  context: { generation: number; chatId: string },
+  context: {
+    generation: number;
+    chatId: string;
+    callTool?: typeof callProjectMcpTool;
+    getProcessSnapshot?: typeof getProjectProcessSnapshot;
+  },
 ) {
-  const runTool = async (name: string, args: Record<string, unknown>) => {
-    const result = await callProjectMcpTool(name, args, context);
+  const invokeTool = context.callTool ?? callProjectMcpTool;
+  const readProcessSnapshot = context.getProcessSnapshot ?? getProjectProcessSnapshot;
+
+  const isPreviewOrServerActive = () => {
+    const snapshot = readProcessSnapshot();
+    const hasReadyPreview = workbenchStore.previews.get().some((preview) => preview.ready);
+
+    return snapshot.hasRunningDevServer || Boolean(snapshot.hasRunningStaticServer) || hasReadyPreview;
+  };
+
+  if (isPreviewOrServerActive() || readProcessSnapshot().hasRunningInstall) {
+    return;
+  }
+
+  const createCommandError = (
+    stage: 'install' | 'start',
+    command: string,
+    message: string,
+    details?: Record<string, unknown>,
+  ) => {
+    const err = new Error(message);
+    restoredProjectErrorDetails.set(err, {
+      stage,
+      command,
+      exitCode: typeof details?.exitCode === 'number' ? details.exitCode : undefined,
+      output: typeof details?.output === 'string' ? details.output : undefined,
+      errorText: typeof details?.error === 'string' ? details.error : message,
+    });
+
+    return err;
+  };
+
+  const runTool = async (
+    name: string,
+    args: Record<string, unknown>,
+    failureMeta: { stage: 'install' | 'start'; command: string },
+  ) => {
+    const result = await invokeTool(name, args, {
+      generation: context.generation,
+      chatId: context.chatId,
+    });
+
     const details = result.structuredContent as Record<string, unknown> | undefined;
 
     if (result.isError) {
       const error = details?.error;
-      throw new Error(typeof error === 'string' ? error : 'Project setup command failed.');
+      const message = typeof error === 'string' ? error : 'Project setup command failed.';
+      throw createCommandError(failureMeta.stage, failureMeta.command, message, details);
     }
 
     return details;
   };
 
   if (setupCommand) {
-    let install = await runTool('project_run_command', { command: setupCommand, purpose: 'install' });
+    let install = await runTool(
+      'project_run_command',
+      { command: setupCommand, purpose: 'install' },
+      { stage: 'install', command: setupCommand },
+    );
 
     const processId = install?.processId;
 
     while (isProcessRunningStatus(install?.status) && typeof processId === 'string') {
-      install = await runTool('project_get_process_output', { processId });
+      install = await runTool('project_get_process_output', { processId }, { stage: 'install', command: setupCommand });
     }
 
     if (install?.exitCode !== 0) {
-      throw new Error('Project setup did not confirm a successful dependency install.');
+      throw createCommandError(
+        'install',
+        setupCommand,
+        'Project setup did not confirm a successful dependency install.',
+        install,
+      );
     }
   }
 
-  if (startCommand) {
-    await runTool('project_run_command', { command: startCommand, purpose: 'run' });
+  if (startCommand && !isPreviewOrServerActive() && !readProcessSnapshot().hasRunningInstall) {
+    const startResult = await runTool(
+      'project_run_command',
+      { command: startCommand, purpose: 'run' },
+      { stage: 'start', command: startCommand },
+    );
+
+    const startExitCode = typeof startResult?.exitCode === 'number' ? startResult.exitCode : undefined;
+
+    if (startExitCode !== undefined && startExitCode !== 0) {
+      throw createCommandError('start', startCommand, `Command exited with code ${startExitCode}.`, startResult);
+    }
   }
 }
 

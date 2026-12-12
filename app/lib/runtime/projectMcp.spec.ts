@@ -61,7 +61,13 @@ vi.mock('~/lib/stores/workbench', () => ({
 }));
 vi.mock('./ripgrepClient', () => ({ searchWithRipgrep: vi.fn() }));
 
-import { callProjectMcpTool, closeProjectMcpBridge, createProjectMcpBridge, startRestoredProject } from './projectMcp';
+import {
+  callProjectMcpTool,
+  closeProjectMcpBridge,
+  createProjectMcpBridge,
+  getRestoredProjectErrorDetails,
+  startRestoredProject,
+} from './projectMcp';
 import { workbenchStore } from '~/lib/stores/workbench';
 
 let bridge: Awaited<ReturnType<typeof createProjectMcpBridge>> | undefined;
@@ -344,6 +350,38 @@ describe('project command tools', () => {
         status: 'exited',
       });
     }
+  });
+
+  it('skips startRestoredProject when a dev server or preview is already running', async () => {
+    spawn.mockReset();
+    workbenchStore.previews.set([{ port: 5173, ready: true, baseUrl: 'http://localhost:5173' } as any]);
+
+    await startRestoredProject(
+      { type: 'Node.js', setupCommand: 'npm install', startCommand: 'npm run dev', followupMessage: '' },
+      { generation: workbenchStore.projectGeneration.get(), chatId: 'command-test' },
+    );
+
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('preserves install exitCode and output details on error without breaking the error message', async () => {
+    spawn.mockReset();
+    spawn.mockResolvedValueOnce(processWithOutput('line 1\nnpm ERR! could not resolve dependency\n', 1));
+
+    const outcome = startRestoredProject(
+      { type: 'Node.js', setupCommand: 'npm install', startCommand: 'npm run dev', followupMessage: '' },
+      { generation: workbenchStore.projectGeneration.get(), chatId: 'command-test' },
+    ).catch((error: unknown) => error);
+
+    const err = await outcome;
+    expect(err).toEqual(new Error('Command exited with code 1.'));
+    expect(getRestoredProjectErrorDetails(err)).toEqual({
+      stage: 'install',
+      command: 'npm install',
+      exitCode: 1,
+      output: 'line 1\nnpm ERR! could not resolve dependency\n',
+      errorText: 'Command exited with code 1.',
+    });
   });
 });
 

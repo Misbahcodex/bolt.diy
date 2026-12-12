@@ -3,8 +3,10 @@ import React from 'react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatImpl } from '~/components/chat/Chat.client';
+import { chatId } from '~/lib/persistence/useChatHistory';
 import type { FileMap } from '~/lib/stores/files';
 import type { ActionAlert } from '~/types/actions';
+import { buildStaticServerCommand } from '~/utils/staticServer';
 
 const {
   mockCallProjectTool,
@@ -245,6 +247,7 @@ describe('Post-turn project bootstrap in Chat.client.tsx', () => {
     }
 
     mockAutoSelectTemplate.value = false;
+    chatId.set(undefined);
     mockFilesAtom.set({});
     mockPreviewsAtom.set([]);
     mockAlertAtom.set(undefined);
@@ -1236,5 +1239,336 @@ describe('Post-turn project bootstrap in Chat.client.tsx', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 950));
     expect(mockRefreshAllPreviews).not.toHaveBeenCalled();
+  });
+});
+
+describe('Reloaded project single-start guard and install failure UX', () => {
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    if (typeof globalThis.ResizeObserver === 'undefined') {
+      globalThis.ResizeObserver = class ResizeObserver {
+        observe = vi.fn();
+        unobserve = vi.fn();
+        disconnect = vi.fn();
+      };
+    }
+
+    mockAutoSelectTemplate.value = false;
+    chatId.set(undefined);
+    mockFilesAtom.set({});
+    mockPreviewsAtom.set([]);
+    mockAlertAtom.set(undefined);
+    mockArtifactsAtom.set({});
+    mockCurrentViewAtom.set('code');
+    mockUserSelectedViewAtom.set(undefined);
+    mockBoltTerminalExecutionAtom.set(undefined);
+    mockBoltHasRunningDevServer.mockReset();
+    mockBoltHasRunningDevServer.mockReturnValue(false);
+    mockRefreshAllPreviews.mockReset();
+    mockReaddir.mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+    mockGetProjectProcessSnapshot.mockReturnValue({
+      hasRunningInstall: false,
+      hasRunningDevServer: false,
+      hasRunningStaticServer: false,
+      lastInstalledPackageJson: undefined,
+    });
+    mockCallProjectTool.mockReset();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    chatId.set(undefined);
+  });
+
+  it('runs install and dev server once on reload with package.json and no node_modules even when bootstrap triggers during restore', async () => {
+    chatId.set('chat-reload-pkg');
+    mockFilesAtom.set({
+      '/home/project/package.json': { type: 'file', content: PACKAGE_JSON, isBinary: false },
+    });
+
+    const installStarted = Promise.withResolvers<void>();
+    const installGate = Promise.withResolvers<void>();
+
+    mockCallProjectTool.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+      if (name === 'project_run_command' && args.purpose === 'install') {
+        installStarted.resolve();
+        await installGate.promise;
+
+        return {
+          structuredContent: {
+            processId: 'p-install-reload',
+            command: args.command,
+            purpose: 'install',
+            status: 'exited',
+            exitCode: 0,
+            output: 'added 10 packages',
+          },
+        };
+      }
+
+      if (name === 'project_run_command' && args.purpose === 'run') {
+        return {
+          structuredContent: {
+            processId: 'p-dev-reload',
+            command: args.command,
+            purpose: 'run',
+            status: 'running',
+            output: 'VITE ready',
+          },
+        };
+      }
+
+      return { structuredContent: {} };
+    });
+
+    let chatPostCount = 0;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.includes('/api/chat') && init?.method?.toUpperCase() === 'POST') {
+        chatPostCount += 1;
+
+        return sseResponse([
+          { type: 'start', messageId: 'msg-followup' },
+          { type: 'start-step' },
+          { type: 'text-start', id: 'txt-f' },
+          { type: 'text-delta', id: 'txt-f', delta: 'Follow-up acknowledged.' },
+          { type: 'text-end', id: 'txt-f' },
+          { type: 'finish-step' },
+          { type: 'finish' },
+        ]);
+      }
+
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    render(
+      <MemoryRouter>
+        <ChatImpl
+          initialMessages={[{ id: 'm1', role: 'user', parts: [{ type: 'text', text: 'Build app' }] } as any]}
+          archivedMessages={[]}
+          restoredProject={{
+            type: 'Node.js',
+            setupCommand: 'npm install',
+            startCommand: 'npm run dev',
+            followupMessage: '',
+          }}
+          chatChanged={true}
+          storeMessageHistory={vi.fn().mockResolvedValue(undefined)}
+          importChat={vi.fn().mockResolvedValue(undefined)}
+          exportChat={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    await installStarted.promise;
+
+    // Trigger a turn whose completion activates the post-turn bootstrap effect while restore start is in progress
+    const composer = await screen.findByPlaceholderText('What would you like to build with ORIX?');
+    fireEvent.change(composer, { target: { value: 'Quick check' } });
+    fireEvent.keyDown(composer, { key: 'Enter', shiftKey: false });
+    await waitFor(() => expect(chatPostCount).toBe(1), { timeout: 5000 });
+    await screen.findByText('Follow-up acknowledged.');
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    // Only one install must have been started so far; bootstrap must not start a second install
+    expect(
+      mockCallProjectTool.mock.calls.filter(
+        ([name, args]) => name === 'project_run_command' && args.purpose === 'install',
+      ),
+    ).toHaveLength(1);
+
+    installGate.resolve();
+
+    await waitFor(() => {
+      const runCalls = mockCallProjectTool.mock.calls.filter(([name]) => name === 'project_run_command');
+      expect(runCalls.filter(([, args]) => args.purpose === 'install')).toHaveLength(1);
+      expect(runCalls.filter(([, args]) => args.purpose === 'run')).toHaveLength(1);
+    });
+  });
+
+  it('starts one static server when reloading a static HTML project even if bootstrap activates concurrently', async () => {
+    chatId.set('chat-reload-static');
+    mockFilesAtom.set({
+      '/home/project/index.html': { type: 'file', content: '<h1>Static Site</h1>', isBinary: false },
+    });
+
+    const staticStarted = Promise.withResolvers<void>();
+    const staticGate = Promise.withResolvers<void>();
+
+    mockCallProjectTool.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+      if (name === 'project_run_command' && args.purpose === 'run') {
+        staticStarted.resolve();
+        await staticGate.promise;
+
+        return {
+          structuredContent: {
+            processId: 'p-static-reload',
+            command: args.command,
+            purpose: 'run',
+            status: 'port-ready',
+            output: 'Listening on 3000',
+          },
+        };
+      }
+
+      return { structuredContent: {} };
+    });
+
+    let chatPostCount = 0;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.includes('/api/chat') && init?.method?.toUpperCase() === 'POST') {
+        chatPostCount += 1;
+
+        return sseResponse([
+          { type: 'start', messageId: 'msg-static-reload' },
+          { type: 'start-step' },
+          { type: 'text-start', id: 'txt-sr' },
+          { type: 'text-delta', id: 'txt-sr', delta: 'Static note.' },
+          { type: 'text-end', id: 'txt-sr' },
+          { type: 'finish-step' },
+          { type: 'finish' },
+        ]);
+      }
+
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    render(
+      <MemoryRouter>
+        <ChatImpl
+          initialMessages={[{ id: 'm1', role: 'user', parts: [{ type: 'text', text: 'Build static site' }] } as any]}
+          archivedMessages={[]}
+          restoredProject={{
+            type: 'Static',
+            setupCommand: '',
+            startCommand: buildStaticServerCommand(3000),
+            followupMessage: '',
+          }}
+          chatChanged={true}
+          storeMessageHistory={vi.fn().mockResolvedValue(undefined)}
+          importChat={vi.fn().mockResolvedValue(undefined)}
+          exportChat={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    await staticStarted.promise;
+
+    const composer = await screen.findByPlaceholderText('What would you like to build with ORIX?');
+    fireEvent.change(composer, { target: { value: 'Confirm static' } });
+    fireEvent.keyDown(composer, { key: 'Enter', shiftKey: false });
+    await waitFor(() => expect(chatPostCount).toBe(1), { timeout: 5000 });
+    await screen.findByText('Static note.');
+
+    staticGate.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    const runCalls = mockCallProjectTool.mock.calls.filter(([name]) => name === 'project_run_command');
+    expect(runCalls).toHaveLength(1);
+    expect(runCalls[0][1]).toMatchObject({
+      purpose: 'run',
+      command: expect.stringMatching(/^node -e /),
+    });
+  });
+
+  it('does not start a second server on reload when a dev server is already running', async () => {
+    chatId.set('chat-reload-dev-running');
+    mockFilesAtom.set({
+      '/home/project/package.json': { type: 'file', content: PACKAGE_JSON, isBinary: false },
+    });
+    mockGetProjectProcessSnapshot.mockReturnValue({
+      hasRunningInstall: false,
+      hasRunningDevServer: true,
+      hasRunningStaticServer: false,
+    });
+    mockPreviewsAtom.set([{ port: 5173, ready: true, baseUrl: 'http://localhost:5173' }]);
+
+    render(
+      <MemoryRouter>
+        <ChatImpl
+          initialMessages={[{ id: 'm1', role: 'user', parts: [{ type: 'text', text: 'Build app' }] } as any]}
+          archivedMessages={[]}
+          restoredProject={{
+            type: 'Node.js',
+            setupCommand: 'npm install',
+            startCommand: 'npm run dev',
+            followupMessage: '',
+          }}
+          chatChanged={true}
+          storeMessageHistory={vi.fn().mockResolvedValue(undefined)}
+          importChat={vi.fn().mockResolvedValue(undefined)}
+          exportChat={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    expect(mockCallProjectTool.mock.calls.filter(([name]) => name === 'project_run_command')).toHaveLength(0);
+    expect(screen.queryByText('Installing dependencies & starting preview...')).not.toBeInTheDocument();
+  });
+
+  it('shows formatted actionAlert with output tail and clears progress notice when install fails on reload', async () => {
+    chatId.set('chat-reload-install-fail');
+    mockFilesAtom.set({
+      '/home/project/package.json': { type: 'file', content: PACKAGE_JSON, isBinary: false },
+    });
+
+    mockCallProjectTool.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+      if (name === 'project_run_command' && args.purpose === 'install') {
+        return {
+          isError: true,
+          structuredContent: {
+            processId: 'p-install-fail',
+            command: args.command,
+            purpose: 'install',
+            status: 'exited',
+            exitCode: 1,
+            output:
+              'npm warn deprecated foo@1.0.0\nnpm error code ERESOLVE\nnpm error unable to resolve dependency tree\n',
+            error: 'Command exited with code 1.',
+          },
+        };
+      }
+
+      return { structuredContent: {} };
+    });
+
+    render(
+      <MemoryRouter>
+        <ChatImpl
+          initialMessages={[{ id: 'm1', role: 'user', parts: [{ type: 'text', text: 'Build app' }] } as any]}
+          archivedMessages={[]}
+          restoredProject={{
+            type: 'Node.js',
+            setupCommand: 'npm install',
+            startCommand: 'npm run dev',
+            followupMessage: '',
+          }}
+          chatChanged={true}
+          storeMessageHistory={vi.fn().mockResolvedValue(undefined)}
+          importChat={vi.fn().mockResolvedValue(undefined)}
+          exportChat={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(mockAlertAtom.get()).toMatchObject({
+        type: 'error',
+        title: 'Dependency Installation Failed',
+        description: expect.stringContaining('unable to resolve dependency tree'),
+        content: expect.stringContaining('$ npm install'),
+        source: 'terminal',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText('Installing dependencies & starting preview...')).not.toBeInTheDocument();
+    });
   });
 });

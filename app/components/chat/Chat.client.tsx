@@ -9,7 +9,6 @@ import { toast } from 'react-toastify';
 import { BaseChat } from './BaseChat';
 import { decideTurnContinuation, pruneFailedTrailingMessage, shouldContinueAfterToolResults } from './toolActivity';
 import type { ElementInfo } from '~/components/workbench/Inspector';
-import { BRANDING } from '~/config/branding';
 import { isManagedAiUiEnabled, ORIX_MANAGED_PROVIDER_LABEL } from '~/lib/ai/managed-mode';
 import { API_KEYS_UPDATED_EVENT, type ApiKeysUpdatedDetail } from '~/lib/api/apiKeys';
 import { removeSecureCookie, setSecureCookie } from '~/lib/api/secure-cookies';
@@ -47,6 +46,7 @@ import { pluginManifestSchema } from '~/lib/plugins/schema';
 import {
   callProjectMcpTool,
   getProjectProcessSnapshot,
+  getRestoredProjectErrorDetails,
   isProcessRunningStatus,
   PROJECT_TOOL_NAMES,
   startRestoredProject,
@@ -205,6 +205,8 @@ export const ChatImpl = memo(
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const hasAppliedInitialMessagesRef = useRef(false);
     const startedRestoredProjectRef = useRef<ProjectCommands>(undefined);
+    const projectStartInProgressRef = useRef(false);
+    const projectStartTokenRef = useRef(0);
     const hasStoredMessages = initialMessages.length > 0 || archivedMessages.length > 0;
     const [chatStarted, setChatStarted] = useState(hasStoredMessages);
     const [uploadedFiles, setUploadedFiles] = useState<File[]>([]);
@@ -930,6 +932,8 @@ export const ChatImpl = memo(
        */
       if (chatChanged) {
         resetParsedMessages();
+        projectStartInProgressRef.current = false;
+        projectStartTokenRef.current += 1;
       }
 
       parseMessages(initialMessages, false);
@@ -939,34 +943,84 @@ export const ChatImpl = memo(
       if (restoredProject && activeChatId && startedRestoredProjectRef.current !== restoredProject) {
         startedRestoredProjectRef.current = restoredProject;
 
-        const generation = workbenchStore.projectGeneration.get();
+        const processSnapshot = getProjectProcessSnapshot();
+        const hasReadyPreview = workbenchStore.previews.get().some((preview) => preview.ready);
 
-        setProgressAnnotations([
-          {
-            type: 'progress',
-            label: 'restore-preview',
-            status: 'in-progress',
-            order: 1,
-            message: restoredProject.setupCommand
-              ? 'Installing dependencies & starting preview...'
-              : 'Starting preview...',
-          },
-        ]);
+        const alreadyRunning =
+          projectStartInProgressRef.current ||
+          processSnapshot.hasRunningInstall ||
+          processSnapshot.hasRunningDevServer ||
+          Boolean(processSnapshot.hasRunningStaticServer) ||
+          hasReadyPreview;
 
-        void workbenchStore
-          .waitForExecutionQueue()
-          .then(() => startRestoredProject(restoredProject, { generation, chatId: activeChatId }))
-          .catch((error) => {
-            if (workbenchStore.projectGeneration.get() === generation && chatId.get() === activeChatId) {
-              logStore.logError('Failed to start the restored project', error);
-              toast.error(`Could not start the restored project. See ${BRANDING.terminalName} for details.`);
-            }
-          })
-          .finally(() => {
-            if (workbenchStore.projectGeneration.get() === generation && chatId.get() === activeChatId) {
-              setProgressAnnotations((prev) => prev.filter((item) => item.label !== 'restore-preview'));
-            }
-          });
+        if (!alreadyRunning) {
+          const generation = workbenchStore.projectGeneration.get();
+          const startToken = ++projectStartTokenRef.current;
+          projectStartInProgressRef.current = true;
+
+          setProgressAnnotations([
+            {
+              type: 'progress',
+              label: 'restore-preview',
+              status: 'in-progress',
+              order: 1,
+              message: restoredProject.setupCommand
+                ? 'Installing dependencies & starting preview...'
+                : 'Starting preview...',
+            },
+          ]);
+
+          void workbenchStore
+            .waitForExecutionQueue()
+            .then(() =>
+              startRestoredProject(restoredProject, {
+                generation,
+                chatId: activeChatId,
+                callTool: callProjectMcpTool,
+                getProcessSnapshot: getProjectProcessSnapshot,
+              }),
+            )
+            .catch((error) => {
+              if (workbenchStore.projectGeneration.get() === generation && chatId.get() === activeChatId) {
+                logStore.logError('Failed to start the restored project', error);
+                setProgressAnnotations((prev) => prev.filter((item) => item.label !== 'restore-preview'));
+
+                const details = getRestoredProjectErrorDetails(error);
+                const stage = details?.stage ?? (restoredProject.setupCommand ? 'install' : 'start');
+
+                const command =
+                  details?.command ??
+                  (stage === 'install' ? restoredProject.setupCommand : restoredProject.startCommand) ??
+                  '';
+                const formatted = formatBootstrapInstallError(
+                  command,
+                  details?.exitCode,
+                  details?.output,
+                  details?.errorText ?? (error instanceof Error ? error.message : String(error)),
+                );
+
+                const title = stage === 'start' ? 'Preview Server Failed' : formatted.title;
+
+                workbenchStore.actionAlert.set({
+                  type: 'error',
+                  title,
+                  description: formatted.description,
+                  content: formatted.content,
+                  source: 'terminal',
+                });
+                toast.error(title);
+              }
+            })
+            .finally(() => {
+              if (projectStartTokenRef.current === startToken) {
+                projectStartInProgressRef.current = false;
+              }
+
+              if (workbenchStore.projectGeneration.get() === generation && chatId.get() === activeChatId) {
+                setProgressAnnotations((prev) => prev.filter((item) => item.label !== 'restore-preview'));
+              }
+            });
+        }
       }
 
       hasAppliedInitialMessagesRef.current = initialMessages.length > 0;
@@ -1078,9 +1132,12 @@ export const ChatImpl = memo(
       turnPendingBootstrapRef.current = false;
       activeTurnIdRef.current = null;
 
-      if (chatMode !== 'build') {
+      if (chatMode !== 'build' || projectStartInProgressRef.current) {
         return;
       }
+
+      const startToken = ++projectStartTokenRef.current;
+      projectStartInProgressRef.current = true;
 
       const runGeneration = workbenchStore.projectGeneration.get();
       const runChatId = chatId.get();
@@ -1399,6 +1456,10 @@ export const ChatImpl = memo(
           logger.error('Post-turn project bootstrap failed', bootstrapError);
           setProgressAnnotations([]);
         } finally {
+          if (projectStartTokenRef.current === startToken) {
+            projectStartInProgressRef.current = false;
+          }
+
           if (isCurrentTurnStillIdle() && modeState.agentMode && !endedWithBudgetExceeded) {
             const latestFiles = workbenchStore.files.get();
             const latestMessages = messagesRef.current as AnyMessage[];
