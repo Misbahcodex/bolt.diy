@@ -66,14 +66,20 @@ export function useMessageParser() {
   }, []);
 
   const parseMessages = useCallback(
-    (messages: { id: string; role?: string }[], isLoading: boolean, allowCodeActions = true) => {
+    (
+      messages: { id: string; role?: string }[],
+      isLoading: boolean,
+      allowCodeActions: boolean | ((message: { id: string }) => boolean) = true,
+    ) => {
       const additions: [number, string][] = [];
 
       for (const [index, message] of messages.entries()) {
         if (message.role === 'assistant' || message.role === 'user') {
           const messageText = getMessageText(message);
 
-          const parserText = allowCodeActions
+          const allowForMessage = typeof allowCodeActions === 'function' ? allowCodeActions(message) : allowCodeActions;
+
+          const parserText = allowForMessage
             ? messageText
             : messageText
                 .replace(/<boltArtifact\b[^>]*>[\s\S]*?<\/boltArtifact\s*>/gi, '')

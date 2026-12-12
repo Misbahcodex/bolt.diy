@@ -71,6 +71,12 @@ export class FilesStore {
    * Map of files that matches the state of WebContainer.
    */
   files: MapStore<FileMap> = import.meta.hot?.data.files ?? map({});
+  #loadedLocksChatId: string | undefined;
+  #legacyLocksMigrated = false;
+  #disposed = false;
+  #chatObserver?: MutationObserver;
+  #lockReloadTimeout?: ReturnType<typeof setTimeout>;
+  #lockReloadInterval?: ReturnType<typeof setInterval>;
 
   get filesCount() {
     return Object.values(this.files.get()).filter((entry) => entry?.type === 'file').length;
@@ -104,10 +110,13 @@ export class FilesStore {
       import.meta.hot.data.files = this.files;
       import.meta.hot.data.modifiedFiles = this.#modifiedFiles;
       import.meta.hot.data.deletedPaths = this.#deletedPaths;
+      import.meta.hot.dispose(() => {
+        this.dispose();
+      });
     }
 
     // Listen for URL changes to detect chat ID changes
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && typeof MutationObserver !== 'undefined') {
       let lastChatId = getCurrentChatId();
 
       // Use MutationObserver to detect URL changes (for SPA navigation)
@@ -122,9 +131,26 @@ export class FilesStore {
       });
 
       observer.observe(document, { subtree: true, childList: true });
+      this.#chatObserver = observer;
     }
 
     this.#init();
+  }
+
+  dispose() {
+    this.#disposed = true;
+    this.#chatObserver?.disconnect();
+    this.#chatObserver = undefined;
+
+    if (this.#lockReloadTimeout) {
+      clearTimeout(this.#lockReloadTimeout);
+      this.#lockReloadTimeout = undefined;
+    }
+
+    if (this.#lockReloadInterval) {
+      clearInterval(this.#lockReloadInterval);
+      this.#lockReloadInterval = undefined;
+    }
   }
 
   /**
@@ -136,8 +162,15 @@ export class FilesStore {
       const currentChatId = chatId || getCurrentChatId();
       const startTime = performance.now();
 
-      // Migrate any legacy locks to the current chat
-      migrateLegacyLocks(currentChatId);
+      if (!this.#legacyLocksMigrated) {
+        migrateLegacyLocks(currentChatId);
+        this.#legacyLocksMigrated = true;
+      }
+
+      if (this.#loadedLocksChatId !== currentChatId) {
+        clearCache();
+        this.#loadedLocksChatId = currentChatId;
+      }
 
       // Get all locked items for this chat (uses optimized cache)
       const lockedItems = getLockedItemsForChat(currentChatId);
@@ -683,31 +716,32 @@ export class FilesStore {
     // Get the current chat ID
     const currentChatId = getCurrentChatId();
 
-    // Migrate any legacy locks to the current chat
-    migrateLegacyLocks(currentChatId);
-
-    // Load locked files immediately for the current chat
+    // Load locked files if chat ID changed since constructor (without redundant cache clears)
     this.#loadLockedFiles(currentChatId);
 
     /**
-     * Also set up a timer to load locked files again after a delay.
-     * This ensures that locks are applied even if files are loaded asynchronously.
+     * Re-apply cached locks once files settle asynchronously in WebContainer.
      */
-    setTimeout(() => {
-      this.#loadLockedFiles(currentChatId);
+    this.#lockReloadTimeout = setTimeout(() => {
+      if (!this.#disposed) {
+        this.#loadLockedFiles(currentChatId);
+      }
     }, 2000);
 
     /**
-     * Set up a less frequent periodic check to ensure locks remain applied.
-     * This is now less critical since we have the storage event listener.
+     * Periodic safety check for chat ID changes (cache updates come from storage listener).
      */
-    setInterval(() => {
-      // Clear the cache to force a fresh read from localStorage
-      clearCache();
+    this.#lockReloadInterval = setInterval(() => {
+      if (this.#disposed) {
+        return;
+      }
 
       const latestChatId = getCurrentChatId();
-      this.#loadLockedFiles(latestChatId);
-    }, 30000); // Reduced from 10s to 30s
+
+      if (latestChatId !== this.#loadedLocksChatId) {
+        this.#loadLockedFiles(latestChatId);
+      }
+    }, 30000);
   }
 
   /**

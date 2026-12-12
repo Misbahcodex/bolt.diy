@@ -1,0 +1,133 @@
+import { atom } from 'nanostores';
+import { createScopedLogger } from '~/utils/logger';
+
+const logger = createScopedLogger('ProjectStartup');
+
+export type ProjectStartupPhase = 'idle' | 'installing' | 'starting' | 'running' | 'failed';
+
+export type ProjectStartSource =
+  'startRestoredProject' | 'post-turn-bootstrap' | 'action-runner' | 'bolt-shell' | 'project_run_command';
+
+export type ProjectStartKind = 'install' | 'dev' | 'static';
+
+export interface ProjectStartupState {
+  phase: ProjectStartupPhase;
+  source?: ProjectStartSource;
+  kind?: ProjectStartKind;
+  command?: string;
+  generation: number;
+  error?: string;
+}
+
+export const projectStartupState = atom<ProjectStartupState>({
+  phase: 'idle',
+  generation: 0,
+});
+
+function summarizeCommand(command?: string): string {
+  if (!command) {
+    return '';
+  }
+
+  return command.length > 80 ? `${command.slice(0, 77)}...` : command;
+}
+
+export interface TryBeginStartupResult {
+  allowed: boolean;
+  decision: string;
+}
+
+/**
+ * Claim the single project startup lifecycle slot across all command runners
+ * (`startRestoredProject`, `post-turn-bootstrap`, `ActionRunner`, `BoltShell`, `project_run_command`).
+ */
+export function tryBeginProjectStartup(options: {
+  source: ProjectStartSource;
+  kind: ProjectStartKind;
+  command?: string;
+  generation: number;
+  allowSameSource?: boolean;
+}): TryBeginStartupResult {
+  const current = projectStartupState.get();
+  const cmdSummary = summarizeCommand(options.command);
+  const sameGeneration = current.generation === options.generation;
+
+  if (
+    sameGeneration &&
+    (current.phase === 'installing' || current.phase === 'starting' || current.phase === 'running')
+  ) {
+    const canOverrideSameSource = Boolean(options.allowSameSource && current.source === options.source);
+
+    if (!canOverrideSameSource) {
+      const decision = `skip-already-${current.phase}`;
+      logger.debug(`[Startup] source=${options.source} command="${cmdSummary}" decision=${decision}`);
+
+      return { allowed: false, decision };
+    }
+  }
+
+  const nextPhase: ProjectStartupPhase = options.kind === 'install' ? 'installing' : 'starting';
+  logger.debug(`[Startup] source=${options.source} command="${cmdSummary}" decision=allow-${nextPhase}`);
+
+  projectStartupState.set({
+    phase: nextPhase,
+    source: options.source,
+    kind: options.kind,
+    command: options.command,
+    generation: options.generation,
+  });
+
+  return { allowed: true, decision: `allow-${nextPhase}` };
+}
+
+/** Transition the shared startup phase (optionally only if the caller owns the active startup). */
+export function markProjectStartupPhase(update: {
+  phase: ProjectStartupPhase;
+  source?: ProjectStartSource;
+  kind?: ProjectStartKind;
+  command?: string;
+  generation: number;
+  error?: string;
+  onlyIfActiveSource?: boolean;
+}): void {
+  const current = projectStartupState.get();
+
+  if (current.generation > update.generation) {
+    return;
+  }
+
+  if (update.onlyIfActiveSource && update.source && current.source && current.source !== update.source) {
+    return;
+  }
+
+  const cmdSummary = summarizeCommand(update.command ?? current.command);
+  logger.debug(
+    `[Startup] source=${update.source ?? current.source ?? 'system'} command="${cmdSummary}" decision=state->${update.phase}`,
+  );
+
+  projectStartupState.set({
+    phase: update.phase,
+    source: update.phase === 'idle' ? undefined : (update.source ?? current.source),
+    kind: update.phase === 'idle' ? undefined : (update.kind ?? current.kind),
+    command: update.phase === 'idle' ? undefined : (update.command ?? current.command),
+    generation: update.generation,
+    error: update.error,
+  });
+}
+
+/** Reset shared project startup state back to idle (e.g. on chat/project switch). */
+export function resetProjectStartupState(generation: number): void {
+  const current = projectStartupState.get();
+  logger.debug(
+    `[Startup] source=reset command="${summarizeCommand(current.command)}" decision=reset-idle prev=${current.phase}`,
+  );
+  projectStartupState.set({
+    phase: 'idle',
+    generation,
+  });
+}
+
+/** Test-only helper for driving Preview startup state assertions directly. */
+export function setProjectStartupStateForTest(state: ProjectStartupState): void {
+  projectStartupState.set(state);
+}

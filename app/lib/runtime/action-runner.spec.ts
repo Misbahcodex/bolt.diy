@@ -1,6 +1,7 @@
 import type { WebContainer } from '@webcontainer/api';
 import { describe, expect, it, vi } from 'vitest';
 import { ActionRunner } from './action-runner';
+import { resetProjectStartupState, tryBeginProjectStartup } from '~/lib/stores/projectStartup';
 import type { BoltShell } from '~/utils/shell';
 
 describe('ActionRunner file actions', () => {
@@ -92,6 +93,41 @@ describe('ActionRunner cancellation', () => {
       expect(runner.actions.get()['old-server'].status).toBe('aborted');
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('skips starting a second dev server when the shared project startup guard is already active', async () => {
+    resetProjectStartupState(0);
+
+    try {
+      const claim = tryBeginProjectStartup({
+        source: 'startRestoredProject',
+        kind: 'dev',
+        command: 'npm run dev',
+        generation: 0,
+      });
+      expect(claim.allowed).toBe(true);
+
+      const executeCommand = vi.fn();
+
+      const runner = new ActionRunner(
+        Promise.resolve({} as WebContainer),
+        () => ({ ready: async () => undefined, executeCommand, terminal: {}, process: {} }) as unknown as BoltShell,
+      );
+
+      const action = {
+        artifactId: 'setup-artifact',
+        messageId: 'setup-message',
+        actionId: 'setup-start',
+        action: { type: 'start' as const, content: 'npm run dev' },
+      };
+
+      runner.addAction(action);
+      await runner.runAction(action);
+
+      expect(executeCommand).not.toHaveBeenCalled();
+    } finally {
+      resetProjectStartupState(0);
     }
   });
 });

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { WebContainer } from '@webcontainer/api';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -28,11 +28,11 @@ vi.mock('~/lib/persistence', () => ({
   description: { get: () => undefined, set: vi.fn(), subscribe: () => () => undefined },
 }));
 vi.mock('./InspectorPanel', () => ({ InspectorPanel: () => null }));
-vi.mock('./PortDropdown', () => ({ PortDropdown: () => null }));
 vi.mock('./ScreenshotSelector', () => ({ ScreenshotSelector: () => null }));
 vi.mock('~/components/workbench/ExpoQrModal', () => ({ ExpoQrModal: () => null }));
 
 import { Preview } from './Preview';
+import { setProjectStartupStateForTest } from '~/lib/stores/projectStartup';
 import { workbenchStore } from '~/lib/stores/workbench';
 
 describe('Preview iframe reload behavior', () => {
@@ -55,6 +55,7 @@ describe('Preview iframe reload behavior', () => {
   afterEach(() => {
     vi.useRealTimers();
     workbenchStore.previewsStore.reset();
+    setProjectStartupStateForTest?.({ phase: 'idle', generation: 0 });
   });
 
   it('reloads the iframe cleanly via key change while staying on the same port and baseUrl', async () => {
@@ -85,5 +86,100 @@ describe('Preview iframe reload behavior', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('switches to 5174 automatically when 5173 closes while 5174 is open', async () => {
+    await Promise.resolve();
+
+    for (const cb of portListeners) {
+      cb(5173, 'open', 'https://p5173.local-credentialless.webcontainer-api.io');
+      cb(5174, 'open', 'https://p5174.local-credentialless.webcontainer-api.io');
+    }
+
+    render(React.createElement(Preview));
+    expect((screen.getByTitle('preview') as HTMLIFrameElement).getAttribute('src')).toBe(
+      'https://p5173.local-credentialless.webcontainer-api.io',
+    );
+
+    act(() => {
+      for (const cb of portListeners) {
+        cb(5173, 'close', 'https://p5173.local-credentialless.webcontainer-api.io');
+      }
+    });
+
+    expect(screen.queryByText('No preview available')).toBeNull();
+    expect((screen.getByTitle('preview') as HTMLIFrameElement).getAttribute('src')).toBe(
+      'https://p5174.local-credentialless.webcontainer-api.io',
+    );
+  });
+
+  it('switches to 5174 without losing preview when 5174 is at index 1 and index 0 (5173) closes', async () => {
+    await Promise.resolve();
+
+    for (const cb of portListeners) {
+      cb(5173, 'open', 'https://p5173.local-credentialless.webcontainer-api.io');
+      cb(5174, 'open', 'https://p5174.local-credentialless.webcontainer-api.io');
+    }
+
+    render(React.createElement(Preview));
+
+    // User clicks 5174 (at array index 1), then 5173 (at array index 0) closes
+    fireEvent.click(screen.getByText('5173').closest('button')!);
+    fireEvent.click(screen.getByText('5174'));
+
+    act(() => {
+      for (const cb of portListeners) {
+        cb(5173, 'close', 'https://p5173.local-credentialless.webcontainer-api.io');
+      }
+    });
+
+    expect(screen.queryByTitle('preview')).not.toBeNull();
+    expect((screen.getByTitle('preview') as HTMLIFrameElement).getAttribute('src')).toBe(
+      'https://p5174.local-credentialless.webcontainer-api.io',
+    );
+  });
+
+  it('keeps active selection pinned by port across preview array reordering', async () => {
+    await Promise.resolve();
+
+    for (const cb of portListeners) {
+      cb(5173, 'open', 'https://p5173.local-credentialless.webcontainer-api.io');
+      cb(5174, 'open', 'https://p5174.local-credentialless.webcontainer-api.io');
+    }
+
+    render(React.createElement(Preview));
+
+    // Select 5174 explicitly in the port dropdown
+    fireEvent.click(screen.getByText('5173').closest('button')!);
+    fireEvent.click(screen.getByText('5174'));
+
+    expect((screen.getByTitle('preview') as HTMLIFrameElement).getAttribute('src')).toBe(
+      'https://p5174.local-credentialless.webcontainer-api.io',
+    );
+
+    // Reorder previews array ([5174, 5173] -> index 1 becomes index 0)
+    act(() => {
+      const current = [...workbenchStore.previews.get()].reverse();
+      workbenchStore.previews.set(current);
+    });
+
+    expect((screen.getByTitle('preview') as HTMLIFrameElement).getAttribute('src')).toBe(
+      'https://p5174.local-credentialless.webcontainer-api.io',
+    );
+  });
+
+  it('shows "Starting preview..." while startup state is starting and "No preview available" when idle', () => {
+    setProjectStartupStateForTest({ phase: 'starting', generation: 0, command: 'npm run dev' });
+
+    render(React.createElement(Preview));
+    expect(screen.queryByText('Starting preview...')).not.toBeNull();
+    expect(screen.queryByText('No preview available')).toBeNull();
+
+    act(() => {
+      setProjectStartupStateForTest({ phase: 'idle', generation: 0 });
+    });
+
+    expect(screen.queryByText('No preview available')).not.toBeNull();
+    expect(screen.queryByText('Starting preview...')).toBeNull();
   });
 });

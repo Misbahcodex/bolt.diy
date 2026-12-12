@@ -1,6 +1,7 @@
 import type { WebContainer, WebContainerProcess } from '@webcontainer/api';
 import { describe, expect, it, vi } from 'vitest';
 import { BoltShell } from './shell';
+import { projectStartupState, resetProjectStartupState, tryBeginProjectStartup } from '~/lib/stores/projectStartup';
 import type { ITerminal } from '~/types/terminal';
 
 describe('BoltShell.stop', () => {
@@ -256,5 +257,33 @@ describe('BoltShell command handoff', () => {
     ).resolves.toBeUndefined();
     await server;
     expect(input).not.toHaveBeenCalledWith('npm install\n');
+  });
+
+  it('skips spawning a duplicate dev server when another startup source already holds the guard', async () => {
+    const { webcontainer, spawn } = createSpawnableWebContainer();
+
+    const { shell } = await initializedShell((data, output) => {
+      if (data === '\x03') {
+        output.enqueue('\x1b]654;prompt\x07');
+      }
+    }, webcontainer);
+
+    const generation = projectStartupState.get().generation;
+    resetProjectStartupState(generation);
+
+    try {
+      const claim = tryBeginProjectStartup({
+        source: 'startRestoredProject',
+        kind: 'dev',
+        command: 'npm run dev',
+        generation,
+      });
+      expect(claim.allowed).toBe(true);
+
+      await expect(shell.executeCommand('dup', 'npm run dev')).resolves.toEqual({ output: '', exitCode: 0 });
+      expect(spawn).not.toHaveBeenCalled();
+    } finally {
+      resetProjectStartupState(generation);
+    }
   });
 });

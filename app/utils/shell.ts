@@ -2,9 +2,13 @@ import type { WebContainer, WebContainerProcess } from '@webcontainer/api';
 import { atom } from 'nanostores';
 import { withResolvers } from './promises';
 import { BRANDING } from '~/config/branding';
+import { markProjectStartupPhase, projectStartupState, tryBeginProjectStartup } from '~/lib/stores/projectStartup';
 import { expoUrlAtom } from '~/lib/stores/qrCodeStore';
 import { recordTerminalCommand } from '~/lib/stores/terminalContext';
 import type { ITerminal } from '~/types/terminal';
+import { createScopedLogger } from '~/utils/logger';
+
+const logger = createScopedLogger('BoltShell');
 
 export async function newShellProcess(webcontainer: WebContainer, terminal: ITerminal, terminalName = 'Terminal') {
   const args: string[] = [];
@@ -170,6 +174,7 @@ interface BackgroundDevServer {
   process: WebContainerProcess;
   abort?: () => void;
   active: boolean;
+  stoppedByShell?: boolean;
   executionPromise: Promise<ExecutionResult>;
 }
 
@@ -315,9 +320,20 @@ export class BoltShell {
       return;
     }
 
+    dev.stoppedByShell = true;
     dev.abort?.();
     dev.process.kill();
     await dev.executionPromise;
+
+    const currentStartup = projectStartupState.get();
+
+    if (currentStartup.source === 'bolt-shell' || currentStartup.source === 'action-runner') {
+      markProjectStartupPhase({
+        phase: 'idle',
+        source: currentStartup.source,
+        generation: currentStartup.generation,
+      });
+    }
   }
 
   async stop(expectedSessionId?: string) {
@@ -349,6 +365,31 @@ export class BoltShell {
   ): Promise<ExecutionResult> {
     if (!this.#webcontainer || typeof this.#webcontainer.spawn !== 'function') {
       return undefined;
+    }
+
+    const startup = projectStartupState.get();
+    const generation = startup.generation;
+
+    const ownedByTerminalOrSelf = startup.source === 'bolt-shell' || startup.source === 'action-runner';
+
+    if (
+      !ownedByTerminalOrSelf &&
+      (startup.phase === 'installing' || startup.phase === 'starting' || startup.phase === 'running')
+    ) {
+      logger.debug(`[Startup] source=bolt-shell command="${command}" decision=skip-already-${startup.phase}`);
+      return { output: '', exitCode: 0 };
+    }
+
+    const claim = tryBeginProjectStartup({
+      source: 'bolt-shell',
+      kind: 'dev',
+      command,
+      generation,
+      allowSameSource: true,
+    });
+
+    if (!claim.allowed && !ownedByTerminalOrSelf) {
+      return { output: '', exitCode: 0 };
     }
 
     const normalizedCommand = normalizeShellCommand(command);
@@ -407,6 +448,18 @@ export class BoltShell {
 
         if (this.#devServer === devEntry) {
           this.#devServer = undefined;
+
+          const latestStartup = projectStartupState.get();
+
+          if (latestStartup.source === 'bolt-shell' || latestStartup.source === 'action-runner') {
+            markProjectStartupPhase({
+              phase: devEntry.stoppedByShell || exitCode === 0 ? 'idle' : 'failed',
+              source: 'bolt-shell',
+              command,
+              generation: latestStartup.generation,
+              error: devEntry.stoppedByShell || exitCode === 0 ? undefined : `Command exited with code ${exitCode}.`,
+            });
+          }
         }
 
         const output = cleanTerminalOutput(chunks.join(''));

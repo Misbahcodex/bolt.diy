@@ -7,6 +7,7 @@ import { PortDropdown } from './PortDropdown';
 import { ScreenshotSelector } from './ScreenshotSelector';
 import { IconButton } from '~/components/ui/IconButton';
 import { ExpoQrModal } from '~/components/workbench/ExpoQrModal';
+import { projectStartupState } from '~/lib/stores/projectStartup';
 import { expoUrlAtom } from '~/lib/stores/qrCodeStore';
 import { workbenchStore } from '~/lib/stores/workbench';
 
@@ -59,13 +60,18 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const [activePreviewIndex, setActivePreviewIndex] = useState(0);
   const [isPortDropdownOpen, setIsPortDropdownOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const hasSelectedPreview = useRef(false);
   const previews = useStore(workbenchStore.previews);
+  const activePreviewPort = useStore(workbenchStore.previewsStore.activePreviewPort);
+  const startupState = useStore(projectStartupState);
   const storeReloadCount = useStore(workbenchStore.previewsStore.reloadCounter);
-  const activePreview = previews[activePreviewIndex];
+
+  const activePreview =
+    previews.find((preview) => preview.port === activePreviewPort) ??
+    previews.find((preview) => preview.ready) ??
+    previews[0];
+
   const [displayPath, setDisplayPath] = useState('/');
   const [iframeUrl, setIframeUrl] = useState<string | undefined>();
   const [manualReloadCount, setManualReloadCount] = useState(0);
@@ -113,19 +119,9 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
     setDisplayPath('/');
   }, [activePreview]);
 
-  const findMinPortIndex = useCallback(
-    (minIndex: number, preview: { port: number }, index: number, array: { port: number }[]) => {
-      return preview.port < array[minIndex].port ? index : minIndex;
-    },
-    [],
-  );
-
-  useEffect(() => {
-    if (previews.length > 1 && !hasSelectedPreview.current) {
-      const minPortIndex = previews.reduce(findMinPortIndex, 0);
-      setActivePreviewIndex(minPortIndex);
-    }
-  }, [previews, findMinPortIndex]);
+  const handleSelectPreviewPort = useCallback((port: number) => {
+    workbenchStore.previewsStore.setActivePreviewPort(port, 'user-select');
+  }, []);
 
   const reloadPreview = () => {
     setManualReloadCount((count) => count + 1);
@@ -878,10 +874,9 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
 
         <div className="flex-grow min-w-0 flex items-center gap-1 bg-[var(--orix-bg)] border border-[var(--orix-border)] text-[var(--orix-text)] rounded-full px-2 py-1 text-xs focus-within:border-[var(--orix-accent)]">
           <PortDropdown
-            activePreviewIndex={activePreviewIndex}
-            setActivePreviewIndex={setActivePreviewIndex}
+            activePreviewPort={activePreview?.port}
+            setActivePreviewPort={handleSelectPreviewPort}
             isDropdownOpen={isPortDropdownOpen}
-            setHasSelectedPreview={(value) => (hasSelectedPreview.current = value)}
             setIsDropdownOpen={setIsPortDropdownOpen}
             previews={previews}
           />
@@ -1249,9 +1244,19 @@ export const Preview = memo(({ selectedElement, setSelectedElement }: PreviewPro
                 />
               )}
             </>
+          ) : startupState.phase === 'installing' || startupState.phase === 'starting' ? (
+            <div className="flex flex-col gap-2 w-full h-full justify-center items-center rounded-[var(--orix-radius-panel)] border border-[var(--orix-border)] bg-[var(--orix-panel)] text-xs text-[var(--orix-text-muted)] px-4 text-center">
+              <div className="flex items-center gap-2 text-[var(--orix-text)]">
+                <div className="i-svg-spinners:90-ring-with-bg text-base" />
+                <span>Starting preview...</span>
+              </div>
+              {startupState.phase === 'installing' && (
+                <span className="text-[11px] text-[var(--orix-text-muted)]">Installing dependencies...</span>
+              )}
+            </div>
           ) : (
             <div className="flex w-full h-full justify-center items-center rounded-[var(--orix-radius-panel)] border border-[var(--orix-border)] bg-[var(--orix-panel)] text-xs text-[var(--orix-text-muted)] px-4 text-center">
-              Preview appears here once the dev server is running.
+              No preview available
             </div>
           )}
 

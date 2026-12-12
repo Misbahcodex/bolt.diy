@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type { PathWatcherEvent, WebContainer } from '@webcontainer/api';
 import { afterEach, expect, it, vi } from 'vitest';
 import { FilesStore } from './files';
@@ -58,4 +59,42 @@ it('publishes a watcher burst once and ignores unchanged file events', async () 
   expect(store.filesCount).toBe(1);
 
   unsubscribe();
+  (store as unknown as { dispose?: () => void }).dispose?.();
+});
+
+it('clears the locked items cache once per chat id change, not on timers or DOM renders', async () => {
+  vi.useFakeTimers();
+
+  const logSpy = vi.spyOn(console, 'log');
+
+  const clearLogs = () =>
+    logSpy.mock.calls.filter((args) => args.map(String).join(' ').includes('Cleared locked items cache'));
+
+  const container = { internal: { watchPaths: vi.fn() } } as unknown as WebContainer;
+
+  try {
+    window.history.replaceState({}, '', '/chat/chat-one');
+
+    const store = new FilesStore(Promise.resolve(container));
+    await Promise.resolve();
+
+    // Once for initial chat load
+    expect(clearLogs()).toHaveLength(1);
+
+    // Delayed reload timer + 30s interval + unrelated DOM mutations must NOT re-clear cache
+    document.body.appendChild(document.createElement('div'));
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(clearLogs()).toHaveLength(1);
+
+    // Changing chat ID clears cache once for the new chat ID
+    window.history.replaceState({}, '', '/chat/chat-two');
+    document.body.appendChild(document.createElement('span'));
+    await Promise.resolve();
+    expect(clearLogs()).toHaveLength(2);
+
+    (store as unknown as { dispose?: () => void }).dispose?.();
+  } finally {
+    logSpy.mockRestore();
+    window.history.replaceState({}, '', '/');
+  }
 });

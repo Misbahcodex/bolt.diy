@@ -12,9 +12,16 @@ import {
 import { searchWithRipgrep } from './ripgrepClient';
 import { classifyCheckCommand } from '~/lib/common/agentLoop';
 import { chatId } from '~/lib/persistence/useChatHistory';
+import {
+  markProjectStartupPhase,
+  projectStartupState,
+  resetProjectStartupState,
+  tryBeginProjectStartup,
+} from '~/lib/stores/projectStartup';
 import { workbenchStore } from '~/lib/stores/workbench';
 import { webcontainer } from '~/lib/webcontainer';
 import { WORK_DIR } from '~/utils/constants';
+import { createScopedLogger } from '~/utils/logger';
 import { path } from '~/utils/path';
 import { findRootPackageJson } from '~/utils/projectBootstrap';
 import type { ProjectCommands } from '~/utils/projectCommands';
@@ -32,6 +39,8 @@ export const COMMAND_WAIT_OTHER_MS = 5_000;
 export const COMMAND_IDLE_TIMEOUT_MS = 3_000;
 export const PROCESS_OUTPUT_POLL_WAIT_MS = 10_000;
 export const PROCESS_OUTPUT_RETURN_MAX_CHARS = 4_000;
+
+const startupLogger = createScopedLogger('ProjectMcpStartup');
 
 const ESC_CHAR = String.fromCharCode(27);
 const BEL_CHAR = String.fromCharCode(7);
@@ -952,6 +961,50 @@ export async function createProjectMcpBridge() {
         let reused = false;
 
         const installWaitUntil = Date.now() + INSTALL_DEPENDENCY_WAIT_MS;
+        const currentStartup = projectStartupState.get();
+
+        const isTerminalStartOwned =
+          currentStartup.generation === bridgeProjectGeneration &&
+          (currentStartup.source === 'bolt-shell' || currentStartup.source === 'action-runner') &&
+          (currentStartup.phase === 'installing' ||
+            currentStartup.phase === 'starting' ||
+            currentStartup.phase === 'running');
+
+        if (
+          purpose === 'run' &&
+          !isStaticServerCommand(command) &&
+          (workbenchStore.boltTerminal?.hasRunningDevServer?.() || isTerminalStartOwned)
+        ) {
+          startupLogger.debug(
+            `[Startup] source=project_run_command command="${command}" decision=skip-already-running`,
+          );
+
+          return success({
+            reused: true,
+            status: 'running',
+            command,
+            purpose,
+            note: 'A dev server is already running in the terminal.',
+          });
+        }
+
+        const isInstall = purpose === 'install';
+        const isRun = purpose === 'run';
+
+        if (
+          (isInstall || isRun) &&
+          (currentStartup.generation !== bridgeProjectGeneration ||
+            currentStartup.phase === 'idle' ||
+            currentStartup.phase === 'failed')
+        ) {
+          tryBeginProjectStartup({
+            source: 'project_run_command',
+            kind: isInstall ? 'install' : isStaticServerCommand(command) ? 'static' : 'dev',
+            command,
+            generation: bridgeProjectGeneration,
+            allowSameSource: true,
+          });
+        }
 
         const launch = await queueMutation(async () => {
           assertNotAborted(extra.signal);
@@ -1153,6 +1206,45 @@ export async function createProjectMcpBridge() {
         });
         assertProjectCurrent();
 
+        if (record.purpose === 'install') {
+          if (record.exitCode === 0) {
+            markProjectStartupPhase({
+              phase: 'idle',
+              source: 'project_run_command',
+              command: record.command,
+              generation: bridgeProjectGeneration,
+              onlyIfActiveSource: true,
+            });
+          } else if (record.exitCode !== undefined) {
+            markProjectStartupPhase({
+              phase: 'failed',
+              source: 'project_run_command',
+              command: record.command,
+              generation: bridgeProjectGeneration,
+              error: `Command exited with code ${record.exitCode}.`,
+              onlyIfActiveSource: true,
+            });
+          }
+        } else if (record.purpose === 'run') {
+          if (outcome.kind === 'port-ready') {
+            markProjectStartupPhase({
+              phase: 'running',
+              source: 'project_run_command',
+              command: record.command,
+              generation: bridgeProjectGeneration,
+            });
+          } else if (record.exitCode !== undefined && record.exitCode !== 0) {
+            markProjectStartupPhase({
+              phase: 'failed',
+              source: 'project_run_command',
+              command: record.command,
+              generation: bridgeProjectGeneration,
+              error: `Command exited with code ${record.exitCode}.`,
+              onlyIfActiveSource: true,
+            });
+          }
+        }
+
         return processResult(launch, record, outcome, reused);
       } catch (error) {
         if (error instanceof Error && error.name === 'AbortError') {
@@ -1198,6 +1290,17 @@ export async function createProjectMcpBridge() {
       });
       assertProjectCurrent();
 
+      if (record.purpose === 'install' && record.exitCode !== undefined) {
+        markProjectStartupPhase({
+          phase: record.exitCode === 0 ? 'idle' : 'failed',
+          source: 'project_run_command',
+          command: record.command,
+          generation: bridgeProjectGeneration,
+          error: record.exitCode === 0 ? undefined : `Command exited with code ${record.exitCode}.`,
+          onlyIfActiveSource: true,
+        });
+      }
+
       return processResult(processId, record, outcome);
     },
   );
@@ -1221,6 +1324,17 @@ export async function createProjectMcpBridge() {
       record.process.exit.then(() => record.done).catch(() => record.done),
       new Promise((resolve) => setTimeout(resolve, 1500)),
     ]);
+
+    if (
+      (record.purpose === 'run' || record.purpose === 'install') &&
+      projectStartupState.get().generation === bridgeProjectGeneration
+    ) {
+      markProjectStartupPhase({
+        phase: 'idle',
+        command: record.command,
+        generation: bridgeProjectGeneration,
+      });
+    }
 
     return success({ processId, stopped: true, command: record.command, purpose: record.purpose });
   });
@@ -1431,10 +1545,29 @@ export async function startRestoredProject(
     const snapshot = readProcessSnapshot();
     const hasReadyPreview = workbenchStore.previews.get().some((preview) => preview.ready);
 
-    return snapshot.hasRunningDevServer || Boolean(snapshot.hasRunningStaticServer) || hasReadyPreview;
+    return (
+      snapshot.hasRunningDevServer ||
+      Boolean(snapshot.hasRunningStaticServer) ||
+      Boolean(workbenchStore.boltTerminal?.hasRunningDevServer?.()) ||
+      hasReadyPreview
+    );
   };
 
   if (isPreviewOrServerActive() || readProcessSnapshot().hasRunningInstall) {
+    startupLogger.debug('[Startup] source=startRestoredProject decision=skip-already-active');
+    return;
+  }
+
+  const initialKind = setupCommand ? 'install' : isStaticServerCommand(startCommand ?? '') ? 'static' : 'dev';
+
+  const claim = tryBeginProjectStartup({
+    source: 'startRestoredProject',
+    kind: initialKind,
+    command: setupCommand || startCommand,
+    generation: context.generation,
+  });
+
+  if (!claim.allowed) {
     return;
   }
 
@@ -1477,41 +1610,74 @@ export async function startRestoredProject(
     return details;
   };
 
-  if (setupCommand) {
-    let install = await runTool(
-      'project_run_command',
-      { command: setupCommand, purpose: 'install' },
-      { stage: 'install', command: setupCommand },
-    );
-
-    const processId = install?.processId;
-
-    while (isProcessRunningStatus(install?.status) && typeof processId === 'string') {
-      install = await runTool('project_get_process_output', { processId }, { stage: 'install', command: setupCommand });
-    }
-
-    if (install?.exitCode !== 0) {
-      throw createCommandError(
-        'install',
-        setupCommand,
-        'Project setup did not confirm a successful dependency install.',
-        install,
+  try {
+    if (setupCommand) {
+      let install = await runTool(
+        'project_run_command',
+        { command: setupCommand, purpose: 'install' },
+        { stage: 'install', command: setupCommand },
       );
+
+      const processId = install?.processId;
+
+      while (isProcessRunningStatus(install?.status) && typeof processId === 'string') {
+        install = await runTool(
+          'project_get_process_output',
+          { processId },
+          { stage: 'install', command: setupCommand },
+        );
+      }
+
+      if (install?.exitCode !== 0) {
+        throw createCommandError(
+          'install',
+          setupCommand,
+          'Project setup did not confirm a successful dependency install.',
+          install,
+        );
+      }
     }
-  }
 
-  if (startCommand && !isPreviewOrServerActive() && !readProcessSnapshot().hasRunningInstall) {
-    const startResult = await runTool(
-      'project_run_command',
-      { command: startCommand, purpose: 'run' },
-      { stage: 'start', command: startCommand },
-    );
+    if (startCommand && !isPreviewOrServerActive() && !readProcessSnapshot().hasRunningInstall) {
+      markProjectStartupPhase({
+        phase: 'starting',
+        source: 'startRestoredProject',
+        kind: isStaticServerCommand(startCommand) ? 'static' : 'dev',
+        command: startCommand,
+        generation: context.generation,
+      });
 
-    const startExitCode = typeof startResult?.exitCode === 'number' ? startResult.exitCode : undefined;
+      const startResult = await runTool(
+        'project_run_command',
+        { command: startCommand, purpose: 'run' },
+        { stage: 'start', command: startCommand },
+      );
 
-    if (startExitCode !== undefined && startExitCode !== 0) {
-      throw createCommandError('start', startCommand, `Command exited with code ${startExitCode}.`, startResult);
+      const startExitCode = typeof startResult?.exitCode === 'number' ? startResult.exitCode : undefined;
+
+      if (startExitCode !== undefined && startExitCode !== 0) {
+        throw createCommandError('start', startCommand, `Command exited with code ${startExitCode}.`, startResult);
+      }
+
+      if (startResult?.status === 'port-ready' || workbenchStore.previews.get().some((preview) => preview.ready)) {
+        markProjectStartupPhase({
+          phase: 'running',
+          source: 'startRestoredProject',
+          kind: isStaticServerCommand(startCommand) ? 'static' : 'dev',
+          command: startCommand,
+          generation: context.generation,
+        });
+      }
     }
+  } catch (error) {
+    markProjectStartupPhase({
+      phase: 'failed',
+      source: 'startRestoredProject',
+      command: setupCommand || startCommand,
+      generation: context.generation,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
   }
 }
 
@@ -1521,4 +1687,5 @@ export async function closeProjectMcpBridge() {
 
   const bridge = await connection?.promise.catch(() => undefined);
   await bridge?.close();
+  resetProjectStartupState(workbenchStore.projectGeneration.get());
 }

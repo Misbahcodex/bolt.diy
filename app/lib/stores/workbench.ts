@@ -6,6 +6,7 @@ import { atom, map, type MapStore, type ReadableAtom, type WritableAtom } from '
 import { EditorStore } from './editor';
 import { FilesStore, type FileMap } from './files';
 import { PreviewsStore } from './previews';
+import { resetProjectStartupState } from './projectStartup';
 import { TerminalStore } from './terminal';
 import type { EditorDocument, ScrollPosition } from '~/components/editor/codemirror/CodeMirrorEditor';
 import { description } from '~/lib/persistence';
@@ -242,7 +243,10 @@ export class WorkbenchStore {
      * already in progress finish before clearing the container.
      */
     this.#actionGeneration++;
-    this.projectGeneration.set(this.projectGeneration.get() + 1);
+
+    const nextGeneration = this.projectGeneration.get() + 1;
+    this.projectGeneration.set(nextGeneration);
+    resetProjectStartupState(nextGeneration);
 
     for (const pending of this.#pendingStreamActions.values()) {
       clearTimeout(pending.timer);

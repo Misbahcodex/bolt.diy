@@ -1,6 +1,24 @@
 import type { WebContainer } from '@webcontainer/api';
 import { atom } from 'nanostores';
+import { markProjectStartupPhase, projectStartupState } from './projectStartup';
 import { webcontainer as defaultWebcontainer } from '~/lib/webcontainer';
+import { createScopedLogger } from '~/utils/logger';
+
+const logger = createScopedLogger('PreviewsStore');
+
+function formatHostOnly(url?: string): string {
+  if (!url) {
+    return 'none';
+  }
+
+  try {
+    return new URL(url).host || 'unknown';
+  } catch {
+    return 'invalid-url';
+  }
+}
+
+const LOCAL_STORAGE_PATCHED = Symbol.for('orix.previews.localStoragePatched');
 
 // Extend Window interface to include our custom property
 declare global {
@@ -28,8 +46,12 @@ export class PreviewsStore {
   #refreshTimeouts = new Map<string, NodeJS.Timeout>();
   #REFRESH_DELAY = 300;
   #storageChannel?: BroadcastChannel;
+  #portOpenOrder = new Map<number, number>();
+  #openSeq = 0;
+  #lastEventSource = 'init';
 
   previews = atom<PreviewInfo[]>([]);
+  activePreviewPort = atom<number | undefined>(undefined);
   reloadCounter = atom<number>(0);
 
   constructor(webcontainerPromise: Promise<WebContainer>) {
@@ -70,15 +92,24 @@ export class PreviewsStore {
       };
     }
 
-    // Override localStorage setItem to catch all changes
-    if (typeof window !== 'undefined') {
+    // Override localStorage setItem once to catch cross-tab changes
+    if (
+      typeof window !== 'undefined' &&
+      !(localStorage.setItem as unknown as Record<symbol, boolean>)[LOCAL_STORAGE_PATCHED]
+    ) {
       const originalSetItem = localStorage.setItem;
 
-      localStorage.setItem = (...args) => {
+      const wrappedSetItem = (...args: Parameters<Storage['setItem']>) => {
         originalSetItem.apply(localStorage, args);
-        this._broadcastStorageSync();
+        activePreviewsStore?._broadcastStorageSync();
       };
+      (wrappedSetItem as unknown as Record<symbol, boolean>)[LOCAL_STORAGE_PATCHED] = true;
+      localStorage.setItem = wrappedSetItem;
     }
+
+    this.previews.listen((nextPreviews) => {
+      this.#reconcileActivePreviewPort(nextPreviews, this.#lastEventSource);
+    });
 
     this.#init();
   }
@@ -174,12 +205,76 @@ export class PreviewsStore {
     }
   }
 
+  setActivePreviewPort(port: number | undefined, source = 'user-select') {
+    const prevPort = this.activePreviewPort.get();
+    const target = port !== undefined ? this.previews.get().find((preview) => preview.port === port) : undefined;
+
+    if (prevPort !== port) {
+      logger.debug(
+        `[Previews] active preview change: ${prevPort ?? 'none'} -> ${port ?? 'none'} host=${formatHostOnly(target?.baseUrl)} source=${source}`,
+      );
+      this.activePreviewPort.set(port);
+    }
+  }
+
+  #reconcileActivePreviewPort(previews: readonly PreviewInfo[], source: string) {
+    for (const preview of previews) {
+      if (preview.ready && !this.#portOpenOrder.has(preview.port)) {
+        this.#portOpenOrder.set(preview.port, ++this.#openSeq);
+      }
+    }
+
+    const currentPort = this.activePreviewPort.get();
+
+    const currentEntry =
+      currentPort !== undefined ? previews.find((preview) => preview.port === currentPort) : undefined;
+
+    const readyPreviews = previews.filter((preview) => preview.ready);
+
+    // Keep current port if it is still open & ready (including across array reordering)
+    if (currentEntry?.ready) {
+      return;
+    }
+
+    if (readyPreviews.length > 0) {
+      // Pick the most recently opened ready preview (when none was active or the active one closed)
+      const sortedByRecency = [...readyPreviews].sort(
+        (a, b) => (this.#portOpenOrder.get(b.port) ?? 0) - (this.#portOpenOrder.get(a.port) ?? 0),
+      );
+      const nextPreview =
+        currentEntry === undefined && readyPreviews.length > 1 && source === 'previews-store-update'
+          ? readyPreviews[0]
+          : sortedByRecency[0];
+
+      this.setActivePreviewPort(nextPreview.port, currentPort !== undefined ? 'active-closed-fallback' : source);
+
+      return;
+    }
+
+    const fallbackPort = previews[0]?.port;
+    this.setActivePreviewPort(fallbackPort, fallbackPort !== undefined ? 'fallback-unready' : 'empty');
+  }
+
   async #init() {
     const webcontainer = await this.#webcontainer;
 
     // Listen for server ready events
     webcontainer.on('server-ready', (port, url) => {
       console.log('[Preview] Server ready on port:', port, url);
+      logger.debug(`[Previews] server-ready port=${port} host=${formatHostOnly(url)} source=webcontainer:server-ready`);
+
+      const startup = projectStartupState.get();
+
+      if (startup.phase === 'installing' || startup.phase === 'starting') {
+        markProjectStartupPhase({
+          phase: 'running',
+          source: startup.source,
+          kind: startup.kind,
+          command: startup.command,
+          generation: startup.generation,
+        });
+      }
+
       this.broadcastUpdate(url);
 
       // Initial storage sync when preview is ready
@@ -191,23 +286,58 @@ export class PreviewsStore {
       let previewInfo = this.#availablePreviews.get(port);
 
       if (type === 'close') {
+        const prevReady = previewInfo?.ready ?? false;
+        const prevHost = formatHostOnly(previewInfo?.baseUrl ?? url);
         this.#availablePreviews.delete(port);
+        this.#portOpenOrder.delete(port);
+        logger.debug(
+          `[Previews] port closed & entry removed port=${port} host=${prevHost} ready=${String(prevReady)}->false source=webcontainer:port-close`,
+        );
+
+        this.#lastEventSource = 'webcontainer:port-close';
         this.previews.set(this.previews.get().filter((preview) => preview.port !== port));
+        this.#lastEventSource = 'previews-store-update';
 
         return;
       }
 
+      const nextReady = type === 'open';
+      const prevReady = previewInfo?.ready;
+      const hadEntry = Boolean(previewInfo);
+
       if (!previewInfo) {
-        previewInfo = { port, ready: type === 'open', baseUrl: url, reloadVersion: 0 };
+        previewInfo = { port, ready: nextReady, baseUrl: url, reloadVersion: 0 };
         this.#availablePreviews.set(port, previewInfo);
       } else {
-        previewInfo.ready = type === 'open';
+        previewInfo.ready = nextReady;
         previewInfo.baseUrl = url;
       }
+
+      if (nextReady) {
+        this.#portOpenOrder.set(port, ++this.#openSeq);
+
+        const startup = projectStartupState.get();
+
+        if (startup.phase === 'installing' || startup.phase === 'starting') {
+          markProjectStartupPhase({
+            phase: 'running',
+            source: startup.source,
+            kind: startup.kind,
+            command: startup.command,
+            generation: startup.generation,
+          });
+        }
+      }
+
+      logger.debug(
+        `[Previews] port ${type} (${hadEntry ? 'replaced' : 'added'}) port=${port} host=${formatHostOnly(url)} ready=${String(prevReady ?? false)}->${String(nextReady)} source=webcontainer:port-${type}`,
+      );
 
       const existingPreviews = this.previews.get();
       const withoutPort = existingPreviews.filter((preview) => preview.port !== port);
       const existingIndex = existingPreviews.findIndex((preview) => preview.port === port);
+
+      this.#lastEventSource = `webcontainer:port-${type}`;
 
       if (existingIndex >= 0) {
         const updated = [...withoutPort];
@@ -216,6 +346,8 @@ export class PreviewsStore {
       } else {
         this.previews.set([...withoutPort, { ...previewInfo }]);
       }
+
+      this.#lastEventSource = 'previews-store-update';
 
       if (type === 'open') {
         this.broadcastUpdate(url);
@@ -302,8 +434,13 @@ export class PreviewsStore {
 
         const nextPreviews = [...previews];
         nextPreviews[index] = { ...current, reloadVersion: nextVersion };
+        logger.debug(
+          `[Previews] entry refreshed port=${current.port} host=${formatHostOnly(current.baseUrl)} reloadVersion=${nextVersion} source=refreshPreview`,
+        );
         this.reloadCounter.set(this.reloadCounter.get() + 1);
+        this.#lastEventSource = 'refreshPreview';
         this.previews.set(nextPreviews);
+        this.#lastEventSource = 'previews-store-update';
       }
 
       this.#refreshTimeouts.delete(previewId);
@@ -327,11 +464,18 @@ export class PreviewsStore {
       clearTimeout(timeout);
     }
 
+    const previousCount = this.previews.get().length;
+    logger.debug(`[Previews] store reset clearedCount=${previousCount} source=reset`);
+
     this.#refreshTimeouts.clear();
     this.#availablePreviews.clear();
+    this.#portOpenOrder.clear();
+    this.#openSeq = 0;
     this.#lastUpdate.clear();
     this.reloadCounter.set(0);
+    this.#lastEventSource = 'reset';
     this.previews.set([]);
+    this.#lastEventSource = 'previews-store-update';
   }
 }
 

@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatImpl } from '~/components/chat/Chat.client';
 import { chatId } from '~/lib/persistence/useChatHistory';
 import type { FileMap } from '~/lib/stores/files';
+import { resetProjectStartupState } from '~/lib/stores/projectStartup';
+import { workbenchStore } from '~/lib/stores/workbench';
 import type { ActionAlert } from '~/types/actions';
 import { buildStaticServerCommand } from '~/utils/staticServer';
 
@@ -248,6 +250,7 @@ describe('Post-turn project bootstrap in Chat.client.tsx', () => {
 
     mockAutoSelectTemplate.value = false;
     chatId.set(undefined);
+    resetProjectStartupState(mockProjectGenerationAtom.get());
     mockFilesAtom.set({});
     mockPreviewsAtom.set([]);
     mockAlertAtom.set(undefined);
@@ -1256,6 +1259,7 @@ describe('Reloaded project single-start guard and install failure UX', () => {
 
     mockAutoSelectTemplate.value = false;
     chatId.set(undefined);
+    resetProjectStartupState(mockProjectGenerationAtom.get());
     mockFilesAtom.set({});
     mockPreviewsAtom.set([]);
     mockAlertAtom.set(undefined);
@@ -1570,5 +1574,102 @@ describe('Reloaded project single-start guard and install failure UX', () => {
     await waitFor(() => {
       expect(screen.queryByText('Installing dependencies & starting preview...')).not.toBeInTheDocument();
     });
+  });
+
+  it('does not re-execute starter file writes or setup start actions on reload when history contains template markup', async () => {
+    chatId.set('chat-reload-template-history');
+    mockFilesAtom.set({
+      '/home/project/package.json': { type: 'file', content: PACKAGE_JSON, isBinary: false },
+      '/home/project/src/App.tsx': {
+        type: 'file',
+        content: 'export default function App() { return <h1>Saved</h1>; }',
+        isBinary: false,
+      },
+    });
+
+    vi.mocked(workbenchStore.addArtifact).mockClear();
+    vi.mocked(workbenchStore.addAction).mockClear();
+    vi.mocked(workbenchStore.runAction).mockClear();
+
+    mockCallProjectTool.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+      if (name === 'project_run_command' && args.purpose === 'install') {
+        return {
+          structuredContent: {
+            processId: 'p-install-tpl',
+            command: args.command,
+            purpose: 'install',
+            status: 'exited',
+            exitCode: 0,
+            output: 'added 5 packages',
+          },
+        };
+      }
+
+      if (name === 'project_run_command' && args.purpose === 'run') {
+        return {
+          structuredContent: {
+            processId: 'p-dev-tpl',
+            command: args.command,
+            purpose: 'run',
+            status: 'port-ready',
+            output: 'VITE ready on 5173',
+          },
+        };
+      }
+
+      return { structuredContent: {} };
+    });
+
+    render(
+      <MemoryRouter>
+        <ChatImpl
+          initialMessages={[
+            {
+              id: 'm-tpl-files',
+              role: 'assistant',
+              parts: [
+                {
+                  type: 'text',
+                  text: '<boltArtifact id="imported-files" title="Starter"><boltAction type="file" filePath="src/App.tsx">starter placeholder</boltAction></boltArtifact>',
+                },
+              ],
+            } as any,
+            {
+              id: 'm-tpl-setup',
+              role: 'assistant',
+              parts: [
+                {
+                  type: 'text',
+                  text: '<boltArtifact id="project-setup" title="Setup"><boltAction type="shell">npm install</boltAction><boltAction type="start">npm run dev</boltAction></boltArtifact>',
+                },
+              ],
+            } as any,
+          ]}
+          archivedMessages={[]}
+          restoredProject={{
+            type: 'Node.js',
+            setupCommand: 'npm install',
+            startCommand: 'npm run dev',
+            followupMessage: '',
+          }}
+          chatChanged={true}
+          storeMessageHistory={vi.fn().mockResolvedValue(undefined)}
+          importChat={vi.fn().mockResolvedValue(undefined)}
+          exportChat={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      const runCalls = mockCallProjectTool.mock.calls.filter(([name]) => name === 'project_run_command');
+      expect(runCalls.filter(([, args]) => args.purpose === 'install')).toHaveLength(1);
+      expect(runCalls.filter(([, args]) => args.purpose === 'run')).toHaveLength(1);
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    // ActionRunner must NOT overwrite snapshot files or start a second dev server via BoltShell
+    expect(workbenchStore.runAction).not.toHaveBeenCalled();
+    expect(workbenchStore.addAction).not.toHaveBeenCalled();
   });
 });

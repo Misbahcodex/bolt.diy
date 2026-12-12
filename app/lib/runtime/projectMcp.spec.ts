@@ -68,6 +68,7 @@ import {
   getRestoredProjectErrorDetails,
   startRestoredProject,
 } from './projectMcp';
+import { resetProjectStartupState, tryBeginProjectStartup } from '~/lib/stores/projectStartup';
 import { workbenchStore } from '~/lib/stores/workbench';
 
 let bridge: Awaited<ReturnType<typeof createProjectMcpBridge>> | undefined;
@@ -382,6 +383,25 @@ describe('project command tools', () => {
       output: 'line 1\nnpm ERR! could not resolve dependency\n',
       errorText: 'Command exited with code 1.',
     });
+  });
+
+  it('reuses and skips spawning when bolt-shell already owns the shared startup guard', async () => {
+    spawn.mockReset();
+    bridge = await createProjectMcpBridge();
+
+    tryBeginProjectStartup({
+      source: 'bolt-shell',
+      kind: 'dev',
+      command: 'npm run dev',
+      generation: workbenchStore.projectGeneration.get(),
+    });
+
+    const result = await bridge.callTool('project_run_command', { command: 'npm run dev', purpose: 'run' });
+
+    expect(spawn).not.toHaveBeenCalled();
+    expect(result.structuredContent).toMatchObject({ reused: true, status: 'running' });
+
+    resetProjectStartupState(workbenchStore.projectGeneration.get());
   });
 });
 

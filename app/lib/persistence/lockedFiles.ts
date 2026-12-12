@@ -381,9 +381,6 @@ export function isPathInLockedFolder(chatId: string, path: string): { locked: bo
  */
 export function migrateLegacyLocks(currentChatId: string): void {
   try {
-    // Force a fresh read from localStorage
-    clearCache();
-
     // Get the items directly from localStorage
     if (typeof localStorage !== 'undefined') {
       const lockedItemsJson = localStorage.getItem(LOCKED_FILES_KEY);
@@ -525,7 +522,7 @@ export function clearAllLocksForChat(chatId: string): void {
  */
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event) => {
-    if (event.key === LOCKED_FILES_KEY) {
+    if (event.key === LOCKED_FILES_KEY && event.newValue !== event.oldValue) {
       logger.info('Detected localStorage change for locked items, refreshing cache');
       clearCache();
     }

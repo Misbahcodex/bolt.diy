@@ -1,10 +1,12 @@
 import type { WebContainer } from '@webcontainer/api';
 import { atom, map, type MapStore } from 'nanostores';
 import type { ActionCallbackData } from './message-parser';
+import { markProjectStartupPhase, projectStartupState, tryBeginProjectStartup } from '~/lib/stores/projectStartup';
 import type { ActionAlert, BoltAction, DeployAlert, FileHistory, SupabaseAction, SupabaseAlert } from '~/types/actions';
 import { createScopedLogger } from '~/utils/logger';
 import { path as nodePath } from '~/utils/path';
-import type { BoltShell } from '~/utils/shell';
+import { isDependencyChangingCommand, type BoltShell } from '~/utils/shell';
+import { isStaticServerCommand } from '~/utils/staticServer';
 import { unreachable } from '~/utils/unreachable';
 
 const logger = createScopedLogger('ActionRunner');
@@ -172,7 +174,53 @@ export class ActionRunner {
     try {
       switch (action.type) {
         case 'shell': {
-          await this.#runShellAction(action);
+          const isInstallCmd = isDependencyChangingCommand(action.content);
+          const generation = projectStartupState.get().generation;
+
+          if (isInstallCmd) {
+            const claim = tryBeginProjectStartup({
+              source: 'action-runner',
+              kind: 'install',
+              command: action.content,
+              generation,
+              allowSameSource: true,
+            });
+
+            if (!claim.allowed) {
+              logger.debug(`[ActionRunner] Skipping duplicate install (${claim.decision}): ${action.content}`);
+              this.#updateAction(actionId, { status: 'complete' });
+
+              return;
+            }
+          }
+
+          try {
+            await this.#runShellAction(action);
+
+            if (isInstallCmd) {
+              markProjectStartupPhase({
+                phase: 'idle',
+                source: 'action-runner',
+                command: action.content,
+                generation,
+                onlyIfActiveSource: true,
+              });
+            }
+          } catch (shellError) {
+            if (isInstallCmd) {
+              markProjectStartupPhase({
+                phase: 'failed',
+                source: 'action-runner',
+                command: action.content,
+                generation,
+                error: shellError instanceof Error ? shellError.message : String(shellError),
+                onlyIfActiveSource: true,
+              });
+            }
+
+            throw shellError;
+          }
+
           break;
         }
         case 'file': {
@@ -202,19 +250,52 @@ export class ActionRunner {
           break;
         }
         case 'start': {
-          // making the start app non blocking
+          const generation = projectStartupState.get().generation;
 
+          const claim = tryBeginProjectStartup({
+            source: 'action-runner',
+            kind: isStaticServerCommand(action.content) ? 'static' : 'dev',
+            command: action.content,
+            generation,
+          });
+
+          if (!claim.allowed) {
+            logger.debug(`[ActionRunner] Skipping duplicate start action (${claim.decision}): ${action.content}`);
+            this.#updateAction(actionId, { status: 'complete' });
+
+            return;
+          }
+
+          // making the start app non blocking
           this.#runStartAction(action)
             .then(() => {
-              if (!action.abortSignal.aborted) {
-                this.#updateAction(actionId, { status: 'complete' });
+              if (action.abortSignal.aborted) {
+                markProjectStartupPhase({
+                  phase: 'idle',
+                  source: 'action-runner',
+                  command: action.content,
+                  generation,
+                  onlyIfActiveSource: true,
+                });
+
+                return;
               }
+
+              this.#updateAction(actionId, { status: 'complete' });
             })
             .catch((err: Error) => {
               if (action.abortSignal.aborted) {
                 return;
               }
 
+              markProjectStartupPhase({
+                phase: 'failed',
+                source: 'action-runner',
+                command: action.content,
+                generation,
+                error: err.message,
+                onlyIfActiveSource: true,
+              });
               this.#updateAction(actionId, { status: 'failed', error: 'Action failed' });
               logger.error(`[${action.type}]:Action failed\n\n`, err);
 

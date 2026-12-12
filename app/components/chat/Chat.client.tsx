@@ -57,6 +57,12 @@ import { logStore } from '~/lib/stores/logs';
 import { useMCPStore } from '~/lib/stores/mcp';
 import { usePluginStore } from '~/lib/stores/plugins';
 import { usePreviewStore } from '~/lib/stores/previews';
+import {
+  markProjectStartupPhase,
+  projectStartupState,
+  resetProjectStartupState,
+  tryBeginProjectStartup,
+} from '~/lib/stores/projectStartup';
 import { streamingState } from '~/lib/stores/streaming';
 import { supabaseConnection } from '~/lib/stores/supabase';
 import { clearTerminalContext, terminalContextAttachments } from '~/lib/stores/terminalContext';
@@ -153,8 +159,12 @@ const processSampledMessages = createSampler(
     initialMessages: UIMessage[];
     isLoading: boolean;
     isPreparingProject: boolean;
-    allowCodeActions: boolean;
-    parseMessages: (messages: UIMessage[], isLoading: boolean, allowCodeActions?: boolean) => void;
+    allowCodeActions: boolean | ((message: { id: string }) => boolean);
+    parseMessages: (
+      messages: UIMessage[],
+      isLoading: boolean,
+      allowCodeActions?: boolean | ((message: { id: string }) => boolean),
+    ) => void;
     storeMessageHistory: (messages: UIMessage[], isStreaming?: boolean) => Promise<void>;
   }) => {
     const {
@@ -207,6 +217,12 @@ export const ChatImpl = memo(
     const startedRestoredProjectRef = useRef<ProjectCommands>(undefined);
     const projectStartInProgressRef = useRef(false);
     const projectStartTokenRef = useRef(0);
+
+    const restoredMessageIds = useMemo(
+      () => new Set(restoredProject ? initialMessages.map((message) => message.id) : []),
+      [restoredProject, initialMessages],
+    );
+
     const hasStoredMessages = initialMessages.length > 0 || archivedMessages.length > 0;
     const [chatStarted, setChatStarted] = useState(hasStoredMessages);
     const [uploadedFiles, setUploadedFiles] = useState<File[]>([]);
@@ -934,27 +950,42 @@ export const ChatImpl = memo(
         resetParsedMessages();
         projectStartInProgressRef.current = false;
         projectStartTokenRef.current += 1;
+        resetProjectStartupState(workbenchStore.projectGeneration.get());
       }
 
-      parseMessages(initialMessages, false);
+      /*
+       * Reloaded chats already have their snapshot files restored to disk and are
+       * started via `startRestoredProject`. Re-parsing history with code actions
+       * enabled would overwrite snapshot files and re-run starter shell/start actions.
+       */
+      parseMessages(initialMessages, false, !restoredProject);
 
       const activeChatId = chatId.get();
 
       if (restoredProject && activeChatId && startedRestoredProjectRef.current !== restoredProject) {
         startedRestoredProjectRef.current = restoredProject;
 
+        const generation = workbenchStore.projectGeneration.get();
         const processSnapshot = getProjectProcessSnapshot();
         const hasReadyPreview = workbenchStore.previews.get().some((preview) => preview.ready);
+        const currentStartup = projectStartupState.get();
+
+        const sharedStartupActive =
+          currentStartup.generation === generation &&
+          (currentStartup.phase === 'installing' ||
+            currentStartup.phase === 'starting' ||
+            currentStartup.phase === 'running');
 
         const alreadyRunning =
           projectStartInProgressRef.current ||
+          sharedStartupActive ||
           processSnapshot.hasRunningInstall ||
           processSnapshot.hasRunningDevServer ||
           Boolean(processSnapshot.hasRunningStaticServer) ||
+          Boolean(workbenchStore.boltTerminal?.hasRunningDevServer?.()) ||
           hasReadyPreview;
 
         if (!alreadyRunning) {
-          const generation = workbenchStore.projectGeneration.get();
           const startToken = ++projectStartTokenRef.current;
           projectStartInProgressRef.current = true;
 
@@ -1033,6 +1064,10 @@ export const ChatImpl = memo(
     }, [messages.length, isLoading]);
 
     useEffect(() => {
+      if (restoredProject) {
+        return undefined;
+      }
+
       const starterSetupMessage = initialMessages.find((message) =>
         getMessageText(message).includes('<boltArtifact id="project-setup"'),
       );
@@ -1057,7 +1092,7 @@ export const ChatImpl = memo(
       return () => {
         cancelled = true;
       };
-    }, [initialMessages, parseMessages]);
+    }, [initialMessages, parseMessages, restoredProject]);
 
     useEffect(() => {
       if (chatChanged) {
@@ -1132,14 +1167,21 @@ export const ChatImpl = memo(
       turnPendingBootstrapRef.current = false;
       activeTurnIdRef.current = null;
 
-      if (chatMode !== 'build' || projectStartInProgressRef.current) {
+      const runGeneration = workbenchStore.projectGeneration.get();
+      const activeStartup = projectStartupState.get();
+
+      if (
+        chatMode !== 'build' ||
+        projectStartInProgressRef.current ||
+        (activeStartup.generation === runGeneration &&
+          (activeStartup.phase === 'installing' || activeStartup.phase === 'starting'))
+      ) {
         return;
       }
 
       const startToken = ++projectStartTokenRef.current;
       projectStartInProgressRef.current = true;
 
-      const runGeneration = workbenchStore.projectGeneration.get();
       const runChatId = chatId.get();
       const endedWithError = turnEndedWithErrorRef.current || error != null || chatStore.get().aborted === true;
       const endedWithBudgetExceeded = budgetExceededTurnRef.current;
@@ -1217,6 +1259,17 @@ export const ChatImpl = memo(
           if (decision === 'static-serve') {
             const staticCommand = buildStaticServerCommand(STATIC_PREVIEW_PORT);
 
+            const claim = tryBeginProjectStartup({
+              source: 'post-turn-bootstrap',
+              kind: 'static',
+              command: staticCommand,
+              generation: runGeneration,
+            });
+
+            if (!claim.allowed) {
+              return;
+            }
+
             setProgressAnnotations([
               {
                 type: 'progress',
@@ -1240,6 +1293,15 @@ export const ChatImpl = memo(
               setProgressAnnotations([]);
 
               if (staticResult.isError || (staticExitCode !== undefined && staticExitCode !== 0)) {
+                markProjectStartupPhase({
+                  phase: 'failed',
+                  source: 'post-turn-bootstrap',
+                  command: staticCommand,
+                  generation: runGeneration,
+                  error:
+                    typeof staticDetails?.error === 'string' ? staticDetails.error : 'Failed to start static preview.',
+                });
+
                 const formatted = formatBootstrapInstallError(
                   staticCommand,
                   staticExitCode,
@@ -1263,9 +1325,23 @@ export const ChatImpl = memo(
                 typeof staticDetails?.processId === 'string'
               ) {
                 activeStaticServerProcessIdRef.current = staticDetails.processId;
+                markProjectStartupPhase({
+                  phase: 'running',
+                  source: 'post-turn-bootstrap',
+                  kind: 'static',
+                  command: staticCommand,
+                  generation: runGeneration,
+                });
               }
             } catch (staticError) {
               setProgressAnnotations([]);
+              markProjectStartupPhase({
+                phase: 'failed',
+                source: 'post-turn-bootstrap',
+                command: staticCommand,
+                generation: runGeneration,
+                error: staticError instanceof Error ? staticError.message : String(staticError),
+              });
 
               const formatted = formatBootstrapInstallError(
                 staticCommand,
@@ -1301,6 +1377,10 @@ export const ChatImpl = memo(
             );
           }
 
+          if (stoppedStaticServer) {
+            resetProjectStartupState(runGeneration);
+          }
+
           activeStaticServerProcessIdRef.current = undefined;
 
           if (!isCurrentTurnStillIdle()) {
@@ -1322,6 +1402,17 @@ export const ChatImpl = memo(
           });
 
           const commands = await detectProjectCommands(projectFiles);
+
+          const bootstrapClaim = tryBeginProjectStartup({
+            source: 'post-turn-bootstrap',
+            kind: decision === 'install-and-dev' && commands.setupCommand ? 'install' : 'dev',
+            command: (decision === 'install-and-dev' ? commands.setupCommand : commands.startCommand) ?? '',
+            generation: runGeneration,
+          });
+
+          if (!bootstrapClaim.allowed) {
+            return;
+          }
 
           if (decision === 'install-and-dev' && commands.setupCommand) {
             setProgressAnnotations([
@@ -1363,6 +1454,13 @@ export const ChatImpl = memo(
 
               if (result.isError || (exitCode !== undefined && exitCode !== 0)) {
                 setProgressAnnotations([]);
+                markProjectStartupPhase({
+                  phase: 'failed',
+                  source: 'post-turn-bootstrap',
+                  command: commands.setupCommand,
+                  generation: runGeneration,
+                  error: errorText ?? `Command exited with code ${exitCode}.`,
+                });
 
                 const formatted = formatBootstrapInstallError(commands.setupCommand, exitCode, output, errorText);
                 workbenchStore.actionAlert.set({
@@ -1380,6 +1478,13 @@ export const ChatImpl = memo(
               lastInstalledPackageJsonRef.current = rootPackage?.content;
             } catch (installError) {
               setProgressAnnotations([]);
+              markProjectStartupPhase({
+                phase: 'failed',
+                source: 'post-turn-bootstrap',
+                command: commands.setupCommand,
+                generation: runGeneration,
+                error: installError instanceof Error ? installError.message : String(installError),
+              });
 
               const formatted = formatBootstrapInstallError(
                 commands.setupCommand,
@@ -1413,8 +1518,23 @@ export const ChatImpl = memo(
             (!stoppedStaticServer && workbenchStore.previews.get().some((preview) => preview.ready))
           ) {
             setProgressAnnotations([]);
+            markProjectStartupPhase({
+              phase: latestProcesses.hasRunningDevServer ? 'running' : 'idle',
+              source: 'post-turn-bootstrap',
+              generation: runGeneration,
+              onlyIfActiveSource: true,
+            });
+
             return;
           }
+
+          markProjectStartupPhase({
+            phase: 'starting',
+            source: 'post-turn-bootstrap',
+            kind: 'dev',
+            command: commands.startCommand,
+            generation: runGeneration,
+          });
 
           setProgressAnnotations([
             {
@@ -1438,6 +1558,14 @@ export const ChatImpl = memo(
           setProgressAnnotations([]);
 
           if (startResult.isError || (startExitCode !== undefined && startExitCode !== 0)) {
+            markProjectStartupPhase({
+              phase: 'failed',
+              source: 'post-turn-bootstrap',
+              command: commands.startCommand,
+              generation: runGeneration,
+              error: typeof startDetails?.error === 'string' ? startDetails.error : 'Failed to start dev server.',
+            });
+
             const formatted = formatBootstrapInstallError(
               commands.startCommand,
               startExitCode,
@@ -1450,6 +1578,17 @@ export const ChatImpl = memo(
               description: formatted.description,
               content: formatted.content,
               source: 'terminal',
+            });
+          } else if (
+            startDetails?.status === 'port-ready' ||
+            workbenchStore.previews.get().some((preview) => preview.ready)
+          ) {
+            markProjectStartupPhase({
+              phase: 'running',
+              source: 'post-turn-bootstrap',
+              kind: 'dev',
+              command: commands.startCommand,
+              generation: runGeneration,
             });
           }
         } catch (bootstrapError) {
@@ -1518,11 +1657,11 @@ export const ChatImpl = memo(
         initialMessages,
         isLoading,
         isPreparingProject: fakeLoading,
-        allowCodeActions: chatMode === 'build',
+        allowCodeActions: (message) => chatMode === 'build' && !restoredMessageIds.has(message.id),
         parseMessages,
         storeMessageHistory,
       });
-    }, [messages, isLoading, fakeLoading, parseMessages, chatMode]);
+    }, [messages, isLoading, fakeLoading, parseMessages, chatMode, restoredMessageIds]);
 
     const scrollTextArea = () => {
       const textarea = textareaRef.current;
