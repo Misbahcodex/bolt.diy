@@ -15,7 +15,7 @@
     "build": "react-router build",
     "dev": "node pre-start.cjs  && react-router dev --host ::",
     "dev:local": "node scripts/start-local.mjs",
-    "test": "vitest --run",
+    "test": "vitest --run --project node --project dom",
     "test:db": "vitest run tests/db",
     "check:templates": "node scripts/check-templates.mjs",
     "check:cache": "node scripts/check-cache.mjs",

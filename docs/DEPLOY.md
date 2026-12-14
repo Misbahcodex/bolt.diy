@@ -145,3 +145,11 @@ npx wrangler deploy
 - [ ] Signing up / signing in at `/auth/login` redirects to `/studio` and loads authenticated session + credits.
 - [ ] Sending a `/studio` prompt streams a build, updates `chat_turns` + `rate_limit_counters`, and settles credits once per turn.
 - [ ] Triggering or waiting for the `*/15 * * * *` cron shows `[scheduled.maintenance] sweep_all_maintenance completed` with zero errors in `npx wrangler tail`.
+
+---
+
+## Testing
+
+- `npm test` — Runs the default `node` and `dom` Vitest suites (`vitest --run --project node --project dom`).
+- `npm run test:db` — Runs database integration tests (`vitest run tests/db`); requires Docker with local Supabase running (`npx supabase start`).
+- `npm run test:perf` — Runs performance tests (`vitest --run tests/performance`), separated from `npm test` so frame-timing budgets are not skewed by parallel test execution.
