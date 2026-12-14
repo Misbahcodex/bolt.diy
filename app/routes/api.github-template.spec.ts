@@ -234,54 +234,60 @@ describe('GitHub template loader', () => {
     expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/video\.mp4/));
   });
 
-  it('rejects archives exceeding compressed size, total uncompressed size, or file count limits', async () => {
-    // 1. Compressed Content-Length over 15 MB
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(
-        async () =>
-          new Response(new Uint8Array(0), {
-            status: 200,
-            headers: { 'Content-Length': String(MAX_ARCHIVE_BYTES + 1) },
-          }),
-      ),
-    );
+  it(
+    'rejects archives exceeding compressed size, total uncompressed size, or file count limits',
+    async () => {
+      // 1. Compressed Content-Length over 15 MB
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          async () =>
+            new Response(new Uint8Array(0), {
+              status: 200,
+              headers: { 'Content-Length': String(MAX_ARCHIVE_BYTES + 1) },
+            }),
+        ),
+      );
 
-    let response = await callLoader();
-    expect(response.status).toBe(502);
-    expect(JSON.stringify(await response.json())).toMatch(/compressed|15\s*MB/i);
+      let response = await callLoader();
+      expect(response.status).toBe(502);
+      expect(JSON.stringify(await response.json())).toMatch(/compressed|15\s*MB/i);
 
-    // 2. Total uncompressed size over 40 MB (across 9 x 4.8 MB text files -> each < 5 MB, total > 40 MB)
-    const perFile = 4.8 * 1024 * 1024;
-    const manyBigTextFiles: Record<string, Uint8Array> = {};
+      // 2. Total uncompressed size over 40 MB (across 9 x 4.8 MB text files -> each < 5 MB, total > 40 MB)
+      const perFile = 4.8 * 1024 * 1024;
+      const manyBigTextFiles: Record<string, Uint8Array> = {};
 
-    for (let i = 0; i < Math.ceil(MAX_UNCOMPRESSED_BYTES / perFile) + 1; i++) {
-      manyBigTextFiles[`repo-sha/file-${i}.txt`] = new Uint8Array(perFile).fill(97);
-    }
+      for (let i = 0; i < Math.ceil(MAX_UNCOMPRESSED_BYTES / perFile) + 1; i++) {
+        manyBigTextFiles[`repo-sha/file-${i}.txt`] = new Uint8Array(perFile).fill(97);
+      }
 
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => new Response(Buffer.from(zipSync(manyBigTextFiles)), { status: 200 })),
-    );
-    response = await callLoader();
-    expect(response.status).toBe(502);
-    expect(JSON.stringify(await response.json())).toMatch(/uncompressed|40\s*MB/i);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(Buffer.from(zipSync(manyBigTextFiles)), { status: 200 })),
+      );
+      response = await callLoader();
+      expect(response.status).toBe(502);
+      expect(JSON.stringify(await response.json())).toMatch(/uncompressed|40\s*MB/i);
 
-    // 3. Over MAX_FILE_COUNT (3000 files)
-    const tooManyFiles: Record<string, Uint8Array> = {};
+      // 3. Over MAX_FILE_COUNT (3000 files)
+      const tooManyFiles: Record<string, Uint8Array> = {};
 
-    for (let i = 0; i <= MAX_FILE_COUNT; i++) {
-      tooManyFiles[`repo-sha/f${i}.txt`] = strToU8('x');
-    }
+      for (let i = 0; i <= MAX_FILE_COUNT; i++) {
+        tooManyFiles[`repo-sha/f${i}.txt`] = strToU8('x');
+      }
 
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => new Response(Buffer.from(zipSync(tooManyFiles)), { status: 200 })),
-    );
-    response = await callLoader();
-    expect(response.status).toBe(502);
-    expect(JSON.stringify(await response.json())).toMatch(/file count|3000/i);
-  });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(Buffer.from(zipSync(tooManyFiles)), { status: 200 })),
+      );
+      response = await callLoader();
+      expect(response.status).toBe(502);
+      expect(JSON.stringify(await response.json())).toMatch(/file count|3000/i);
+    },
+
+    // Allocating and zipping >40 MB / 3,000+ test buffers exceeds 5000ms under full-suite CPU load.
+    30_000,
+  );
 
   it('uses Cloudflare caches.default for 1-hour cache hits and falls back cleanly when caches is undefined', async () => {
     const archive = zipSync({

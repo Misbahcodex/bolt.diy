@@ -28,6 +28,7 @@ export {
   createCreditReservationSession,
   decideTurnSettlement,
   ensureMinimumCreditBalance,
+  ensurePositiveCreditBalanceReadOnly,
   getCreditSummaryForUser,
   getUserPlanTier,
   recordAiAuditLog,

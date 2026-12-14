@@ -1,12 +1,14 @@
 import type { User } from '@supabase/supabase-js';
-import { streamText as aiStreamText } from 'ai';
+import { generateText, streamText as aiStreamText } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
 import { createStaticHandler, RouterContextProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   GATEWAY_PROVIDER_DEFINITIONS,
+  PUBLIC_GATEWAY_PROVIDER_LABEL,
   executeGatewayGenerate,
   executeGatewayStream,
+  getGatewayProviderOptions,
   getManagedProviderHealthSnapshots,
   isManagedAiMode,
   normalizeGatewayError,
@@ -17,7 +19,10 @@ import {
   validateGatewayConfiguration,
   type GatewayUsageMetadata,
 } from './index';
+import { ApiError, toApiErrorResponse } from '~/lib/.server/api/errors';
+import { createCreditReservationSession } from '~/lib/.server/billing';
 import { createSummary } from '~/lib/.server/llm/create-summary';
+import { toLlmCallResponse } from '~/lib/.server/llm/llmcall-response';
 import { selectContext } from '~/lib/.server/llm/select-context';
 import * as adminModule from '~/lib/.server/supabase/admin';
 import { createSupabaseCookieAdapter } from '~/lib/.server/supabase/cookies';
@@ -66,6 +71,67 @@ function createTestContext(envOverrides: Record<string, string | undefined> = {}
       },
     },
   });
+}
+
+async function runManagedGatewayGenerate(options: {
+  message: string;
+  userId?: string;
+  envOverrides?: Record<string, string | undefined>;
+}): Promise<Response> {
+  const ctx = createTestContext(options.envOverrides);
+  const env = ctx.cloudflare.env;
+  const userId = options.userId ?? userAlice.id;
+  const requestId = crypto.randomUUID();
+
+  let creditSession: Awaited<ReturnType<typeof createCreditReservationSession>> | null = null;
+
+  try {
+    creditSession = await createCreditReservationSession({
+      userId,
+      endpoint: '/api/chat',
+      provider: PUBLIC_GATEWAY_PROVIDER_LABEL,
+      model: 'managed-auto',
+      estimatedPromptChars: options.message.length,
+      idempotencyKey: `gw:${userId}:${requestId}`,
+      context: ctx,
+    });
+
+    const generated = await executeGatewayGenerate({
+      userId,
+      endpoint: '/api/llmcall',
+      requestId,
+      serverEnv: env,
+      skipRateLimit: true,
+      onUsage: (meta) => creditSession?.addUsage(meta),
+      createAttempt: ({ model, target, abortSignal }) => {
+        const providerOptions = getGatewayProviderOptions(target, env);
+
+        return generateText({
+          messages: [{ role: 'user' as const, content: options.message }],
+          model,
+          maxOutputTokens: Math.min(target.maxOutputTokens, 16384),
+          maxRetries: 0,
+          toolChoice: 'none' as const,
+          ...(providerOptions ? { providerOptions } : {}),
+          abortSignal,
+        });
+      },
+    });
+
+    await creditSession.settle(200);
+
+    return Response.json(toLlmCallResponse(generated.result), { status: 200 });
+  } catch (error: unknown) {
+    await creditSession?.cancel(
+      'Gateway generate failed',
+      error instanceof ApiError ? error.status : 500,
+      'gateway_error',
+      error instanceof Error ? error.message : String(error),
+      'request_error',
+    );
+
+    return toApiErrorResponse(error, PUBLIC_GATEWAY_PROVIDER_LABEL);
+  }
 }
 
 function buildOpenAISseResponse(
@@ -319,18 +385,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
       Response.json({ error: { message: 'Invalid parameter value', type: 'invalid_request_error' } }, { status: 400 }),
     );
 
-    const invalidRes = (await queryRoute(
-      new Request('https://orix.dev/api/llmcall', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Origin: 'https://orix.dev',
-          Cookie: 'sb-orixproj-auth-token=alice-jwt',
-        },
-        body: JSON.stringify({ message: 'Test invalid', streamOutput: false }),
-      }),
-      { requestContext: createTestContext() },
-    )) as Response;
+    const invalidRes = await runManagedGatewayGenerate({ message: 'Test invalid' });
 
     expect(invalidRes.status).toBe(400);
     await expect(invalidRes.json()).resolves.toMatchObject({ error: true, provider: 'ORIX AI', isRetryable: false });
@@ -402,23 +457,13 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
       .mockResolvedValueOnce(Response.json({ error: { message: 'DeepSeek outage 503' } }, { status: 503 }))
       .mockResolvedValueOnce(Response.json({ error: { message: 'Qwen outage 503' } }, { status: 503 }));
 
-    const res = (await queryRoute(
-      new Request('https://orix.dev/api/llmcall', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Origin: 'https://orix.dev',
-          Cookie: 'sb-orixproj-auth-token=alice-jwt',
-        },
-        body: JSON.stringify({ message: 'Summarize', streamOutput: false }),
-      }),
-      {
-        requestContext: createTestContext({
-          ORIX_AI_PROVIDER_ORDER: 'deepseek,qwen',
-          QWEN_API_KEY: QWEN_SENTINEL_KEY,
-        }),
+    const res = await runManagedGatewayGenerate({
+      message: 'Summarize',
+      envOverrides: {
+        ORIX_AI_PROVIDER_ORDER: 'deepseek,qwen',
+        QWEN_API_KEY: QWEN_SENTINEL_KEY,
       },
-    )) as Response;
+    });
 
     expect(res.status).toBe(503);
 
@@ -511,18 +556,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
       ),
     );
 
-    const authErrRes = (await queryRoute(
-      new Request('https://orix.dev/api/llmcall', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Origin: 'https://orix.dev',
-          Cookie: 'sb-orixproj-auth-token=alice-jwt',
-        },
-        body: JSON.stringify({ message: 'hello', streamOutput: false }),
-      }),
-      { requestContext: createTestContext() },
-    )) as Response;
+    const authErrRes = await runManagedGatewayGenerate({ message: 'hello' });
 
     expect(authErrRes.status).toBe(401);
 
@@ -539,18 +573,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
       }),
     );
 
-    const malformedRes = (await queryRoute(
-      new Request('https://orix.dev/api/llmcall', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Origin: 'https://orix.dev',
-          Cookie: 'sb-orixproj-auth-token=alice-jwt',
-        },
-        body: JSON.stringify({ message: 'hello', streamOutput: false }),
-      }),
-      { requestContext: createTestContext() },
-    )) as Response;
+    const malformedRes = await runManagedGatewayGenerate({ message: 'hello' });
 
     expect(malformedRes.status).toBe(502);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -608,30 +631,8 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
     });
 
     const [resA, resB] = (await Promise.all([
-      queryRoute(
-        new Request('https://orix.dev/api/llmcall', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Origin: 'https://orix.dev',
-            Cookie: 'sb-orixproj-auth-token=alice-jwt',
-          },
-          body: JSON.stringify({ message: 'Alice prompt', streamOutput: false }),
-        }),
-        { requestContext: createTestContext() },
-      ),
-      queryRoute(
-        new Request('https://orix.dev/api/llmcall', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Origin: 'https://orix.dev',
-            Cookie: 'sb-orixproj-auth-token=bob-jwt',
-          },
-          body: JSON.stringify({ message: 'Bob prompt', streamOutput: false }),
-        }),
-        { requestContext: createTestContext() },
-      ),
+      runManagedGatewayGenerate({ message: 'Alice prompt', userId: userAlice.id }),
+      runManagedGatewayGenerate({ message: 'Bob prompt', userId: userBob.id }),
     ])) as [Response, Response];
 
     expect(resA.status).toBe(200);
@@ -1282,18 +1283,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
       ),
     );
 
-    const modelErrRes = (await queryRoute(
-      new Request('https://orix.dev/api/llmcall', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Origin: 'https://orix.dev',
-          Cookie: 'sb-orixproj-auth-token=alice-jwt',
-        },
-        body: JSON.stringify({ message: 'hi', streamOutput: false }),
-      }),
-      { requestContext: createTestContext() },
-    )) as Response;
+    const modelErrRes = await runManagedGatewayGenerate({ message: 'hi' });
     expect(modelErrRes.status).toBe(502);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
@@ -1306,18 +1296,7 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
       ),
     );
 
-    const policyRes = (await queryRoute(
-      new Request('https://orix.dev/api/llmcall', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Origin: 'https://orix.dev',
-          Cookie: 'sb-orixproj-auth-token=alice-jwt',
-        },
-        body: JSON.stringify({ message: 'blocked', streamOutput: false }),
-      }),
-      { requestContext: createTestContext() },
-    )) as Response;
+    const policyRes = await runManagedGatewayGenerate({ message: 'blocked' });
     expect(policyRes.status).toBe(400);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
@@ -1338,24 +1317,14 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
         ),
       );
 
-    const mismatchRes = (await queryRoute(
-      new Request('https://orix.dev/api/llmcall', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Origin: 'https://orix.dev',
-          Cookie: 'sb-orixproj-auth-token=alice-jwt',
-        },
-        body: JSON.stringify({ message: 'region mismatch', streamOutput: false }),
-      }),
-      {
-        requestContext: createTestContext({
-          ORIX_AI_PROVIDER_ORDER: 'deepseek,qwen',
-          QWEN_API_KEY: QWEN_SENTINEL_KEY,
-          QWEN_BASE_URL: 'https://ws-sg.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
-        }),
+    const mismatchRes = await runManagedGatewayGenerate({
+      message: 'region mismatch',
+      envOverrides: {
+        ORIX_AI_PROVIDER_ORDER: 'deepseek,qwen',
+        QWEN_API_KEY: QWEN_SENTINEL_KEY,
+        QWEN_BASE_URL: 'https://ws-sg.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
       },
-    )) as Response;
+    });
     expect(mismatchRes.status).toBe(401);
     expect(String(fetchMock.mock.calls[1][0])).toBe(
       'https://ws-sg.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/chat/completions',
@@ -1580,23 +1549,10 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
       }),
     );
 
-    const llmRes = (await queryRoute(
-      new Request('https://orix.dev/api/llmcall', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Origin: 'https://orix.dev',
-          Cookie: 'sb-orixproj-auth-token=alice-jwt',
-        },
-        body: JSON.stringify({
-          model: 'deepseek-chat',
-          provider: { name: 'Deepseek' },
-          message: '[Model: deepseek-chat]\n\nCheck model',
-          streamOutput: false,
-        }),
-      }),
-      { requestContext: createTestContext({ DEEPSEEK_MODEL: 'deepseek-chat' }) },
-    )) as Response;
+    const llmRes = await runManagedGatewayGenerate({
+      message: '[Model: deepseek-chat]\n\nCheck model',
+      envOverrides: { DEEPSEEK_MODEL: 'deepseek-chat' },
+    });
 
     expect(llmRes.status).toBe(200);
 
@@ -1777,24 +1733,14 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
       const rpcCalls: Array<{ fn: string; args: Record<string, unknown> }> = [];
       setupMockCreditServiceRole(rpcCalls);
 
-      const llmRes = (await queryRoute(
-        new Request('https://orix.dev/api/llmcall', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Origin: 'https://orix.dev',
-            Cookie: 'sb-orixproj-auth-token=alice-jwt',
-          },
-          body: JSON.stringify({ message: 'Generate schema', streamOutput: false }),
-        }),
-        {
-          requestContext: createTestContext({
-            DEEPSEEK_API_KEY: '',
-            SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test_role_key',
-            ORIX_ENFORCE_CREDITS: 'true',
-          }),
+      const llmRes = await runManagedGatewayGenerate({
+        message: 'Generate schema',
+        envOverrides: {
+          DEEPSEEK_API_KEY: '',
+          SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test_role_key',
+          ORIX_ENFORCE_CREDITS: 'true',
         },
-      )) as Response;
+      });
 
       expect(llmRes.status).toBe(503);
 
@@ -1820,24 +1766,14 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
         ),
       );
 
-      const res = (await queryRoute(
-        new Request('https://orix.dev/api/llmcall', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Origin: 'https://orix.dev',
-            Cookie: 'sb-orixproj-auth-token=alice-jwt',
-          },
-          body: JSON.stringify({ message: 'Ping', streamOutput: false }),
-        }),
-        {
-          requestContext: createTestContext({
-            QWEN_API_KEY: QWEN_SENTINEL_KEY,
-            SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test_role_key',
-            ORIX_ENFORCE_CREDITS: 'true',
-          }),
+      const res = await runManagedGatewayGenerate({
+        message: 'Ping',
+        envOverrides: {
+          QWEN_API_KEY: QWEN_SENTINEL_KEY,
+          SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test_role_key',
+          ORIX_ENFORCE_CREDITS: 'true',
         },
-      )) as Response;
+      });
 
       expect(res.status).toBe(401);
 
@@ -1869,24 +1805,14 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
         ),
       );
 
-      const llmRes = (await queryRoute(
-        new Request('https://orix.dev/api/llmcall', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Origin: 'https://orix.dev',
-            Cookie: 'sb-orixproj-auth-token=alice-jwt',
-          },
-          body: JSON.stringify({ message: 'Run task', streamOutput: false }),
-        }),
-        {
-          requestContext: createTestContext({
-            QWEN_API_KEY: QWEN_SENTINEL_KEY,
-            SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test_role_key',
-            ORIX_ENFORCE_CREDITS: 'true',
-          }),
+      const llmRes = await runManagedGatewayGenerate({
+        message: 'Run task',
+        envOverrides: {
+          QWEN_API_KEY: QWEN_SENTINEL_KEY,
+          SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test_role_key',
+          ORIX_ENFORCE_CREDITS: 'true',
         },
-      )) as Response;
+      });
 
       expect(llmRes.status).toBe(503);
 
@@ -1951,23 +1877,13 @@ describe('S1-08 ORIX Managed AI Gateway & Provider Routing (mocked provider tran
         Response.json({ error: { message: 'DeepSeek service unavailable' } }, { status: 503 }),
       );
 
-      const res = (await queryRoute(
-        new Request('https://orix.dev/api/llmcall', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Origin: 'https://orix.dev',
-            Cookie: 'sb-orixproj-auth-token=alice-jwt',
-          },
-          body: JSON.stringify({ message: 'Summarize', streamOutput: false }),
-        }),
-        {
-          requestContext: createTestContext({
-            SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test_role_key',
-            ORIX_ENFORCE_CREDITS: 'true',
-          }),
+      const res = await runManagedGatewayGenerate({
+        message: 'Summarize',
+        envOverrides: {
+          SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test_role_key',
+          ORIX_ENFORCE_CREDITS: 'true',
         },
-      )) as Response;
+      });
 
       expect(res.status).toBe(503);
 

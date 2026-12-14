@@ -633,6 +633,45 @@ export async function ensureMinimumCreditBalance(params: {
   return availableBalance;
 }
 
+/**
+ * Pure read-only check that an account holds a strictly positive credit balance
+ * (`balance > 0`), performing no inserts, sweeps, or reservations. Used by
+ * free capped helpers such as `/api/enhancer`.
+ */
+export async function ensurePositiveCreditBalanceReadOnly(params: {
+  userId: string;
+  context?: unknown;
+}): Promise<number | null> {
+  if (!shouldEnforceCredits(params.context)) {
+    return null;
+  }
+
+  const supabase = getServiceClientOrThrow(params.context);
+
+  const { data: accountRow, error: accountError } = await supabase
+    .from('credit_accounts')
+    .select('balance')
+    .eq('user_id', params.userId)
+    .maybeSingle();
+
+  if (accountError) {
+    throw mapReserveRpcError(accountError.message);
+  }
+
+  const availableBalance = Number((accountRow as { balance?: unknown } | null)?.balance ?? 0);
+
+  if (!accountRow || !Number.isFinite(availableBalance) || availableBalance <= 0) {
+    throw new ApiError('Insufficient ORIX credits remaining. Review your credit balance or plan to continue.', {
+      status: 402,
+      code: 'insufficient_credits',
+      isRetryable: false,
+      provider: PUBLIC_GATEWAY_PROVIDER_LABEL,
+    });
+  }
+
+  return availableBalance;
+}
+
 export async function reserveCreditsForRequest(params: {
   userId: string;
   endpoint: GatewayEndpoint;

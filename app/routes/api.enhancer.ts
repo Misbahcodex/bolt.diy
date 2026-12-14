@@ -1,12 +1,17 @@
 import type { UIMessage } from 'ai';
-import { consumePlanRateLimit, isManagedAiMode, PUBLIC_GATEWAY_PROVIDER_LABEL } from '~/lib/.server/ai-gateway';
+import {
+  consumeEnhancerDailyLimit,
+  consumePlanRateLimit,
+  isManagedAiMode,
+  PUBLIC_GATEWAY_PROVIDER_LABEL,
+} from '~/lib/.server/ai-gateway';
 import { runInBackground } from '~/lib/.server/api/background';
 import { ApiError, toApiErrorResponse, toMissingCredentialError } from '~/lib/.server/api/errors';
 import { validateByokProviderSettingsBaseUrls } from '~/lib/.server/api/proxy-helpers';
 import { readJsonBody } from '~/lib/.server/api/read-body';
 import { REQUEST_LIMITS, enhancerRequestSchema, parseBody } from '~/lib/.server/api/schemas';
 import { withAuthenticatedApi, type AuthenticatedRouteArgs } from '~/lib/.server/auth/guard';
-import { createCreditReservationSession, getUserPlanTier } from '~/lib/.server/billing';
+import { ensurePositiveCreditBalanceReadOnly, getUserPlanTier, recordAiAuditLog } from '~/lib/.server/billing';
 import { streamText } from '~/lib/.server/llm/stream-text';
 import { getApiKeysFromCookie, getProviderSettingsFromCookie } from '~/lib/api/cookies';
 import { createMessage } from '~/lib/persistence/messageMigration';
@@ -66,38 +71,21 @@ async function enhancerAction({ auth, context, request }: AuthenticatedRouteArgs
   }
 
   const requestId = crypto.randomUUID();
-  const idempotencyKey = request.headers.get('X-Idempotency-Key')?.trim() || `enhancer:${auth.user.id}:${requestId}`;
-
-  let creditSession: Awaited<ReturnType<typeof createCreditReservationSession>> | null = null;
-  let streamReturned = false;
+  const requestStartedAt = Date.now();
 
   try {
     let planTier: Awaited<ReturnType<typeof getUserPlanTier>> | undefined;
 
     if (managedMode) {
       planTier = await getUserPlanTier(auth.user.id, context);
+      await ensurePositiveCreditBalanceReadOnly({ userId: auth.user.id, context });
       await consumePlanRateLimit(auth.user.id, '/api/enhancer', cloudflareEnv, planTier);
-      creditSession = await createCreditReservationSession({
+      await consumeEnhancerDailyLimit({
         userId: auth.user.id,
-        endpoint: '/api/enhancer',
-        provider: providerName || PUBLIC_GATEWAY_PROVIDER_LABEL,
-        model: 'managed-auto',
-        estimatedPromptChars: message.length,
         planTier,
-        idempotencyKey,
-        request,
+        serverEnv: cloudflareEnv,
         context,
       });
-
-      const activeCreditSession = creditSession;
-
-      request.signal?.addEventListener(
-        'abort',
-        () => {
-          runInBackground(context, activeCreditSession.finalizeOnStreamEnd(true, 'aborted'), 'enhancer.abort');
-        },
-        { once: true },
-      );
     }
 
     const userPromptContent = stripIndents`
@@ -149,18 +137,39 @@ async function enhancerAction({ auth, context, request }: AuthenticatedRouteArgs
         ? {
             skipRateLimit: true,
             onGatewayUsage: (meta) => {
-              if (!creditSession) {
-                return;
-              }
+              const inputTokens = Math.max(0, Number(meta.inputTokens ?? 0) || 0);
+              const outputTokens = Math.max(0, Number(meta.outputTokens ?? 0) || 0);
+              const totalTokens = Math.max(0, Number(meta.totalTokens ?? inputTokens + outputTokens) || 0);
 
-              const activeCreditSession = creditSession;
-              activeCreditSession.addUsage(meta);
+              const cacheHitTokens =
+                typeof meta.cacheReadTokens === 'number' && Number.isFinite(meta.cacheReadTokens)
+                  ? Math.min(inputTokens, Math.max(0, Math.round(meta.cacheReadTokens)))
+                  : 0;
+              const cacheMissTokens =
+                typeof meta.cacheMissTokens === 'number' && Number.isFinite(meta.cacheMissTokens)
+                  ? Math.max(0, Math.round(meta.cacheMissTokens))
+                  : Math.max(0, inputTokens - cacheHitTokens);
 
-              const endReason = meta.status === 'error' ? 'error' : meta.status === 'aborted' ? 'aborted' : 'stop';
               runInBackground(
                 context,
-                activeCreditSession.finalizeOnStreamEnd(meta.status === 'aborted', endReason),
-                'enhancer.usage',
+                recordAiAuditLog({
+                  userId: auth.user.id,
+                  endpoint: '/api/enhancer',
+                  provider: meta.provider,
+                  model: meta.model,
+                  promptTokens: inputTokens,
+                  completionTokens: outputTokens,
+                  totalTokens,
+                  cacheHitTokens,
+                  cacheMissTokens,
+                  creditsCharged: 0,
+                  durationMs: Date.now() - requestStartedAt,
+                  statusCode: meta.status === 'error' ? 500 : meta.status === 'aborted' ? 499 : 200,
+                  errorCode: meta.status === 'success' ? null : meta.status,
+                  request,
+                  context,
+                }),
+                'enhancer.audit',
               );
             },
           }
@@ -174,7 +183,6 @@ async function enhancerAction({ auth, context, request }: AuthenticatedRouteArgs
 
     // Encode string text stream chunks to Uint8Array bytes for Node/Web Response compatibility
     const byteStream = result.textStream.pipeThrough(new TextEncoderStream());
-    streamReturned = true;
 
     return new Response(byteStream, {
       status: 200,
@@ -185,30 +193,10 @@ async function enhancerAction({ auth, context, request }: AuthenticatedRouteArgs
       },
     });
   } catch (error: unknown) {
-    await creditSession?.cancel(
-      'Prompt enhancer failed',
-      error instanceof Error && 'status' in error && typeof (error as any).status === 'number'
-        ? (error as any).status
-        : 500,
-      'enhancer_error',
-      error instanceof Error ? error.message : String(error),
-      'request_error',
-    );
-
     if (error instanceof Error && error.message?.includes('API key')) {
       return toApiErrorResponse(toMissingCredentialError(providerName, error.message));
     }
 
     return toApiErrorResponse(error, providerName);
-  } finally {
-    if (!streamReturned && creditSession && !creditSession.settled && !creditSession.cancelled) {
-      await creditSession.cancel(
-        'Prompt enhancer exited before streaming',
-        500,
-        'enhancer_aborted',
-        undefined,
-        'request_error',
-      );
-    }
   }
 }

@@ -14,6 +14,7 @@ import { createSupabaseCookieAdapter } from '~/lib/.server/supabase/cookies';
 import * as serverModule from '~/lib/.server/supabase/server';
 import * as chatRoute from '~/routes/api.chat';
 import * as creditsRoute from '~/routes/api.credits';
+import * as enhancerRoute from '~/routes/api.enhancer';
 import * as llmCallRoute from '~/routes/api.llmcall';
 
 const mockUser: User = {
@@ -324,7 +325,6 @@ describe('ORIX Credit Engine & Metering (S1-09 / S1-10)', () => {
   it('computes token weights and reservation estimates safely', () => {
     expect(estimateReservationCredits('/api/chat', 0)).toBe(2.5);
     expect(estimateReservationCredits('/api/llmcall', 0)).toBe(1.0);
-    expect(estimateReservationCredits('/api/enhancer', 0)).toBe(0.25);
 
     expect(calculateCreditsFromTokenUsage({ inputTokens: 0, outputTokens: 0, totalTokens: 0 })).toBe(0);
     expect(calculateCreditsFromTokenUsage({ inputTokens: 1000, outputTokens: 1000, cacheReadTokens: 0 })).toBe(0.2);
@@ -443,15 +443,19 @@ describe('ORIX Credit Engine & Metering (S1-09 / S1-10)', () => {
     expect(db.getState().balance).toBe(0);
   });
 
-  it('enforces 402 on /api/chat and /api/llmcall when balance is insufficient and serves /api/credits truthfully', async () => {
+  it('enforces 402 on /api/chat and /api/enhancer (at 0 balance), returns 404 on managed /api/llmcall, and serves /api/credits truthfully', async () => {
     const db = createInMemoryBillingDb(0.1);
-    vi.spyOn(adminModule, 'createServiceRoleSupabaseClient').mockReturnValue(db.mockAdminClient as never);
+
+    const adminSpy = vi
+      .spyOn(adminModule, 'createServiceRoleSupabaseClient')
+      .mockReturnValue(db.mockAdminClient as never);
 
     const streamSpy = vi.spyOn(streamTextModule, 'streamText');
 
     const { queryRoute } = createStaticHandler([
       { path: '/api/credits', loader: creditsRoute.loader },
       { path: '/api/chat', action: chatRoute.action },
+      { path: '/api/enhancer', action: enhancerRoute.action },
       { path: '/api/llmcall', action: llmCallRoute.action },
     ]);
 
@@ -483,7 +487,23 @@ describe('ORIX Credit Engine & Metering (S1-09 / S1-10)', () => {
     expect(chatRes.status).toBe(402);
     expect(streamSpy).not.toHaveBeenCalled();
 
-    // 3. /api/llmcall blocks insufficient balance with 402
+    // 3. /api/enhancer blocks 0-balance with 402 (read-only), and managed /api/llmcall returns 404
+    adminSpy.mockReturnValue(createInMemoryBillingDb(0).mockAdminClient as never);
+
+    const enhancerRes = (await queryRoute(
+      new Request('https://orix.dev/api/enhancer', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://orix.dev',
+          'Sec-Fetch-Site': 'same-origin',
+        },
+        body: JSON.stringify({ message: 'Hello' }),
+      }),
+      { requestContext: createTestContext(true) },
+    )) as Response;
+    expect(enhancerRes.status).toBe(402);
+
     const llmRes = (await queryRoute(
       new Request('https://orix.dev/api/llmcall', {
         method: 'POST',
@@ -496,7 +516,7 @@ describe('ORIX Credit Engine & Metering (S1-09 / S1-10)', () => {
       }),
       { requestContext: createTestContext(true) },
     )) as Response;
-    expect(llmRes.status).toBe(402);
+    expect(llmRes.status).toBe(404);
 
     // 4. Unconfigured DB returns configured: false without fabricating balances, while production fails closed
     const summaryNoDb = await getCreditSummaryForUser(mockUser.id, createTestContext(false));

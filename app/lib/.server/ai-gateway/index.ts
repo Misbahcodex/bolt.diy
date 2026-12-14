@@ -35,6 +35,7 @@ export {
 } from './providers';
 export {
   InMemoryGatewayRateLimiter,
+  consumeEnhancerDailyLimit,
   consumePlanRateLimit,
   enforceUserGatewayLimits,
   executeGatewayGenerate,

@@ -9,10 +9,12 @@ import { createSupabaseCookieAdapter } from '~/lib/.server/supabase/cookies';
 import * as serverModule from '~/lib/.server/supabase/server';
 import { resetSecurityRateLimiterForTesting } from '~/lib/security';
 import * as bugReportRoute from '~/routes/api.bug-report';
+import * as chatRoute from '~/routes/api.chat';
 import * as enhancerRoute from '~/routes/api.enhancer';
 import * as llmCallRoute from '~/routes/api.llmcall';
 
 const { queryRoute } = createStaticHandler([
+  { path: '/api/chat', action: chatRoute.action },
   { path: '/api/llmcall', action: llmCallRoute.action },
   { path: '/api/enhancer', action: enhancerRoute.action },
   { path: '/api/bug-report', action: bugReportRoute.action },
@@ -154,7 +156,7 @@ describe('Postgres rate limiter & reservation ordering', () => {
     } satisfies Partial<ApiError>);
   });
 
-  it('/api/llmcall returns 429 or 503 BEFORE creating any credit reservation and never double-counts rate limits', async () => {
+  it('/api/chat returns 429 or 503 BEFORE creating any credit reservation and never double-counts rate limits', async () => {
     mockRpc.mockImplementation(async (fnName: string) => {
       if (fnName === 'consume_rate_limit') {
         return { data: [{ allowed: false, remaining: 0, retry_after_seconds: 42 }], error: null };
@@ -167,20 +169,20 @@ describe('Postgres rate limiter & reservation ordering', () => {
       return { data: null, error: null };
     });
 
+    const chatBody = JSON.stringify({
+      chatMode: 'discuss',
+      messages: [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Explain rate limits' }] }],
+    });
+
     const res429 = (await queryRoute(
-      new Request('https://orix.dev/api/llmcall', {
+      new Request('https://orix.dev/api/chat', {
         method: 'POST',
         headers: {
           Cookie: 'sb-orixproj-auth-token=sess-1',
           Origin: 'https://orix.dev',
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          system: 'sys',
-          message: 'hello',
-          model: 'deepseek-chat',
-          provider: { name: 'Deepseek' },
-        }),
+        body: chatBody,
       }),
       { requestContext: makeContext({}, '198.51.100.1') },
     )) as Response;
@@ -202,19 +204,14 @@ describe('Postgres rate limiter & reservation ordering', () => {
     });
 
     const res503 = (await queryRoute(
-      new Request('https://orix.dev/api/llmcall', {
+      new Request('https://orix.dev/api/chat', {
         method: 'POST',
         headers: {
           Cookie: 'sb-orixproj-auth-token=sess-1',
           Origin: 'https://orix.dev',
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          system: 'sys',
-          message: 'hello',
-          model: 'deepseek-chat',
-          provider: { name: 'Deepseek' },
-        }),
+        body: chatBody,
       }),
       { requestContext: makeContext({}, '198.51.100.1') },
     )) as Response;
@@ -252,7 +249,7 @@ describe('Postgres rate limiter & reservation ordering', () => {
     expect(mockRpc.mock.calls.filter(([fn]) => fn === 'reserve_credits')).toHaveLength(0);
   });
 
-  it('/api/llmcall checks consume_rate_limit before reserving and does not double-count inside gateway', async () => {
+  it('/api/chat checks consume_rate_limit before reserving and does not double-count inside gateway', async () => {
     const callOrder: Array<{ fn: string; key?: string }> = [];
     mockRpc.mockImplementation(async (fnName: string, params?: Record<string, unknown>) => {
       callOrder.push({ fn: fnName, key: typeof params?.p_key === 'string' ? params.p_key : undefined });
@@ -264,6 +261,24 @@ describe('Postgres rate limiter & reservation ordering', () => {
       if (fnName === 'reserve_credits') {
         return {
           data: { reservation_id: 'res_once', amount_reserved: 1, available_balance: 99, reserved_balance: 1 },
+          error: null,
+        };
+      }
+
+      if (fnName === 'create_chat_turn') {
+        return {
+          data: {
+            turn_id: '00000000-0000-4000-8000-000000000001',
+            user_id: verifiedUser.id,
+            tier: 1,
+            credits_charged: 1,
+            continuation_count: 0,
+            total_input_tokens: 0,
+            total_output_tokens: 0,
+            status: 'active',
+            created_at: new Date().toISOString(),
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+          },
           error: null,
         };
       }
@@ -286,22 +301,44 @@ describe('Postgres rate limiter & reservation ordering', () => {
       return { data: null, error: null };
     });
 
+    const encoder = new TextEncoder();
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(
-        Response.json({
-          id: 'chatcmpl-test',
-          object: 'chat.completion',
-          created: Math.floor(Date.now() / 1000),
-          model: 'deepseek-chat',
-          choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
-          usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
-        }),
-      ),
+      vi.fn().mockImplementation(async () => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  id: 'chatcmpl-test',
+                  object: 'chat.completion.chunk',
+                  model: 'deepseek-flash',
+                  choices: [{ index: 0, delta: { role: 'assistant', content: 'ok' }, finish_reason: null }],
+                })}\n\n`,
+              ),
+            );
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  id: 'chatcmpl-test',
+                  object: 'chat.completion.chunk',
+                  model: 'deepseek-flash',
+                  choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+                  usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
+                })}\n\n`,
+              ),
+            );
+            controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+            controller.close();
+          },
+        });
+
+        return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } });
+      }),
     );
 
     const res = (await queryRoute(
-      new Request('https://orix.dev/api/llmcall', {
+      new Request('https://orix.dev/api/chat', {
         method: 'POST',
         headers: {
           Cookie: 'sb-orixproj-auth-token=sess-1',
@@ -309,25 +346,23 @@ describe('Postgres rate limiter & reservation ordering', () => {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          system: 'sys',
-          message: 'hello',
-          model: 'deepseek-chat',
-          provider: { name: 'Deepseek' },
-          streamOutput: false,
+          chatMode: 'discuss',
+          messages: [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'hello' }] }],
         }),
       }),
       { requestContext: makeContext({}, '198.51.100.1') },
     )) as Response;
 
     expect(res.status).toBe(200);
+    await res.text();
 
     const planRateCalls = callOrder.filter(
-      (entry) => entry.fn === 'consume_rate_limit' && entry.key?.includes('/api/llmcall:free:'),
+      (entry) => entry.fn === 'consume_rate_limit' && entry.key?.includes('/api/chat:free:'),
     );
     expect(planRateCalls).toHaveLength(2); // 1 min + 1 hr (gateway did NOT double-count)
 
     const planRateIndex = callOrder.findIndex(
-      (entry) => entry.fn === 'consume_rate_limit' && entry.key?.includes('/api/llmcall:free:'),
+      (entry) => entry.fn === 'consume_rate_limit' && entry.key?.includes('/api/chat:free:'),
     );
 
     const reserveIndex = callOrder.findIndex((entry) => entry.fn === 'reserve_credits');

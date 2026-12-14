@@ -38,8 +38,11 @@ const DEFAULT_FREE_USER_RPM = 3;
 const DEFAULT_FREE_USER_RPH = 15;
 const DEFAULT_PRO_USER_RPM = 10;
 const DEFAULT_PRO_USER_RPH = 120;
+const DEFAULT_ENHANCER_DAILY_FREE = 10;
+const DEFAULT_ENHANCER_DAILY_PRO = 50;
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const HOUR_LIMIT_WINDOW_MS = 3_600_000;
+const ENHANCER_DAILY_WINDOW_MS = 86_400_000;
 
 interface MutableHealthState {
   consecutiveFailures: number;
@@ -330,6 +333,57 @@ export async function consumePlanRateLimit(
   }
 
   return limits;
+}
+
+export async function consumeEnhancerDailyLimit(params: {
+  userId: string;
+  planTier?: PlanTier;
+  serverEnv?: unknown;
+  context?: unknown;
+}): Promise<void> {
+  const planTier = params.planTier ?? 'free';
+  const isPro = planTier === 'pro' || planTier === 'enterprise';
+
+  const freeDaily = parsePositiveInt(
+    readServerEnvVar('ORIX_ENHANCER_DAILY_FREE', params.serverEnv),
+    DEFAULT_ENHANCER_DAILY_FREE,
+  );
+  const proDaily = parsePositiveInt(
+    readServerEnvVar('ORIX_ENHANCER_DAILY_PRO', params.serverEnv),
+    DEFAULT_ENHANCER_DAILY_PRO,
+  );
+
+  const dailyLimit = isPro ? proDaily : freeDaily;
+  const key = `enhancer:daily:${params.userId}`;
+
+  const decision = hasCustomRateLimiter
+    ? await activeRateLimiter.consume(key, dailyLimit, ENHANCER_DAILY_WINDOW_MS)
+    : await consumeDistributedRateLimit({
+        key,
+        limit: dailyLimit,
+        windowMs: ENHANCER_DAILY_WINDOW_MS,
+        failPolicy: 'closed',
+        serverEnv: params.serverEnv,
+        context: params.context,
+        inMemoryFallback: activeRateLimiter,
+      });
+
+  if (!decision.allowed) {
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil(((decision.resetAt ?? Date.now() + ENHANCER_DAILY_WINDOW_MS) - Date.now()) / 1000),
+    );
+
+    const resetHours = Math.max(1, Math.ceil(retryAfterSeconds / 3600));
+
+    throw new ApiError(`Daily prompt enhancement limit reached. It resets in ${resetHours} hours.`, {
+      status: 429,
+      code: 'enhancer_daily_limit_exceeded',
+      isRetryable: false,
+      provider: 'ORIX AI',
+      retryAfterSeconds,
+    });
+  }
 }
 
 export async function enforceUserGatewayLimits(

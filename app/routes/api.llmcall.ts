@@ -1,12 +1,5 @@
 import { generateText, type UIMessage } from 'ai';
-import {
-  consumePlanRateLimit,
-  executeGatewayGenerate,
-  getGatewayProviderOptions,
-  isManagedAiMode,
-  PUBLIC_GATEWAY_PROVIDER_LABEL,
-} from '~/lib/.server/ai-gateway';
-import { runInBackground } from '~/lib/.server/api/background';
+import { isManagedAiMode, PUBLIC_GATEWAY_PROVIDER_LABEL } from '~/lib/.server/ai-gateway';
 import {
   ApiError,
   isTokenLimitFailure,
@@ -19,7 +12,6 @@ import { validateByokProviderSettingsBaseUrls } from '~/lib/.server/api/proxy-he
 import { readJsonBody } from '~/lib/.server/api/read-body';
 import { REQUEST_LIMITS, asProviderInfo, llmCallRequestSchema, parseBody } from '~/lib/.server/api/schemas';
 import { withAuthenticatedApi, type AuthenticatedRouteArgs } from '~/lib/.server/auth/guard';
-import { createCreditReservationSession, getUserPlanTier } from '~/lib/.server/billing';
 import { MAX_TOKENS, PROVIDER_COMPLETION_LIMITS, isReasoningModel } from '~/lib/.server/llm/constants';
 import { toLlmCallResponse } from '~/lib/.server/llm/llmcall-response';
 import { streamText } from '~/lib/.server/llm/stream-text';
@@ -86,7 +78,7 @@ function validateTokenLimits(modelDetails: ModelInfo, requestedTokens: number): 
   return { valid: true };
 }
 
-async function llmCallAction({ auth, context, request }: AuthenticatedRouteArgs) {
+async function llmCallAction({ context, request }: AuthenticatedRouteArgs) {
   /*
    * Bounded read + schema check before any provider call. The previous
    * `request.json<T>()` was a compile-time assertion only: `message` and
@@ -106,146 +98,20 @@ async function llmCallAction({ auth, context, request }: AuthenticatedRouteArgs)
 
   const cloudflareEnv = (context as unknown as { cloudflare?: { env?: Env } })?.cloudflare?.env;
   const managedMode = isManagedAiMode(cloudflareEnv);
-  const { system, message, streamOutput } = body;
-  const requestId = crypto.randomUUID();
-  const idempotencyKey = request.headers.get('X-Idempotency-Key')?.trim() || `llmcall:${auth.user.id}:${requestId}`;
 
   if (managedMode) {
-    let planTier: Awaited<ReturnType<typeof getUserPlanTier>>;
-    let creditSession: Awaited<ReturnType<typeof createCreditReservationSession>> | null = null;
-    let streamReturned = false;
-
-    try {
-      planTier = await getUserPlanTier(auth.user.id, context);
-      await consumePlanRateLimit(auth.user.id, '/api/llmcall', cloudflareEnv, planTier);
-      creditSession = await createCreditReservationSession({
-        userId: auth.user.id,
-        endpoint: '/api/llmcall',
+    return toApiErrorResponse(
+      new ApiError('Not found', {
+        status: 404,
+        code: 'not_found',
+        isRetryable: false,
         provider: PUBLIC_GATEWAY_PROVIDER_LABEL,
-        model: 'managed-auto',
-        estimatedPromptChars: `${system ?? ''}${message}`.length,
-        planTier,
-        idempotencyKey,
-        request,
-        context,
-      });
-    } catch (error) {
-      return toApiErrorResponse(error, PUBLIC_GATEWAY_PROVIDER_LABEL);
-    }
-
-    const activeCreditSession = creditSession;
-
-    request.signal?.addEventListener(
-      'abort',
-      () => {
-        runInBackground(context, activeCreditSession.finalizeOnStreamEnd(true, 'aborted'), 'llmcall.abort');
-      },
-      { once: true },
+      }),
+      PUBLIC_GATEWAY_PROVIDER_LABEL,
     );
-
-    try {
-      if (streamOutput) {
-        const result = await streamText({
-          options: {
-            system,
-            maxRetries: 0,
-            abortSignal: request.signal,
-          },
-          messages: [createMessage({ role: 'user', text: `${message}` }) as unknown as Omit<UIMessage, 'id'>],
-          env: cloudflareEnv,
-          userId: auth.user.id,
-          endpoint: '/api/llmcall',
-          planTier,
-          requestId,
-          skipRateLimit: true,
-          onGatewayUsage: (meta) => {
-            activeCreditSession.addUsage(meta);
-
-            const endReason = meta.status === 'error' ? 'error' : meta.status === 'aborted' ? 'aborted' : 'stop';
-            runInBackground(
-              context,
-              activeCreditSession.finalizeOnStreamEnd(meta.status === 'aborted', endReason),
-              'llmcall.usage',
-            );
-          },
-        });
-
-        streamReturned = true;
-
-        return new Response(toSafeTextStream(result.textStream), {
-          status: 200,
-          headers: {
-            'Content-Type': 'text/plain; charset=utf-8',
-          },
-        });
-      }
-
-      const generated = await executeGatewayGenerate({
-        userId: auth.user.id,
-        endpoint: '/api/llmcall',
-        planTier,
-        requestId,
-        serverEnv: cloudflareEnv,
-        abortSignal: request.signal,
-        skipRateLimit: true,
-        onUsage: (meta) => {
-          creditSession?.addUsage(meta);
-        },
-        createAttempt: ({ model: gatewayModel, target, abortSignal }) => {
-          const providerOptions = getGatewayProviderOptions(target, cloudflareEnv);
-          return generateText({
-            system,
-            messages: [
-              {
-                role: 'user' as const,
-                content: `${message}`,
-              },
-            ],
-            model: gatewayModel,
-            maxOutputTokens: Math.min(target.maxOutputTokens, MAX_TOKENS),
-            maxRetries: 0,
-            temperature: isReasoningModel(target.modelId) ? 1 : 0,
-            toolChoice: 'none' as const,
-            ...(providerOptions ? { providerOptions } : {}),
-            abortSignal,
-          });
-        },
-      });
-
-      await creditSession.settle(200);
-
-      return new Response(JSON.stringify(toLlmCallResponse(generated.result)), {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/json',
-        },
-      });
-    } catch (error: unknown) {
-      await creditSession?.cancel(
-        streamOutput ? 'LLM call stream failed' : 'LLM call generation failed',
-        error instanceof ApiError ? error.status : 500,
-        'llmcall_error',
-        error instanceof Error ? error.message : String(error),
-        'request_error',
-      );
-
-      if (isTokenLimitFailure(error)) {
-        return toApiErrorResponse(toTokenLimitError(PUBLIC_GATEWAY_PROVIDER_LABEL));
-      }
-
-      return toApiErrorResponse(error, PUBLIC_GATEWAY_PROVIDER_LABEL);
-    } finally {
-      if (!streamReturned && creditSession && !creditSession.settled && !creditSession.cancelled) {
-        await creditSession.cancel(
-          'LLM call exited before completion',
-          500,
-          'llmcall_aborted',
-          undefined,
-          'request_error',
-        );
-      }
-    }
   }
+
+  const { system, message, streamOutput } = body;
 
   if (!body.model || !body.provider) {
     return toApiErrorResponse(

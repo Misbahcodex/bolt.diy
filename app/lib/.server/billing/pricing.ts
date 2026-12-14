@@ -76,7 +76,6 @@ export interface CreditRateConfig {
   cacheReadDiscountRatio: number;
   reserveChatCredits: number;
   reserveLlmCallCredits: number;
-  reserveEnhancerCredits: number;
 }
 
 function readEnvString(key: string, context?: unknown): string | undefined {
@@ -122,7 +121,6 @@ export function getCreditRateConfig(context?: unknown): CreditRateConfig {
     cacheReadDiscountRatio: 0.25,
     reserveChatCredits: parsePositiveNumber(readEnvString('ORIX_CREDIT_RESERVE_CHAT', context), 2.5),
     reserveLlmCallCredits: parsePositiveNumber(readEnvString('ORIX_CREDIT_RESERVE_LLMCALL', context), 1.0),
-    reserveEnhancerCredits: parsePositiveNumber(readEnvString('ORIX_CREDIT_RESERVE_ENHANCER', context), 0.25),
   };
 }
 
@@ -132,10 +130,6 @@ export function estimateReservationCredits(
   context?: unknown,
 ): number {
   const config = getCreditRateConfig(context);
-
-  if (endpoint === '/api/enhancer') {
-    return roundCredits(config.reserveEnhancerCredits);
-  }
 
   if (endpoint === '/api/llmcall') {
     return roundCredits(config.reserveLlmCallCredits);

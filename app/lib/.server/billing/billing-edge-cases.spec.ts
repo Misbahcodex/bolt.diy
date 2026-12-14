@@ -30,6 +30,9 @@ interface MockBillingState {
   reservations: Map<string, { amount: number; status: string; settled: number }>;
   rpcCalls: Array<{ fn: string; args: Record<string, unknown> }>;
   auditInserts: Array<Record<string, unknown>>;
+  creditTxInserts: Array<Record<string, unknown>>;
+  rateLimits: Map<string, number>;
+  failRateLimit?: boolean;
   turns: Map<string, Record<string, unknown>>;
 }
 
@@ -41,6 +44,8 @@ function makeMockBillingState(planTier: 'free' | 'pro' = 'free'): MockBillingSta
     reservations: new Map(),
     rpcCalls: [],
     auditInserts: [],
+    creditTxInserts: [],
+    rateLimits: new Map(),
     turns: new Map(),
   };
 }
@@ -87,10 +92,44 @@ function setupMockSupabase(state: MockBillingState, onRpcAfter?: (fn: string, ar
         };
       }
 
+      if (table === 'credit_transactions') {
+        return {
+          insert: async (row: Record<string, unknown>) => {
+            state.creditTxInserts.push(row);
+            return { data: null, error: null };
+          },
+        };
+      }
+
       return { insert: async () => ({ data: null, error: null }) };
     },
     rpc: async (fn: string, args: Record<string, unknown> = {}) => {
       state.rpcCalls.push({ fn, args });
+
+      if (fn === 'consume_rate_limit') {
+        if (state.failRateLimit) {
+          return { data: null, error: { message: 'rate limit DB down' } };
+        }
+
+        const key = String(args.p_key ?? '');
+        const limit = Number(args.p_limit ?? 1);
+        const windowSec = Number(args.p_window_seconds ?? 60);
+        const nextCount = (state.rateLimits.get(key) ?? 0) + 1;
+        state.rateLimits.set(key, nextCount);
+
+        const allowed = nextCount <= limit;
+
+        return {
+          data: [
+            {
+              allowed,
+              remaining: allowed ? Math.max(0, limit - nextCount) : 0,
+              retry_after_seconds: allowed ? 0 : windowSec,
+            },
+          ],
+          error: null,
+        };
+      }
 
       if (fn === 'sweep_expired_credit_reservations') {
         return {
@@ -1225,7 +1264,7 @@ describe('Billing edge cases: settlement policy, routes, background waitUntil, c
       expect(db.rpcCalls.filter((c) => c.fn === 'reserve_credits')).toHaveLength(0);
     });
 
-    it('managed /api/llmcall and /api/enhancer settle on success, cancel on error, and allow Pro users past Free 3 RPM', async () => {
+    it('managed /api/enhancer allows Pro users past Free 3 RPM without reserving credits and logs audit via waitUntil', async () => {
       const db = makeMockBillingState('pro');
       setupMockSupabase(db);
 
@@ -1234,25 +1273,20 @@ describe('Billing edge cases: settlement policy, routes, background waitUntil, c
         { path: '/api/enhancer', action: enhancerRoute.action },
       ]);
 
-      // 4 consecutive /api/llmcall + 4 /api/enhancer calls as Pro -> none rate limited (free limit is 3 RPM)
-      for (let i = 0; i < 4; i++) {
-        fetchMock.mockResolvedValueOnce(makeJsonCompletion(`Summary ${i}`));
+      // Managed /api/llmcall returns 404
+      const llmCtx = createContextWithWaitUntil();
 
-        const { context, flushBackground } = createContextWithWaitUntil();
+      const llmRes = (await queryRoute(
+        new Request('https://orix.dev/api/llmcall', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          body: JSON.stringify({ message: 'Prompt 0', model: 'orix-default', provider: { name: 'ORIX AI' } }),
+        }),
+        { requestContext: llmCtx.context },
+      )) as Response;
+      expect(llmRes.status).toBe(404);
 
-        const res = (await queryRoute(
-          new Request('https://orix.dev/api/llmcall', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
-            body: JSON.stringify({ message: `Prompt ${i}`, model: 'orix-default', provider: { name: 'ORIX AI' } }),
-          }),
-          { requestContext: context },
-        )) as Response;
-        expect(res.status).toBe(200);
-        await res.text();
-        await flushBackground();
-      }
-
+      // 4 consecutive /api/enhancer calls as Pro -> none rate limited (free limit is 3 RPM), 0 credit reservations
       for (let i = 0; i < 4; i++) {
         fetchMock.mockResolvedValueOnce(makeDeepSeekSse({ text: `Enhanced ${i}`, outputTokens: 20 }));
 
@@ -1272,10 +1306,12 @@ describe('Billing edge cases: settlement policy, routes, background waitUntil, c
         expect(ctx.waitUntil).toHaveBeenCalled();
       }
 
-      expect(db.rpcCalls.filter((c) => c.fn === 'settle_credit_reservation')).toHaveLength(8);
-      expect(db.reserved).toBe(0);
+      expect(db.rpcCalls.filter((c) => c.fn === 'reserve_credits')).toHaveLength(0);
+      expect(db.rpcCalls.filter((c) => c.fn === 'settle_credit_reservation')).toHaveLength(0);
+      expect(db.auditInserts).toHaveLength(4);
+      expect(db.auditInserts.every((row) => row.credits_charged === 0)).toBe(true);
 
-      // Managed /api/enhancer failure cancels reservation cleanly (cover initial attempt + sameProviderRetries)
+      // Managed /api/enhancer failure returns 503 cleanly without reserving credits
       fetchMock.mockResolvedValue(
         new Response(JSON.stringify({ error: { message: 'Down' } }), {
           status: 503,
@@ -1295,8 +1331,241 @@ describe('Billing edge cases: settlement policy, routes, background waitUntil, c
       )) as Response;
       expect(errRes.status).toBe(503);
       await errCtx.flushBackground();
-      expect(db.rpcCalls.filter((c) => c.fn === 'cancel_credit_reservation')).toHaveLength(1);
+      expect(db.rpcCalls.filter((c) => c.fn === 'reserve_credits')).toHaveLength(0);
+    });
+  });
+
+  describe('2b. free daily-capped /api/enhancer and 404 managed /api/llmcall', () => {
+    it('managed /api/enhancer success creates NO reservation or credit_transactions row and logs audit with credits_charged 0 and tokens', async () => {
+      const db = makeMockBillingState('free');
+      setupMockSupabase(db);
+      fetchMock.mockResolvedValueOnce(
+        makeDeepSeekSse({
+          text: 'Enhanced prompt output',
+          inputTokens: 210,
+          outputTokens: 85,
+          cacheHitTokens: 120,
+          cacheMissTokens: 90,
+        }),
+      );
+
+      const { queryRoute } = createStaticHandler([{ path: '/api/enhancer', action: enhancerRoute.action }]);
+      const { context, flushBackground } = createContextWithWaitUntil({ ORIX_RATE_LIMIT_BACKEND: 'postgres' });
+
+      const res = (await queryRoute(
+        new Request('https://orix.dev/api/enhancer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          body: JSON.stringify({ message: 'build a coffee landing page' }),
+        }),
+        { requestContext: context },
+      )) as Response;
+
+      expect(res.status).toBe(200);
+      await expect(res.text()).resolves.toBe('Enhanced prompt output');
+      await flushBackground();
+
+      expect(db.rpcCalls.filter((c) => c.fn === 'reserve_credits')).toHaveLength(0);
+      expect(db.rpcCalls.filter((c) => c.fn === 'settle_credit_reservation')).toHaveLength(0);
+      expect(db.creditTxInserts).toHaveLength(0);
+      expect(db.balance).toBe(100);
       expect(db.reserved).toBe(0);
+
+      expect(db.auditInserts).toHaveLength(1);
+      expect(db.auditInserts[0]).toMatchObject({
+        endpoint: '/api/enhancer',
+        credits_charged: 0,
+        prompt_tokens: 210,
+        completion_tokens: 85,
+        total_tokens: 295,
+        status_code: 200,
+      });
+    });
+
+    it('11th free-plan /api/enhancer call in a day returns 429 with plain message and Retry-After', async () => {
+      const db = makeMockBillingState('free');
+      setupMockSupabase(db);
+
+      const { queryRoute } = createStaticHandler([{ path: '/api/enhancer', action: enhancerRoute.action }]);
+
+      for (let i = 0; i < 10; i++) {
+        fetchMock.mockResolvedValueOnce(makeDeepSeekSse({ text: `Enhanced ${i}`, outputTokens: 15 }));
+
+        const { context, flushBackground } = createContextWithWaitUntil({
+          ORIX_RATE_LIMIT_BACKEND: 'postgres',
+          ORIX_FREE_RPM: '100',
+          ORIX_FREE_RPH: '1000',
+        });
+
+        const okRes = (await queryRoute(
+          new Request('https://orix.dev/api/enhancer', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+            body: JSON.stringify({ message: `Enhance ${i}` }),
+          }),
+          { requestContext: context },
+        )) as Response;
+        expect(okRes.status).toBe(200);
+        await okRes.text();
+        await flushBackground();
+      }
+
+      const { context: limitCtx } = createContextWithWaitUntil({
+        ORIX_RATE_LIMIT_BACKEND: 'postgres',
+        ORIX_FREE_RPM: '100',
+        ORIX_FREE_RPH: '1000',
+      });
+
+      const limitedRes = (await queryRoute(
+        new Request('https://orix.dev/api/enhancer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          body: JSON.stringify({ message: '11th enhance' }),
+        }),
+        { requestContext: limitCtx },
+      )) as Response;
+
+      expect(limitedRes.status).toBe(429);
+
+      const retryAfter = limitedRes.headers.get('Retry-After');
+      expect(retryAfter).toBeTruthy();
+      expect(Number(retryAfter)).toBeGreaterThan(0);
+
+      const body = (await limitedRes.json()) as { message?: string };
+      expect(body.message).toMatch(/Daily prompt enhancement limit reached\. It resets in \d+ hours?\./);
+      expect(fetchMock).toHaveBeenCalledTimes(10);
+    });
+
+    it('pro plan /api/enhancer allows 50/day and supports ORIX_ENHANCER_DAILY_PRO override', async () => {
+      const db = makeMockBillingState('pro');
+      setupMockSupabase(db);
+
+      // Pre-seed 49 daily calls for pro user
+      db.rateLimits.set(`enhancer:daily:${testUser.id}`, 49);
+      fetchMock.mockResolvedValueOnce(makeDeepSeekSse({ text: 'Pro 50th', outputTokens: 12 }));
+
+      const { queryRoute } = createStaticHandler([{ path: '/api/enhancer', action: enhancerRoute.action }]);
+
+      const { context, flushBackground } = createContextWithWaitUntil({
+        ORIX_RATE_LIMIT_BACKEND: 'postgres',
+        ORIX_PRO_RPM: '100',
+        ORIX_PRO_RPH: '1000',
+      });
+
+      const res50 = (await queryRoute(
+        new Request('https://orix.dev/api/enhancer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          body: JSON.stringify({ message: '50th call' }),
+        }),
+        { requestContext: context },
+      )) as Response;
+      expect(res50.status).toBe(200);
+      await res50.text();
+      await flushBackground();
+
+      // 51st call hits 429
+      const { context: ctx51 } = createContextWithWaitUntil({
+        ORIX_RATE_LIMIT_BACKEND: 'postgres',
+        ORIX_PRO_RPM: '100',
+        ORIX_PRO_RPH: '1000',
+      });
+      const res51 = (await queryRoute(
+        new Request('https://orix.dev/api/enhancer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          body: JSON.stringify({ message: '51st call' }),
+        }),
+        { requestContext: ctx51 },
+      )) as Response;
+      expect(res51.status).toBe(429);
+      expect(res51.headers.get('Retry-After')).toBeTruthy();
+
+      // Env override ORIX_ENHANCER_DAILY_PRO=52 allows one more
+      fetchMock.mockResolvedValueOnce(makeDeepSeekSse({ text: 'Pro override 52', outputTokens: 10 }));
+
+      const { context: ctxOverride, flushBackground: flushOverride } = createContextWithWaitUntil({
+        ORIX_RATE_LIMIT_BACKEND: 'postgres',
+        ORIX_PRO_RPM: '100',
+        ORIX_PRO_RPH: '1000',
+        ORIX_ENHANCER_DAILY_PRO: '52',
+      });
+      const resOverride = (await queryRoute(
+        new Request('https://orix.dev/api/enhancer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          body: JSON.stringify({ message: 'Override call' }),
+        }),
+        { requestContext: ctxOverride },
+      )) as Response;
+      expect(resOverride.status).toBe(200);
+      await resOverride.text();
+      await flushOverride();
+    });
+
+    it('zero balance on /api/enhancer returns 402 via read-only check without reserving or calling model', async () => {
+      const db = makeMockBillingState('free');
+      db.balance = 0;
+      setupMockSupabase(db);
+
+      const { queryRoute } = createStaticHandler([{ path: '/api/enhancer', action: enhancerRoute.action }]);
+      const { context } = createContextWithWaitUntil({ ORIX_RATE_LIMIT_BACKEND: 'postgres' });
+
+      const res = (await queryRoute(
+        new Request('https://orix.dev/api/enhancer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          body: JSON.stringify({ message: 'Enhance with 0 credits' }),
+        }),
+        { requestContext: context },
+      )) as Response;
+
+      expect(res.status).toBe(402);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(db.rpcCalls.filter((c) => c.fn === 'reserve_credits')).toHaveLength(0);
+      expect(db.rpcCalls.filter((c) => c.fn === 'sweep_expired_credit_reservations')).toHaveLength(0);
+    });
+
+    it('limiter DB failure on /api/enhancer fails closed with 503 temporarily unavailable and makes no model call', async () => {
+      const db = makeMockBillingState('free');
+      db.failRateLimit = true;
+      setupMockSupabase(db);
+
+      const { queryRoute } = createStaticHandler([{ path: '/api/enhancer', action: enhancerRoute.action }]);
+      const { context } = createContextWithWaitUntil({ ORIX_RATE_LIMIT_BACKEND: 'postgres' });
+
+      const res = (await queryRoute(
+        new Request('https://orix.dev/api/enhancer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          body: JSON.stringify({ message: 'Enhance during DB outage' }),
+        }),
+        { requestContext: context },
+      )) as Response;
+
+      expect(res.status).toBe(503);
+      expect(await res.text()).toContain('temporarily unavailable');
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('managed /api/llmcall returns 404 without invoking any model', async () => {
+      const db = makeMockBillingState('free');
+      setupMockSupabase(db);
+
+      const { queryRoute } = createStaticHandler([{ path: '/api/llmcall', action: llmCallRoute.action }]);
+      const { context } = createContextWithWaitUntil();
+
+      const res = (await queryRoute(
+        new Request('https://orix.dev/api/llmcall', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://orix.dev' },
+          body: JSON.stringify({ message: 'Hello', streamOutput: false }),
+        }),
+        { requestContext: context },
+      )) as Response;
+
+      expect(res.status).toBe(404);
+      expect(fetchMock).not.toHaveBeenCalled();
     });
   });
 

@@ -445,6 +445,9 @@ describe('S1-07 workspace & API authorization hardening (mocked Supabase Auth su
     controller.abort();
     expect(observedAbortSignal?.aborted).toBe(true);
 
+    const byokContext = createTestContext(true);
+    (byokContext.cloudflare.env as { ORIX_AI_MODE?: string }).ORIX_AI_MODE = 'byok';
+
     const llmStreamRes = (await queryRoute(
       new Request('https://orix.dev/api/llmcall', {
         method: 'POST',
@@ -460,7 +463,7 @@ describe('S1-07 workspace & API authorization hardening (mocked Supabase Auth su
           streamOutput: true,
         }),
       }),
-      { requestContext: createTestContext(true) },
+      { requestContext: byokContext },
     )) as Response;
 
     expect(llmStreamRes.status).toBe(200);

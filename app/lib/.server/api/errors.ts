@@ -56,10 +56,18 @@ export class ApiError extends Error {
   readonly code: string;
   readonly isRetryable: boolean;
   readonly provider?: string;
+  readonly retryAfterSeconds?: number;
 
   constructor(
     message: string,
-    options: { status?: number; code?: string; isRetryable?: boolean; provider?: string; cause?: unknown } = {},
+    options: {
+      status?: number;
+      code?: string;
+      isRetryable?: boolean;
+      provider?: string;
+      retryAfterSeconds?: number;
+      cause?: unknown;
+    } = {},
   ) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
 
@@ -68,6 +76,7 @@ export class ApiError extends Error {
     this.code = options.code ?? 'internal_error';
     this.isRetryable = options.isRetryable ?? this.status >= 500;
     this.provider = options.provider;
+    this.retryAfterSeconds = options.retryAfterSeconds;
   }
 
   /**
@@ -385,6 +394,12 @@ function isUpstreamSharedPoolRateLimit(error: unknown): boolean {
  */
 export function toApiErrorResponse(error: unknown, fallbackProvider = 'unknown'): Response {
   if (error instanceof ApiError) {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+
+    if (typeof error.retryAfterSeconds === 'number' && Number.isFinite(error.retryAfterSeconds)) {
+      headers['Retry-After'] = String(Math.max(1, Math.ceil(error.retryAfterSeconds)));
+    }
+
     return Response.json(
       {
         error: true,
@@ -395,7 +410,7 @@ export function toApiErrorResponse(error: unknown, fallbackProvider = 'unknown')
         isRetryable: error.isRetryable,
         provider: error.provider ?? fallbackProvider,
       } satisfies ApiErrorBody,
-      { status: error.status, headers: { 'Content-Type': 'application/json' } },
+      { status: error.status, headers },
     );
   }
 
